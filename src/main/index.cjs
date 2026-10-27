@@ -311,9 +311,10 @@ async function reloadOrRestart(win) {
 // `update`: Restart to Update from the ready dialog (updates.cjs), which has said already that terminal sessions end; it
 // quits without asking again (from the menu or a banner it asks, as any quit does). True once it goes on to quit; false
 // when it does not: a quit already under way, Cancel, or a shutdown that failed.
-// `relaunch`: Engelbart opens again once it has quit; only when the quit goes on.
+// `relaunch`: Engelbart opens again once it has quit; only when the quit goes on. `install`: called instead of quitting,
+// once everything is saved and stopped (updates.cjs: electron-updater starts the installer, then quits).
 // `restart`: ⌘R in a dev window whose main process is out of date (reloadOrRestart, below): asked there, not again here.
-async function requestQuit({ update = false, relaunch = false, restart = false } = {}) {
+async function requestQuit({ update = false, relaunch = false, restart = false, install = null } = {}) {
   if (quitPending || quitReady) { if (relaunch) relaunchWanted = true; return false; }
   quitPending = true;
   // `npm run dev:real` restarting this window (scripts/dev-real.sh, 2026-11-11) leaves a file named for this process
@@ -377,6 +378,7 @@ async function requestQuit({ update = false, relaunch = false, restart = false }
     return false;
   }
   quitReady = true;
+  if (install) { install(); return true; }
   if (relaunch || relaunchWanted) app.relaunch();
   app.quit();
   return true;
@@ -591,6 +593,8 @@ function buildMenu() {
       ],
     },
     ...(isMac ? [{ role: 'windowMenu' }] : []),
+    // Off the Mac (Linux, MATH-164), where there is no app menu: Help ▸ Check for Updates….
+    ...(!isMac && updates && updates.enabled ? [{ label: 'Help', submenu: [updates.menuItem()] }] : []),
   ];
   Menu.setApplicationMenu(Menu.buildFromTemplate(template));
   // The Dock icon's menu: a new window on the projects screen.
