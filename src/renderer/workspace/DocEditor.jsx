@@ -3481,7 +3481,10 @@ export default class DocEditor extends React.Component {
     // `@Note name` + Enter (the @ menu's Note, 2026-09-22): a note by that name is made in this workspace and the words become its mention.
     if (e.key === 'Enter' && !e.shiftKey && !mod && this.props.onNoteVerb && NOTE_VERB_RE.test(cur)) { e.preventDefault(); this.noteVerb(i); return; }
     if (e.key === 'Enter' && !e.shiftKey && !mod && p.type === 'bart') { e.preventDefault(); this.askInline(i); return; }
-    if (e.key === 'Enter' && !e.shiftKey && !mod) {
+    // Shift+Enter in an @bart line (2026-11-03, Hudson) is a new line and asks nothing: the line splits at the caret as any
+    // line does, below. A line already asked (locked) stays as it is.
+    if (e.key === 'Enter' && e.shiftKey && !mod && p.type === 'bart' && this.lockedAt(ls, i)) { e.preventDefault(); return; }
+    if (e.key === 'Enter' && (!e.shiftKey || p.type === 'bart') && !mod) {
       e.preventDefault(); if (!same) return;
       // A fence typed on a line of its own, with nothing below to close it: Enter closes it and the caret goes inside.
       const fence = p.type === 'p' && a === cur.length ? line.match(FENCE_RE) : null;
