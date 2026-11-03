@@ -49,7 +49,7 @@ done
 echo "Engelbart $VERSION from $UPLOAD → r2://$BUCKET/$PREFIX/ (${#VERSIONED[@]} files of this version, ${#SHARED[@]} shared, then $FEEDFILE)"
 if [ -n "$DRY" ]; then
   for f in "${VERSIONED[@]}"; do [ "$(remote_size "$f")" = "$(size_of "$UPLOAD/$f")" ] && echo "  there  $f" || echo "  send   $f ($(size_of "$UPLOAD/$f") bytes)"; done
-  for f in "${SHARED[@]}" "$FEEDFILE"; do echo "  send   $f"; done
+  for f in ${SHARED[@]+"${SHARED[@]}"} "$FEEDFILE"; do echo "  send   $f"; done
   echo "Live now: $(curl -sSL "$FEED?nc=$RANDOM" | head -1)"
   exit 0
 fi
@@ -131,7 +131,7 @@ for f in "${VERSIONED[@]}"; do
   if [ "$(remote_size "$f")" = "$(size_of "$UPLOAD/$f")" ]; then echo "  there  $f"; continue; fi
   put "$f" || { echo "Stopped at $f. $FEEDFILE was not uploaded, so the previous version stays live; run this again to continue."; exit 1; }
 done
-for f in "${SHARED[@]}"; do put "$f" || { echo "Stopped at $f; the previous version stays live. Run this again to continue."; exit 1; }; done
+for f in ${SHARED[@]+"${SHARED[@]}"}; do put "$f" || { echo "Stopped at $f; the previous version stays live. Run this again to continue."; exit 1; }; done
 
 # Every zip (or installer) the feed names, as stored, against the sha512 it gives (what the install command checks).
 for zip in $(awk '/^ *- url: / {print $3}' "$UPLOAD/$FEEDFILE"); do
