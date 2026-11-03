@@ -197,6 +197,24 @@ test('Enter with the words unchanged leaves edit mode and asks nothing; Shift+En
   assert.equal(m.editor.history.length, 0, 'nothing to undo');
 });
 
+test('Shift+Enter in an @chat line being written is a new line and asks nothing; Enter asks (2026-11-03)', () => {
+  const m = mounted(['Notes', '@chat what is x', 'After']);
+  m.caretAt(1, 6);
+  const shift = m.key('Enter', { shiftKey: true });
+  assert.equal(shift.prevented, true);
+  assert.deepEqual(m.lines(), ['Notes', '@chat ', 'what is x', 'After'], 'split at the caret, like any line');
+  assert.deepEqual(m.asks, [], 'nothing asked');
+  const end = mounted(['Notes', '@chat what is x', 'After']);
+  end.caretAt(1);
+  end.key('Enter', { shiftKey: true });
+  assert.deepEqual(end.lines(), ['Notes', '@chat what is x', '', 'After'], 'a line below, empty');
+  assert.deepEqual(end.asks, []);
+  const ask = mounted(['Notes', '@chat what is x', 'After']);
+  ask.caretAt(1);
+  ask.key('Enter');
+  assert.equal(ask.asks.length, 1, 'plain Enter still asks');
+});
+
 test('Escape puts the question back as it was, with its answer; so does ⌘Z with nothing typed', () => {
   const m = mounted(THREAD);
   m.click('editturn', { turn: '9' });
