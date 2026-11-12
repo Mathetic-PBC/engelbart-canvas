@@ -174,7 +174,8 @@ function makeTerminalRecord(snapshot, projectId) {
     inputChain: Promise.resolve(),
     lastDimensions: { cols: snapshot.cols, rows: snapshot.rows },
     disposables: [],
-    projectId: projectId || state.projectOf.get(snapshot.id) || null,
+    // main keeps the project too (2026-11-11): a session listed at bootstrap after a reload, or restored at launch
+    projectId: projectId || state.projectOf.get(snapshot.id) || snapshot.projectId || null,
     shell: { integrated: false, busy: snapshot.provider !== 'shell', command: '', cwd: snapshot.cwd },
     inputLocked: false,
     onLockedKey: null,
@@ -401,7 +402,7 @@ export async function createSession({ provider = 'shell', cwd, projectId, cols, 
   await bootstrap();
   const dimensions = Number.isInteger(cols) && Number.isInteger(rows) ? { cols, rows } : estimateDimensions(null);
   const workingDirectory = cwd || state.settings.lastCwd || state.home;
-  const snapshot = await api().createSession({ provider, cwd: workingDirectory, ...dimensions });
+  const snapshot = await api().createSession({ provider, cwd: workingDirectory, ...(projectId ? { projectId } : {}), ...dimensions });
   const record = addSession(snapshot, projectId);
   state.settings.lastCwd = workingDirectory;
   void api().saveSettings({ lastCwd: workingDirectory }).catch(() => {});

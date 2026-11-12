@@ -110,6 +110,7 @@ const { createDiscovery } = require('./onboarding/discover.cjs');
 const { createDiskAccess } = require('./onboarding/disk-access.cjs');
 const { createBrowserAgents } = require('./onboarding/browser-agents.cjs');
 const { createAgentTerminal } = require('./terminal/agent-terminal.cjs');
+const { createTerminalRestore } = require('./terminal/restore.cjs');
 const { browserById: importBrowserById } = require('../shared/import-flow.cjs');
 
 const DIST = path.join(__dirname, '../../dist');
@@ -154,6 +155,7 @@ let tools = null;
 let updates = null;
 let traceWindow = null; // View ▸ Agent Trace (./onboarding/trace-window.cjs)
 let connect = null; // Connect your library's sessions (./connect/session.cjs): stopped, their agents' windows closed, at quit
+let terminalRestore = null; // the windows' terminals, recorded to come back at the next launch (./terminal/restore.cjs)
 let quitPending = false;
 let quitReady = false;
 
@@ -230,6 +232,7 @@ async function closeSession(id) {
   if (!current) return false;
   const closed = await manager.close(id);
   if (closed) windows.forget(id);
+  if (closed && terminalRestore) terminalRestore.changed();
   return closed;
 }
 
@@ -254,7 +257,8 @@ async function requestQuit({ update = false, relaunch = false } = {}) {
       cancelId: 1,
       title: 'Quit Engelbart?',
       message: `Quit and end ${runningCount} running terminal session${runningCount === 1 ? '' : 's'}?`,
-      detail: 'Terminal sessions live in this app process and cannot be recovered after quitting. Documents are already saved.',
+      // They open again at the next launch (2026-11-11, ./terminal/restore.cjs); what ran in them, but for Claude Code and Codex, does not
+      detail: 'They open again at the next launch, in the same folders, and a Claude Code or Codex conversation running in one resumes. Anything else running in them ends. Documents are already saved.',
       noLink: true,
     };
     const dialogParent = dialogWindow();
@@ -271,6 +275,12 @@ async function requestQuit({ update = false, relaunch = false } = {}) {
     }
   }
   saveWindows(true); // every window, as it is now, before any closes
+  // Every window's terminals, and the conversation each Claude Code or Codex in them is in, while they still run; nothing
+  // is recorded after this (the shells ending below would empty the record). A failure never holds the quit.
+  if (terminalRestore) {
+    await terminalRestore.record({ final: true }).catch((error) => console.warn(`[engelbart] terminals not recorded: ${error.message}`));
+    terminalRestore.stop();
+  }
   try {
     if (sweeper) await sweeper.stop();
     if (searchIndexer) searchIndexer.stop();
@@ -334,8 +344,11 @@ function registerTerminalIpc() {
       cwd: request && request.cwd,
       cols: request && request.cols,
       rows: request && request.rows,
+      // the project it is for (the window's own, when the pane does not say): kept with it, and recorded to come back
+      projectId: (request && request.projectId) || (ctx.place && ctx.place.projectId) || undefined,
     });
     windows.own(session.id, ctx);
+    if (terminalRestore) terminalRestore.register(session.id, session.projectId || null);
     return session;
   }));
   ipcMain.handle('terminal:write', trustedHandler((id, data) => {
@@ -1507,6 +1520,29 @@ if (!hasSingleInstanceLock) {
     // installed app this checkout takes over from keeps no such mark.
     if (saved.length) for (const entry of saved) openWindow({ place: entry, bounds: entry.bounds, fullScreen: entry.fullScreen === true || process.env.ENGELBART_FULLSCREEN_WINDOWS === '1' });
     else openWindow();
+    // The terminals open when the app last quit come back (2026-11-11, ./terminal/restore.cjs), each in the window showing
+    // its project, before any window's page asks for its terminals; ENGELBART_RESTORE_TERMINALS names the snapshot
+    // `npm run dev:real` took of the app it quit (scripts/snapshot-terminals.cjs). ENGELBART_TERMINAL_RESTORE=off: none.
+    if (process.env.ENGELBART_TERMINAL_RESTORE !== 'off') {
+      try {
+        const dataRoot = store.config().dataRoot;
+        terminalRestore = createTerminalRestore({
+          manager,
+          dataRoot,
+          home: app.getPath('home'),
+          stateFile: path.join(dataRoot, 'state.json'),
+          projects: () => projects.projectRecords({ dataRoot }),
+          savedWindows: () => saved,
+          place: (projectId, sessionId) => { const ctx = projectId ? windows.showing(projectId) : null; if (ctx) windows.own(sessionId, ctx); },
+          snapshotFile: process.env.ENGELBART_RESTORE_TERMINALS || null,
+        });
+        delete process.env.ENGELBART_RESTORE_TERMINALS; // once: not handed on to a relaunch (the file is gone by then too)
+        terminalRestore.restore();
+        terminalRestore.start();
+      } catch (error) {
+        console.warn(`[engelbart] terminals not restored: ${error.message}`);
+      }
+    }
   }).catch((error) => {
     dialog.showErrorBox('Engelbart failed to start', error.message);
     app.exit(1);

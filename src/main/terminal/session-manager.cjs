@@ -13,6 +13,7 @@ const DEFAULT_MAX_UNACKED_BYTES = 512 * 1024;
 const DEFAULT_RESUME_UNACKED_BYTES = 128 * 1024;
 const DEFAULT_MAX_OUTPUT_BATCH_BYTES = 64 * 1024;
 const MAX_INPUT_BYTES = 64 * 1024;
+const PROJECT_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 function validateSessionId(id) {
   if (typeof id !== 'string' || id.length < 1 || id.length > 128) {
@@ -98,6 +99,9 @@ class SessionManager extends EventEmitter {
       cwd: launch.cwd,
       env: launch.env,
     });
+    // The project it was opened for (2026-11-11), listed with it: a window that reloads, or the app restoring its
+    // terminals at launch (./restore.cjs), shows it in that project again.
+    const projectId = typeof request.projectId === 'string' && PROJECT_ID.test(request.projectId) ? request.projectId : null;
     return this.#register(processHandle, {
       provider: launch.provider,
       title: launch.provider === 'shell' ? path.basename(launch.file) : PROVIDERS[launch.provider].name,
@@ -105,6 +109,7 @@ class SessionManager extends EventEmitter {
       shell: launch.file,
       cols: launch.cols,
       rows: launch.rows,
+      ...(projectId ? { projectId } : {}),
     });
   }
 
@@ -351,6 +356,7 @@ class SessionManager extends EventEmitter {
       id: record.id,
       provider: record.provider,
       ...(record.libraryId ? { libraryId: record.libraryId } : {}),
+      ...(record.projectId ? { projectId: record.projectId } : {}),
       title: record.title,
       cwd: record.cwd,
       shell: record.shell,
