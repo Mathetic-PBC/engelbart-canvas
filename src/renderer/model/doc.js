@@ -867,7 +867,10 @@ export const agentLabelHtml = (token) => `<span data-agent="${esc(token.slice(1)
  */
 export function noteHtml(text, opts) {
   const lead = opts && opts.agents ? String(text ?? '').match(NOTE_AGENT_RE) : null, at = lead ? (lead[1] ? 1 : 0) : -1;
+  let seen = 0; // the line breaks before the piece being drawn
   return noteParts(text, opts).map((p, i) => {
+    const lineAt = seen;
+    seen += (p.match(/\n/g) || []).length;
     if (i === at) return opts && opts.agentPlain ? agentPlainHtml(p) : agentLabelHtml(p);
     const lib = p.match(LIB_MENTION_RE);
     if (FILE_MENTION_RE.test(p)) return fileHtml(p, opts);
@@ -876,7 +879,7 @@ export function noteHtml(text, opts) {
     // `opts.md` (2026-11-11, Hudson: "add back the md formatting to the annotations"): the marks a person writes by hand
     // drawn (noteMdHtml). A piece they change is one element, so the pieces are still the note's child nodes one for
     // one; a click in it lands at its end (noteOffset), and a piece with no marks is text as before.
-    const drawn = noteMdHtml(p);
+    const drawn = noteMdHtml(p, lineAt);
     return drawn === esc(p) ? drawn : `<span data-note-md="1">${drawn}</span>`;
   }).join('');
 }
@@ -886,7 +889,17 @@ export function noteHtml(text, opts) {
  * is pre-wrap). Nothing else of the document's inline tokens: no agent names, chips or citations.
  */
 const NOTE_MD = /(\*\*[^*\n]+?\*\*|`[^`\n]+?`|\*[^*\s][^*\n]*?\*|\[[^\]\n]+?\]\(https?:\/\/[^\s)]+\)|https?:\/\/[^\s<>"')\]]+)/;
-export function noteMdHtml(text) {
+const NOTE_CHECK = /^(\s*)(?:[-*] )?\[([ xX]?)\](?: (.*))?$/;
+/** `note` with the checkbox on its line `line` ticked or cleared; the note itself when that line has none. */
+export function toggleNoteCheck(note, line) {
+  const lines = String(note ?? '').split('\n');
+  const m = lines[line] != null ? lines[line].match(NOTE_CHECK) : null;
+  if (!m) return String(note ?? '');
+  lines[line] = lines[line].replace(/\[([ xX]?)\]/, m[2] && m[2] !== ' ' ? '[ ]' : '[x]');
+  return lines.join('\n');
+}
+// `base`: the line of the whole note this piece's first line is on (a checkbox says which line to change).
+export function noteMdHtml(text, base = 0) {
   const inline = (line) => line.split(NOTE_MD).filter(Boolean).map((p) => {
     const link = p.match(/^\[([^\]\n]+?)\]\((https?:\/\/[^\s)]+)\)$/);
     if (link) return `<a href="${esc(link[2])}" data-link="1" style="${LINK_LOOK}">${esc(link[1])}</a>`;
@@ -896,7 +909,13 @@ export function noteMdHtml(text) {
     if (/^\*[^*\n]+\*$/.test(p)) return `<em>${esc(p.slice(1, -1))}</em>`;
     return esc(p);
   }).join('');
-  return String(text ?? '').split('\n').map((line) => {
+  return String(text ?? '').split('\n').map((line, i) => {
+    // a checkbox, as a document's (`- [ ]`, `- []`, `[]`; x inside: done): a square that fills blue when ticked
+    const check = line.match(NOTE_CHECK);
+    if (check) {
+      const done = !!check[2] && check[2] !== ' ';
+      return `${esc(check[1])}<span data-note-check="${i + base}" role="checkbox" aria-checked="${done}" style="display:inline-flex;align-items:center;justify-content:center;box-sizing:border-box;width:.72em;height:.72em;min-width:13px;min-height:13px;vertical-align:-.06em;border:1.5px solid ${done ? '#0070f3' : '#c9c9c9'};border-radius:4px;background:${done ? '#0070f3' : '#fff'};color:#fff;cursor:pointer">${done ? '<svg viewBox="0 0 16 16" width="76%" height="76%" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3.3 8.5 6.7 11.7l6-7.2"/></svg>' : ''}</span> ${inline(check[3] || '')}`;
+    }
     const item = line.match(/^(\s*)[-*] (.*)$/), head = line.match(/^\s*#{1,6} (.*)$/);
     return item ? `${esc(item[1])}\u2022 ${inline(item[2])}` : head ? `<strong style="font-weight:700">${inline(head[1])}</strong>` : inline(line);
   }).join('\n');

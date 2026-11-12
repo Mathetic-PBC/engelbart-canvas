@@ -564,7 +564,7 @@ function nextZoom(now, { step = 0, by = 0 } = {}) {
   return Math.round(Math.max(lo, Math.min(hi, at * Math.exp(-(Number(by) || 0) * 0.01))) * 1000) / 1000;
 }
 
-function createBrowserViews({ electron, getWindow, send, appName, fileRoot, onLayerChange = () => {}, pdfDir = path.join(os.tmpdir(), 'engelbart-pdf'), partition = PARTITION, pageMarks = null, pageText = null, newId = randomUUID }) {
+function createBrowserViews({ electron, getWindow, send, appName, fileRoot, onLayerChange = () => {}, pdfDir = path.join(os.tmpdir(), 'engelbart-pdf'), partition = PARTITION, pageMarks = null, pageText = null, mention = null, newId = randomUUID }) {
   const { WebContentsView, session, Menu, clipboard, dialog, shell, screen = null } = electron;
   const entries = new Map(); // tab id -> { view, error, requested, pending, seq, found }
   const popups = new Set(); // child windows opened by pages
@@ -919,6 +919,9 @@ function createBrowserViews({ electron, getWindow, send, appName, fileRoot, onLa
     });
     contents.ipc.on(PAGE.CHANNELS.patch, (event, value) => { if (fromTab(event, id, entry)) patchFromPage(id, entry, value); });
     contents.ipc.on(PAGE.CHANNELS.ask, (event, value) => { if (fromTab(event, id, entry)) void askFromPage(id, entry, value); });
+    // the @ menu in a note (2026-11-11): the library's rows for what was typed (`mention`, the app's); a mention clicked
+    contents.ipc.handle(PAGE.CHANNELS.mention, async (event, query) => (fromTab(event, id, entry) ? mentionRows(query) : []));
+    contents.ipc.on(PAGE.CHANNELS.openItem, (event, lib) => { if (fromTab(event, id, entry) && typeof lib === 'string' && /^[\w-]{1,64}$/.test(lib)) send('browser:open-item', { id: lib }); });
     // a pinch, or Ctrl + the wheel, on the page (page-preload.cjs): the page zooms with it
     contents.ipc.on(PAGE.CHANNELS.zoom, (event, by) => { if (fromTab(event, id, entry) && Number.isFinite(by)) zoomTo(contents, nextZoom(contents.getZoomFactor() || 1, { by })); });
     contents.ipc.on(PAGE.CHANNELS.remove, (event, markId) => { if (fromTab(event, id, entry) && typeof markId === 'string' && /^[\w-]{1,64}$/.test(markId)) void removeHighlight(id, markId); });
@@ -1197,6 +1200,7 @@ function createBrowserViews({ electron, getWindow, send, appName, fileRoot, onLa
       contents.ipc.on(CARD.CHANNELS.ready, (event) => { if (fromCard(event)) void refreshCard(); });
       contents.ipc.on(CARD.CHANNELS.note, (event, text) => { if (fromCard(event) && typeof text === 'string' && text.length <= NOTE_MAX) saveCardNote(text); });
       contents.ipc.on(CARD.CHANNELS.ask, (event, question) => { if (fromCard(event) && typeof question === 'string' && question.trim() && question.length <= 8000) void cardAsk(question.trim()); });
+      contents.ipc.handle(CARD.CHANNELS.mention, async (event, query) => (fromCard(event) ? mentionRows(query) : [])); // the popup's field's @ menu
       contents.ipc.on(CARD.CHANNELS.stop, (event, askId) => { if (fromCard(event) && typeof askId === 'string' && askId.length <= 64) send('browser:box-stop', { askId }); });
       contents.ipc.on(CARD.CHANNELS.remove, (event) => {
         if (!fromCard(event) || !card.tab || !card.markId || card.mode !== 'box') return;
@@ -1937,6 +1941,11 @@ function createBrowserViews({ electron, getWindow, send, appName, fileRoot, onLa
     return picture;
   }
 
+  /** The @ menu's rows for `query` → [{ id, name, type }], at most eight; [] when there is nowhere to ask or it fails. */
+  async function mentionRows(query) {
+    if (typeof mention !== 'function' || typeof query !== 'string' || query.length > 60) return [];
+    try { const rows = await mention(query); return (Array.isArray(rows) ? rows : []).filter((r) => r && typeof r.id === 'string').slice(0, 8).map((r) => ({ id: r.id, name: String(r.name || 'Untitled').slice(0, 200), type: String(r.type || '').slice(0, 24) })); } catch { return []; }
+  }
   /** A page's zoom set (the notes drawn in it and its boxes are measured in its own pixels, so they follow). Chromium keeps it for the site. */
   function zoomTo(contents, factor) {
     try { if (!contents.isDestroyed() && Math.abs((contents.getZoomFactor() || 1) - factor) > 0.001) contents.setZoomFactor(factor); } catch { /* a view going away */ }

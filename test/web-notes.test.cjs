@@ -166,6 +166,11 @@ test('a note\'s words: a leading @bart is its label; what it asks', () => {
   assert.deepEqual(PAGE.mdTokens('# Title\n- one\n2 * 3 * 4 and snake_case_name'), [
     { kind: 'bold', text: 'Title' }, { kind: 'text', text: '\n\u2022 one\n2 * 3 * 4 and snake_case_name' }], 'a heading, a bullet, and stars and underscores that are not marks');
   assert.deepEqual(PAGE.mdTokens('**unclosed'), [{ kind: 'text', text: '**unclosed' }]);
+  // a checkbox, as a document's: `- [ ]`, `- []`, `[]`, and `[x]` done; a click changes the note's own text
+  assert.deepEqual(PAGE.mdTokens('todo\n- [] Ask Ada\n[x] done').filter((x) => x.kind === 'check'), [{ kind: 'check', text: '', done: false, line: 1 }, { kind: 'check', text: '', done: true, line: 2 }]);
+  assert.equal(PAGE.toggleCheck('todo\n- [] Ask Ada', 1), 'todo\n- [x] Ask Ada');
+  assert.equal(PAGE.toggleCheck('- [x] Ask Ada', 0), '- [ ] Ask Ada');
+  assert.equal(PAGE.toggleCheck('no box here', 0), 'no box here');
   assert.equal(PAGE.noteQuestion('@bart why?'), 'why?');
   assert.equal(PAGE.noteQuestion('@bart '), null);
   assert.equal(PAGE.noteQuestion('a thought'), null);

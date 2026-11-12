@@ -91,6 +91,8 @@ app.whenReady().then(async () => {
       electron: { WebContentsView: OffscreenView, session, Menu: { buildFromTemplate: () => ({ popup() {} }) }, clipboard: { writeText: (t) => told.push(['clipboard', t]) }, dialog: {}, shell: { openExternal: async () => {} } },
       getWindow: () => fakeWin, send: (channel, payload) => told.push([channel, payload]), appName: 'Engelbart', fileRoot: () => fixtures,
       partition: `probe-web-notes-${process.pid}`, pageMarks, newId: () => `m-${(n += 1)}`,
+      // the @ menu's rows (2026-11-11): a stand-in library
+      mention: async (query) => [{ id: 'row-evergreen', name: 'Evergreen notes', type: 'page' }, { id: 'row-memex', name: 'As We May Think', type: 'pdf' }].filter((row) => row.name.toLowerCase().includes(String(query).toLowerCase())),
     });
 
     let shotN = 0;
@@ -351,6 +353,22 @@ app.whenReady().then(async () => {
     await until(() => hostThere(narrow.wc), 'narrow notes');
     await shot(narrow.wc, 'narrow-notes-under-passage');
 
+    // the @ menu in a note (2026-11-11): typed after a selection, the library's rows under the note; Enter picks and never asks
+    await js(light.wc, 'window.scrollTo(0, 0)');
+    await pause(200);
+    await select(light.wc, 'Carl Louis Engelbart');
+    await type(light.wc, 'see @ever');
+    await pause(400);
+    await shot(light.wc, 'light-mention-menu');
+    const asksBefore = told.filter(([c]) => c === 'browser:box-ask').length;
+    await press(light.wc, 'Enter');
+    await pause(300);
+    await press(light.wc, 'Escape');
+    await pause(400);
+    const mentioned = listOf(lightUrl).find((m) => /lib:row-evergreen/.test(String(m.note || '')));
+    await shot(light.wc, 'light-mention-picked', { note: mentioned && mentioned.note, asked: told.filter(([c]) => c === 'browser:box-ask').length - asksBefore });
+    // a checkbox in a note
+    ink.set(lightUrl, listOf(lightUrl).map((m) => (m.id === 'old-1' ? { ...m, note: 'todo\n- [] Ask Ada\n- [x] done' } : m)));
     // zoom (2026-11-11): the menu's command, the page's own keys, and a pinch (Ctrl + the wheel); the notes follow
     const zoomOf = () => Math.round(light.wc.getZoomFactor() * 1000) / 1000;
     views.command('a', 'zoom-in'); views.command('a', 'zoom-in');

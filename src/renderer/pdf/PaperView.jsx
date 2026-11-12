@@ -127,7 +127,7 @@ import { mergeLineRects, bandRects, placeHighlight, boxSeed, selectionParts, sca
 import { nextFind, createTargetGate, sectionSpans, paintSection, clearFind, FIND, FIND_ACTIVE } from '../model/find.js';
 import { wheelZooms, wheelZoom, createPageCache } from '../model/paper-zoom.js';
 import { nearOrder, allOrder, tooFar, DRAW_AHEAD, columnGeometry, settleView, nextTick } from '../model/paper-draw.js';
-import { mentionAt, libMention, fileMention, fileMentionOf, noteHtml, noteInkHtml, noteParts, noteOffset, inlineHtml, esc, LIB_MENTION_RE, NOTE_AGENT_RE } from '../model/doc.js';
+import { mentionAt, libMention, fileMention, fileMentionOf, noteHtml, noteInkHtml, noteParts, noteOffset, inlineHtml, esc, LIB_MENTION_RE, NOTE_AGENT_RE, toggleNoteCheck } from '../model/doc.js';
 import { isFolderRow, folderRows, firstPick, parentRel } from '../model/rail.js';
 import { ERROR_INK, CARD_GROUND, cardCss, styleOf as styleDecl } from './card-look.js';
 import { cleanStyle, styleOfMark, LEGACY_PDF, groundOf, inkColor, noteType, answerType, highlightPaint, rgba } from '../../shared/annotation-style.cjs';
@@ -354,6 +354,76 @@ function answerParas(text, opts) {
     const item = line.match(/^[-*] (.*)$/), head = line.match(/^#{1,6} (.*)$/);
     return item ? `• ${inlineHtml(item[1], opts)}` : head ? `<strong>${inlineHtml(head[1], opts)}</strong>` : inlineHtml(line, opts);
   });
+}
+/**
+ * The popup's field (2026-11-11), as the document's reply field is drawn (DocEditor fieldBox; Hudson: "make the bart send
+ * bar look similar to middle canvas like w blue arrow"): on the cards' grey, a blue @bart, the words in the note's own
+ * type, a round send that is blue once something is typed. Enter sends. `@` opens the library's rows for what is typed
+ * after it, above the field ("allow me to @mention things in annotations too"): ↑ ↓ move, Enter or Tab picks and never
+ * sends, Escape closes the menu alone. `mentionItems(query)`: the workspace's (library rows only are offered).
+ */
+function ThreadBar({ look, mentionItems, onAsk, onClose }) {
+  const field = React.useRef(null);
+  const [typed, setTyped] = React.useState(false);
+  const [menu, setMenu] = React.useState(null); // { start, rows, idx }
+  const grow = (el) => { el.style.height = 'auto'; el.style.height = `${Math.min(160, el.scrollHeight)}px`; };
+  const send = () => {
+    const el = field.current, q = el ? el.value.trim() : '';
+    if (!q) return;
+    el.value = ''; grow(el); setTyped(false); setMenu(null);
+    onAsk(q);
+  };
+  const look4 = () => {
+    const el = field.current, at = el && typeof mentionItems === 'function' ? mentionAt(el.value, el.selectionStart) : null;
+    if (!at) { setMenu(null); return; }
+    const rows = (mentionItems(String(at.query || '').toLowerCase()) || []).filter((r) => r && r.kind === 'item' && r.row && r.row.id && !r.row.zotero).slice(0, 8).map((r) => ({ id: r.row.id, name: r.row.name, type: r.row.type }));
+    setMenu(rows.length ? { start: at.start, rows, idx: 0 } : null);
+  };
+  const pick = (row) => {
+    const el = field.current;
+    if (!el || !menu || !row) return;
+    el.setRangeText(`${libMention(row.name, row.id)} `, menu.start, Math.max(menu.start, el.selectionStart), 'end');
+    setMenu(null); setTyped(!!el.value.trim()); grow(el);
+    el.focus();
+  };
+  return (
+    <>
+      {menu ? (
+        <div data-thread-menu="1" style={{ margin: '0 0 8px', padding: 4, border: '1px solid #eaeaea', borderRadius: 8, background: '#fff', font: '13px/1.4 var(--font-sans)', color: '#171717' }}>
+          {menu.rows.map((row, i) => (
+            <div key={row.id} data-thread-menu-row={row.id} onMouseDown={(e) => { e.preventDefault(); e.stopPropagation(); pick(row); }}
+              style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '6px 8px', borderRadius: 6, cursor: 'pointer', whiteSpace: 'nowrap', background: i === menu.idx ? '#f2f2f2' : 'transparent' }}>
+              <span style={{ flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis' }}>{row.name}</span>
+              <span style={{ flex: 'none', color: '#8f8f8f', fontSize: 12 }}>{row.type}</span>
+            </div>
+          ))}
+        </div>
+      ) : null}
+      <div data-thread-bar="1" style={{ ...look, display: 'flex', alignItems: 'flex-end', gap: 8, padding: '8px 8px 8px 12px', borderRadius: 10, background: '#fafafa' }}>
+        <span style={{ flex: 'none', alignSelf: 'flex-start', color: '#0070f3' }}>@bart</span>
+        <textarea ref={field} data-thread-field="1" rows={1} placeholder="Respond…" aria-label="Ask Bart" spellCheck={false}
+          onInput={(e) => { grow(e.currentTarget); setTyped(!!e.currentTarget.value.trim()); look4(); }}
+          onKeyDown={(e) => {
+            e.stopPropagation();
+            if (menu && !e.nativeEvent.isComposing) {
+              const n = menu.rows.length;
+              if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); setMenu({ ...menu, idx: (menu.idx + (e.key === 'ArrowDown' ? 1 : n - 1)) % n }); return; }
+              if (e.key === 'Enter' || e.key === 'Tab') { e.preventDefault(); pick(menu.rows[menu.idx] || menu.rows[0]); return; }
+              if (e.key === 'Escape') { e.preventDefault(); setMenu(null); return; }
+            }
+            if (e.key === 'Escape') { onClose(); return; }
+            if (e.key !== 'Enter' || e.shiftKey || e.nativeEvent.isComposing) return;
+            e.preventDefault();
+            send();
+          }}
+          style={{ flex: 1, minWidth: 0, display: 'block', margin: 0, padding: 0, border: 0, background: 'none', outline: 'none', resize: 'none', overflow: 'auto', font: 'inherit', letterSpacing: 'inherit', color: 'inherit' }} />
+        <button type="button" data-thread-send="1" aria-label="Send" onClick={send}
+          style={{ flex: 'none', display: 'inline-flex', alignItems: 'center', justifyContent: 'center', width: 28, height: 28, padding: 0, border: 0, borderRadius: '50%', background: typed ? '#0070f3' : '#ececec', color: typed ? '#fff' : '#a3a3a3', cursor: 'pointer' }}>
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M12 19V5" /><path d="m5 12 7-7 7 7" /></svg>
+        </button>
+      </div>
+    </>
+  );
 }
 const setText = (el, text) => { if (el.textContent !== text) el.textContent = text; };
 /** An element made with its look, and `data` (dataset). */
@@ -2313,27 +2383,7 @@ export default class PaperView extends React.Component {
             // as the document's reply field (DocEditor fieldBox; 2026-11-11, Hudson: "make the bart send bar look similar to
             // middle canvas like w blue arrow"): on the cards' grey, a blue @bart, a round send that is blue once typed in
             <div style={{ flex: 'none', padding: '6px 14px 14px' }}>
-              <div data-thread-bar="1" style={{ ...styleDecl(type), display: 'flex', alignItems: 'flex-end', gap: 8, padding: '8px 8px 8px 12px', borderRadius: 10, background: '#fafafa' }}>
-                <span style={{ flex: 'none', alignSelf: 'flex-start', color: '#0070f3' }}>@bart</span>
-                <textarea data-thread-field="1" rows={1} placeholder="Respond…" aria-label="Ask Bart" spellCheck={false}
-                  onInput={(e) => { const el = e.currentTarget; el.style.height = 'auto'; el.style.height = `${Math.min(160, el.scrollHeight)}px`; const b = el.parentNode.querySelector('[data-thread-send]'); if (b) { const on = !!el.value.trim(); b.style.background = on ? '#0070f3' : '#ececec'; b.style.color = on ? '#fff' : '#a3a3a3'; } }}
-                  onKeyDown={(e) => {
-                    e.stopPropagation();
-                    if (e.key === 'Escape') { this.closeThread(); return; }
-                    if (e.key !== 'Enter' || e.shiftKey || e.nativeEvent.isComposing) return;
-                    e.preventDefault();
-                    const field = e.currentTarget, q = field.value.trim();
-                    if (!q) return;
-                    field.value = ''; field.style.height = 'auto';
-                    this.askMore(m, page, q);
-                  }}
-                  style={{ flex: 1, minWidth: 0, display: 'block', margin: 0, padding: 0, border: 0, background: 'none', outline: 'none', resize: 'none', overflow: 'auto', font: 'inherit', letterSpacing: 'inherit', color: 'inherit' }} />
-                <button type="button" data-thread-send="1" aria-label="Send"
-                  onClick={(e) => { const field = e.currentTarget.parentNode.querySelector('textarea'), q = field ? field.value.trim() : ''; if (!q) return; field.value = ''; field.style.height = 'auto'; this.askMore(m, page, q); }}
-                  style={{ flex: 'none', display: 'inline-flex', alignItems: 'center', justifyContent: 'center', width: 28, height: 28, padding: 0, border: 0, borderRadius: '50%', background: '#ececec', color: '#a3a3a3', cursor: 'pointer' }}>
-                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M12 19V5" /><path d="m5 12 7-7 7 7" /></svg>
-                </button>
-              </div>
+              <ThreadBar look={styleDecl(type)} mentionItems={this.props.mentionItems} onAsk={(q) => this.askMore(m, page, q)} onClose={() => this.closeThread()} />
             </div>
           ) : null}
         </div>
@@ -2634,11 +2684,19 @@ export default class PaperView extends React.Component {
       ev.stopPropagation(); // not a click on the page: no new note, the pending selection stays (as in a field)
       if (ev.button !== 0) return;
       ev.preventDefault();
-      if (ev.target.closest && ev.target.closest('[data-lib],[data-file],a[data-link]')) return; // its click opens it
+      if (ev.target.closest && ev.target.closest('[data-lib],[data-file],a[data-link],[data-note-check]')) return; // its click opens it, or ticks it
       if (this.hasThread(m) && !this.onNoteWords(view, ev)) return; // off its words: the click opens its exchange (cardBox)
       this.startPress(ev, m, page, view);
     };
     view.onclick = (ev) => {
+      // a checkbox ticked or cleared: the note's text changes, as a document's does (2026-11-11)
+      const check = ev.target.closest && ev.target.closest('[data-note-check]');
+      if (check) {
+        ev.preventDefault(); ev.stopPropagation();
+        const next = toggleNoteCheck(m.note, Number(check.dataset.noteCheck));
+        if (next !== m.note) { m.note = next; this.scheduleSave(); this.renderMarks(page); }
+        return;
+      }
       // an address written in the note (noteMdHtml) opens as an answer's does, never in the app's own window
       const address = ev.target.closest && ev.target.closest('a[data-link]');
       if (address) { ev.preventDefault(); ev.stopPropagation(); if (this.props.onOpenLink) this.props.onOpenLink(address.getAttribute('href')); return; }

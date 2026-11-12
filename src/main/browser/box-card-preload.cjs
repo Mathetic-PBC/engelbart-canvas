@@ -14,7 +14,7 @@
 const CHANNELS = Object.freeze({
   state: 'box-card:state', ready: 'box-card:ready', note: 'box-card:note', ask: 'box-card:ask',
   stop: 'box-card:stop', remove: 'box-card:remove', size: 'box-card:size',
-  copy: 'box-card:copy', continue: 'box-card:continue', deleteAsk: 'box-card:delete-ask', close: 'box-card:close',
+  mention: 'box-card:mention', copy: 'box-card:copy', continue: 'box-card:continue', deleteAsk: 'box-card:delete-ask', close: 'box-card:close',
 });
 
 function runInCard() {
@@ -30,6 +30,7 @@ function runInCard() {
     ask: (question) => ipcRenderer.send(CHANNELS.ask, String(question)),
     stop: (askId) => ipcRenderer.send(CHANNELS.stop, String(askId)),
     remove: () => ipcRenderer.send(CHANNELS.remove),
+    mention: (query) => ipcRenderer.invoke(CHANNELS.mention, String(query)), // the popup's field's @ menu: [{ id, name, type }]
     copy: (text) => ipcRenderer.send(CHANNELS.copy, String(text)),
     continueAsk: (askId) => ipcRenderer.send(CHANNELS.continue, String(askId)),
     deleteAsk: (askId) => ipcRenderer.send(CHANNELS.deleteAsk, String(askId)),

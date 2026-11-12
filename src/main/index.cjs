@@ -22,7 +22,7 @@ const { createScanner, accessSpec } = require('./connect/offthread.cjs');
 const { SessionManager } = require('./terminal/session-manager.cjs');
 const { environmentForSessions } = require('./shell-rc.cjs');
 const { createSweeper } = require('./context/sweeper.cjs');
-const { createSearchIndexer } = require('./store/search.cjs');
+const { createSearchIndexer, searchLibrary } = require('./store/search.cjs');
 const { readPageTexts, keepRenderedText, knowsPage } = require('./context/page-texts.cjs');
 const { inspectPdf, pdfTitle } = require('./context/pdf-kind.cjs');
 const { createCliSummarizer, createFakeSummarizer } = require('./context/summarizer.cjs');
@@ -810,6 +810,27 @@ if (!hasSingleInstanceLock) {
           fileRoot: () => homeDir,
           onLayerChange: () => postItViews.raise(),
           partition: BROWSER_PARTITION,
+          // The @ menu in a page's note and in the popup's field (2026-11-11): the library's rows whose name holds every
+          // word typed (those that start with it first), then what the search finds by what things say; with nothing
+          // typed yet, the rows changed last.
+          mention: async (query) => {
+            const ctx = await store.context();
+            const rows = await ctx.libraryDb.list();
+            const words = String(query || '').toLowerCase().split(/\s+/).filter(Boolean);
+            const when = (row) => { const v = row.updated_at || row.updatedAt || row.created_at || row.createdAt; const t = v instanceof Date ? v.getTime() : Date.parse(v); return Number.isFinite(t) ? t : 0; };
+            const named = rows.filter((row) => row && row.id && words.every((w) => String(row.name || '').toLowerCase().includes(w)));
+            const first = words.length ? String(query).toLowerCase() : '';
+            named.sort((a, b) => (first ? Number(String(b.name || '').toLowerCase().startsWith(first)) - Number(String(a.name || '').toLowerCase().startsWith(first)) : 0) || when(b) - when(a));
+            const out = named.slice(0, 8);
+            if (out.length < 8 && String(query || '').trim().length >= 3) {
+              try {
+                const found = await searchLibrary(ctx, String(query), { limit: 8 });
+                const byId = new Map(rows.map((row) => [row.id, row]));
+                for (const hit of found.items) { const row = byId.get(hit.id); if (row && !out.includes(row) && out.length < 8) out.push(row); }
+              } catch { /* the names found stand */ }
+            }
+            return out.map((row) => ({ id: row.id, name: row.name, type: row.type }));
+          },
           // A loaded page's words as drawn, kept for search when the library holds the page by its address (2026-11-11,
           // context/page-texts.cjs): the page is asked for them only then.
           pageText: async (url, read) => {

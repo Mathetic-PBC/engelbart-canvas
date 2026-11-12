@@ -909,7 +909,7 @@ const Stage = React.forwardRef(function Stage({ projectId, visible, full, onFull
   }, []);
   // A box's card (MATH-70 build 2): its asks and Stops, through what the workspace gave; what runs goes back to main.
   const boxHandlers = React.useRef(null);
-  boxHandlers.current = { onAsk, onStopAsk, onDismissAsk, pendingAsks, onContinueAsk };
+  boxHandlers.current = { onAsk, onStopAsk, onDismissAsk, pendingAsks, onContinueAsk, onOpenItem, library };
   // Where Continue goes, for a web note's popup to say (main's browser views; a pdf's popup takes the prop).
   React.useEffect(() => { if (typeof api.browserContinueIn === 'function') api.browserContinueIn(continueIn === 'note' ? 'note' : 'project').catch(() => {}); }, [continueIn]);
   React.useEffect(() => {
@@ -929,7 +929,12 @@ const Stage = React.forwardRef(function Stage({ projectId, visible, full, onFull
       const h = boxHandlers.current;
       if (h.onContinueAsk && markId) h.onContinueAsk({ markId, quote: quote || '', question: question || '', answer: answer || '', foot: foot || '', paper: { name: title || '', rowId: null, url: url || null } });
     }) : () => {};
-    return () => { offAsk(); offStop(); offContinue(); };
+    // a mention clicked in a page's note opens its row, as one in a pdf's note does
+    const offItem = api.onBrowserOpenItem ? api.onBrowserOpenItem(({ id }) => {
+      const h = boxHandlers.current, row = (h.library || []).find((r) => r && r.id === id);
+      if (row && h.onOpenItem) h.onOpenItem(row);
+    }) : () => {};
+    return () => { offAsk(); offStop(); offContinue(); offItem(); };
   }, []);
   const boxAsks = React.useMemo(() => (pendingAsks || []).filter((p) => p && p.source === 'web' && p.askId && p.markId), [pendingAsks]);
   React.useEffect(() => { if (api.browserBoxAsks) quiet(api.browserBoxAsks(boxAsks)); }, [boxAsks]);

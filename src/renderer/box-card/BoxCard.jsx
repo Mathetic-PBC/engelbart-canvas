@@ -253,7 +253,7 @@ function ThreadNote({ note, look }) {
   const m = String(note || '').match(/^(\s*)(@bart)(?=\s|$)/i);
   return (
     <div data-thread-note="1" style={{ flex: 'none', ...look, whiteSpace: 'pre-wrap', overflowWrap: 'break-word' }}>
-      {m ? <><span style={{ color: '#0070f3' }}>{m[2]}</span>{String(note).slice(m[0].length)}</> : note}
+      {m ? <><span style={{ color: '#0070f3' }}>{m[2]}</span>{shownMentions(String(note).slice(m[0].length))}</> : shownMentions(note)}
     </div>
   );
 }
@@ -261,7 +261,7 @@ function ThreadNote({ note, look }) {
 /** One answer in the popup: its question in grey when the note does not ask it now, the answer, its sources, and the
  *  actions shown on hover. */
 function ThreadAnswer({ ask, note, looks, continueIn }) {
-  const asked = askedByNote(ask.question, note) ? '' : String(ask.question || '');
+  const asked = askedByNote(ask.question, note) ? '' : shownMentions(ask.question);
   const [said, setSaid] = React.useState(null);
   const say = (what) => { setSaid(what); setTimeout(() => setSaid(null), 1400); };
   return (
@@ -281,22 +281,68 @@ function ThreadAnswer({ ask, note, looks, continueIn }) {
  * The popup's field, as the document's reply field is drawn (DocEditor fieldBox; Hudson, 2026-11-11: "make the bart send
  * bar look similar to middle canvas like w blue arrow"): on the cards' grey with no outline, a blue @bart, the words in
  * the note's own type, and a round send at its lower right that is blue once something is typed. Enter sends.
+ * `@` opens the library's rows for what is typed after it (main finds them, api.mention), above the field, as a
+ * document's menu: ↑ ↓ move, Enter or Tab picks (never sends), Escape closes it. A pick writes the mention as a document does.
  */
+const MENTION_SHOWN = /@\[([^\]\n]+)\]\(lib:[\w-]+(?::[^)\s]+)?\)/g;
+/** Text with each library mention as its name (`@Name`), for the popup's question lines. */
+const shownMentions = (text) => String(text == null ? '' : text).replace(MENTION_SHOWN, '@$1');
+const mentionQuery = (text, caret) => { const m = String(text || '').slice(0, caret).match(/@([^\s@[\]]{0,30})$/); return m ? { query: m[1], start: caret - m[0].length } : null; };
+const mentionToken = (name, id) => `@[${String(name || '').replace(/[[\]\n]/g, '').trim() || 'Untitled'}](lib:${id})`;
+
 function ThreadField({ look }) {
   const field = React.useRef(null);
   const [typed, setTyped] = React.useState(false);
+  const [menu, setMenu] = React.useState(null); // { start, rows, idx }
+  const seq = React.useRef(0);
   const send = () => {
     const el = field.current, q = el ? el.value.trim() : '';
     if (!q) return;
-    el.value = ''; el.style.height = 'auto'; setTyped(false);
+    el.value = ''; el.style.height = 'auto'; setTyped(false); setMenu(null);
     api.ask(q);
   };
+  const look4 = () => {
+    const el = field.current, at = el ? mentionQuery(el.value, el.selectionStart) : null;
+    if (!at || typeof api.mention !== 'function') { seq.current += 1; setMenu(null); return; }
+    const mine = (seq.current += 1);
+    Promise.resolve(api.mention(at.query)).catch(() => []).then((rows) => {
+      if (seq.current !== mine) return;
+      const list = (Array.isArray(rows) ? rows : []).filter((r) => r && r.id && r.name).slice(0, 8);
+      setMenu(list.length ? { start: at.start, rows: list, idx: 0 } : null);
+    });
+  };
+  const pick = (row) => {
+    const el = field.current;
+    if (!el || !menu || !row) return;
+    el.setRangeText(`${mentionToken(row.name, row.id)} `, menu.start, Math.max(menu.start, el.selectionStart), 'end');
+    seq.current += 1; setMenu(null); setTyped(!!el.value.trim());
+    el.style.height = 'auto'; el.style.height = `${Math.min(160, el.scrollHeight)}px`;
+    el.focus();
+  };
   return (
+    <>
+    {menu ? (
+      <div data-thread-menu="1" style={{ flex: 'none', margin: '8px 0 0', padding: 4, border: '1px solid #eaeaea', borderRadius: 8, background: '#fff', font: '13px/1.4 var(--font-sans)', color: '#171717' }}>
+        {menu.rows.map((row, i) => (
+          <div key={row.id} data-thread-menu-row={row.id} onMouseDown={(e) => { e.preventDefault(); pick(row); }}
+            style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '6px 8px', borderRadius: 6, cursor: 'pointer', whiteSpace: 'nowrap', background: i === menu.idx ? '#f2f2f2' : 'transparent' }}>
+            <span style={{ flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis' }}>{row.name}</span>
+            <span style={{ flex: 'none', color: '#8f8f8f', fontSize: 12 }}>{row.type}</span>
+          </div>
+        ))}
+      </div>
+    ) : null}
     <div data-thread-bar="1" style={{ flex: 'none', display: 'flex', alignItems: 'flex-end', gap: 8, margin: '10px 0 0', padding: '8px 8px 8px 12px', borderRadius: 10, background: '#fafafa', ...look }}>
       <span style={{ flex: 'none', alignSelf: 'flex-start', color: '#0070f3' }}>@bart</span>
       <textarea ref={field} data-thread-field="1" rows={1} placeholder="Respond…" aria-label="Ask Bart" spellCheck={false}
-        onInput={(e) => { e.currentTarget.style.height = 'auto'; e.currentTarget.style.height = `${Math.min(160, e.currentTarget.scrollHeight)}px`; setTyped(!!e.currentTarget.value.trim()); }}
+        onInput={(e) => { e.currentTarget.style.height = 'auto'; e.currentTarget.style.height = `${Math.min(160, e.currentTarget.scrollHeight)}px`; setTyped(!!e.currentTarget.value.trim()); look4(); }}
         onKeyDown={(e) => {
+          if (menu && !e.nativeEvent.isComposing) {
+            const n = menu.rows.length;
+            if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); setMenu({ ...menu, idx: (menu.idx + (e.key === 'ArrowDown' ? 1 : n - 1)) % n }); return; }
+            if (e.key === 'Enter' || e.key === 'Tab') { e.preventDefault(); pick(menu.rows[menu.idx] || menu.rows[0]); return; }
+            if (e.key === 'Escape') { e.preventDefault(); seq.current += 1; setMenu(null); return; }
+          }
           if (e.key === 'Escape') { api.close(); return; }
           if (e.key !== 'Enter' || e.shiftKey || e.nativeEvent.isComposing) return;
           e.preventDefault();
@@ -308,6 +354,7 @@ function ThreadField({ look }) {
         <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M12 19V5" /><path d="m5 12 7-7 7 7" /></svg>
       </button>
     </div>
+    </>
   );
 }
 

@@ -94,6 +94,9 @@ const CHANNELS = Object.freeze({
   unmark: 'engelbart-page:unmark',
   // a pinch on the trackpad (2026-11-11): how far, as the wheel says it; main zooms the page
   zoom: 'engelbart-page:zoom',
+  // the @ menu in a note (2026-11-11): what the library holds for the words typed (invoked → [{ id, name, type }]), and a
+  // mention clicked in a note (openItem: its library id)
+  mention: 'engelbart-page:mention', openItem: 'engelbart-page:open-item',
   // notes in the page (2026-11-11). Page → main: look (invoked: { fileable, current, types }), font (invoked: Caveat's
   // bytes), keep (invoked: { quote, note } → the mark kept, or null), patch ({ id, note?, pos?, w? }), ask ({ id, question,
   // note, pageText }), remove (an id), open ({ id, askId }: the exchange's popup). Main → page: look ({ current }: the
@@ -645,10 +648,33 @@ function noteParts(note) {
  * A note's words as they are drawn while no one types in it (Hudson, 2026-11-11: "add back the md formatting to the
  * annotations"): the marks a person writes by hand, and nothing else. → [{ kind: 'text' | 'bold' | 'italic' | 'code' |
  * 'link', text, href? }], line breaks kept in the text. `**bold**`, `*italic*` / `_italic_`, `` `code` ``,
- * `[words](https://…)`; a line's leading `- ` or `* ` is a bullet, and `# ` (to six) makes the line bold. Anything
- * unclosed is left as typed. While the note is typed in, it shows as typed.
+ * `[words](https://…)`; a line's leading `- ` or `* ` is a bullet, and `# ` (to six) makes the line bold. A line that
+ * starts `- [ ]`, `- []` or `[]` (x inside: done) is a checkbox, as in a document ({ kind: 'check', done, line: its
+ * line in the text }; Hudson, 2026-11-11: "this should have been a checkbox"). Anything unclosed is left as typed.
+ * While the note is typed in, it shows as typed.
  */
-const MD_INLINE = /(\*\*[^*\n]+?\*\*|`[^`\n]+?`|\*[^*\s][^*\n]*?\*|(?<![\w])_[^_\s][^_\n]*?_(?![\w])|\[[^\]\n]+?\]\(https?:\/\/[^\s)]+\))/;
+const MD_CHECK = /^(\s*)(?:[-*] )?\[([ xX]?)\](?: (.*))?$/;
+/** `note` with the checkbox on its line `line` ticked or cleared; the note itself when that line has none. */
+function toggleCheck(note, line) {
+  const lines = String(note == null ? '' : note).split('\n');
+  const m = lines[line] != null ? lines[line].match(MD_CHECK) : null;
+  if (!m) return String(note == null ? '' : note);
+  lines[line] = lines[line].replace(/\[([ xX]?)\]/, m[2] && m[2] !== ' ' ? '[ ]' : '[x]');
+  return lines.join('\n');
+}
+const MD_MENTION = /^@\[([^\]\n]+)\]\(lib:([\w-]+)(?::[^)\s]+)?\)$/;
+/**
+ * The @ menu's query in a note being typed: what stands between the last `@` and the caret (no space, at most 30
+ * characters, as a document's menu reads it; model/doc.js mentionAt) → { query, start }, or null.
+ */
+function mentionQuery(text, caret) {
+  const before = String(text == null ? '' : text).slice(0, caret);
+  const m = before.match(/@([^\s@[\]]{0,30})$/);
+  return m ? { query: m[1], start: caret - m[0].length } : null;
+}
+/** What picking a library item writes into a note (model/doc.js libMention). */
+const mentionToken = (name, id) => `@[${String(name || '').replace(/[[\]\n]/g, '').trim() || 'Untitled'}](lib:${id})`;
+const MD_INLINE = /(@\[[^\]\n]+\]\(lib:[\w-]+(?::[^)\s]+)?\)|\*\*[^*\n]+?\*\*|`[^`\n]+?`|\*[^*\s][^*\n]*?\*|(?<![\w])_[^_\s][^_\n]*?_(?![\w])|\[[^\]\n]+?\]\(https?:\/\/[^\s)]+\))/;
 function mdTokens(text) {
   const out = [];
   const push = (kind, value, href) => {
@@ -659,6 +685,8 @@ function mdTokens(text) {
   const inline = (line, bold) => {
     for (const p of line.split(MD_INLINE)) {
       if (!p) continue;
+      const mention = p.match(MD_MENTION);
+      if (mention) { out.push({ kind: 'mention', text: `@${mention[1]}`, id: mention[2] }); continue; }
       const link = p.match(/^\[([^\]\n]+?)\]\((https?:\/\/[^\s)]+)\)$/);
       if (link) push('link', link[1], link[2]);
       else if (/^\*\*[^*\n]+\*\*$/.test(p)) push('bold', p.slice(2, -2));
@@ -669,6 +697,8 @@ function mdTokens(text) {
   };
   String(text == null ? '' : text).split('\n').forEach((line, i) => {
     if (i) push('text', '\n');
+    const check = line.match(MD_CHECK);
+    if (check) { push('text', check[1]); out.push({ kind: 'check', text: '', done: !!check[2] && check[2] !== ' ', line: i }); push('text', ' '); inline(check[3] || '', false); return; }
     const item = line.match(/^(\s*)[-*] (.*)$/), head = line.match(/^\s*#{1,6} (.*)$/);
     if (item) { push('text', `${item[1]}\u2022 `); inline(item[2], false); } else if (head) inline(head[1], true); else inline(line, false);
   });
@@ -1266,7 +1296,7 @@ function runInPage() {
   // `types`: main's note type for each font and ink ([on a light ground, on a dark one]); `current`: the style a new mark
   // gets now; `fileable`: whether this page's ink is kept at all (no keys are taken on a page whose is not); `editing`:
   // { id, field } while a note is typed in; `press`: a press on a note, { id, kind: 'press' | 'move' | 'size', … }.
-  const ink = { host: null, root: null, layer: null, els: new Map(), types: null, current: null, fileable: false, font: null, editing: null, press: null, seq: 0, timers: new Map(), sent: new Map() };
+  const ink = { host: null, root: null, layer: null, els: new Map(), types: null, current: null, fileable: false, font: null, editing: null, press: null, mention: null, seq: 0, timers: new Map(), sent: new Map() };
   const running = new Map(); // mark id → [{ askId, label, failed }]: what Bart is doing on it (main's `running`)
   let pointerDown = false, down = null;
   const isTemp = (id) => String(id).startsWith('new-'); // a highlight being kept, until main answers with its id
@@ -1352,6 +1382,16 @@ function runInPage() {
 .words b{font-weight:700}
 .words i{font-style:italic}
 .words code{padding:0 .25em;border-radius:4px;background:var(--edge);font:.82em/1.4 ui-monospace,SFMono-Regular,Menlo,monospace}
+.words .check{display:inline-flex;align-items:center;justify-content:center;box-sizing:border-box;width:.72em;height:.72em;min-width:13px;min-height:13px;vertical-align:-.06em;border:1.5px solid #c9c9c9;border-radius:4px;background:var(--chip);color:#fff;cursor:pointer}
+.words .check.done{border-color:#0070f3;background:#0070f3}
+.words .check svg{width:76%;height:76%;pointer-events:none}
+.words .mention{color:var(--blue);cursor:pointer}
+.menu{position:absolute;z-index:3;box-sizing:border-box;min-width:220px;max-width:320px;padding:4px;border:1px solid #eaeaea;border-radius:8px;background:#fff;box-shadow:0 8px 24px rgba(0,0,0,.12);font:13px/1.4 var(--font-sans);color:#171717;pointer-events:auto;text-align:left;user-select:none;-webkit-user-select:none}
+.menu .row{display:flex;align-items:center;gap:8px;padding:6px 8px;border-radius:6px;cursor:pointer;white-space:nowrap}
+.menu .row.on{background:#f2f2f2}
+.menu .row .n{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis}
+.menu .row .k{flex:none;color:#8f8f8f;font-size:12px}
+.menu .row.bartrow .n{color:#0070f3}
 .words .link{text-decoration:underline;text-decoration-thickness:1px;text-underline-offset:.15em}
 .ink{position:absolute;inset:0;white-space:pre-wrap;overflow-wrap:break-word;pointer-events:none}
 .field.asking{-webkit-text-fill-color:transparent}
@@ -1388,6 +1428,7 @@ function runInPage() {
     chat: 'M2.69 3.13a.33.33 0 0 1 .43-.43l10.67 4.33a.33.33 0 0 1-.04.63l-4.09 1.05a1.33 1.33 0 0 0-.95.96l-1.05 4.08a.33.33 0 0 1-.63.05z',
     move: 'M3.5 6h.01M8 6h.01M12.5 6h.01M3.5 10h.01M8 10h.01M12.5 10h.01', // a grip of six dots
     size: 'M13 5.5 5.5 13M13 10 10 13', // the corner's two strokes
+    tick: 'M3.3 8.5 6.7 11.7l6-7.2', // a ticked checkbox's
   };
   function glyph(name, width = 1.5) {
     const svg = document.createElementNS(SVG_NS, 'svg');
@@ -1481,10 +1522,20 @@ function runInPage() {
       // a question to Bart that has its exchange under it is not drawn again above it (Hudson, 2026-11-11: "dont show the
       // og prompt since there is a hyperlink"): the line is the note now, and the popup shows the question
       const asked = !!parts.label && (m.asks.length > 0 || (running.get(id) || []).length > 0);
+      // the note's line a token's line is: the words drawn start after whatever stands before them (a leading @bart)
+      const whole = String(m.note == null ? '' : m.note), lineBase = (whole.slice(0, whole.length - parts.rest.length).match(/\n/g) || []).length;
       if (asked) parts.label = parts.rest = '';
       if (parts.label) nodes.push(make('span', 'bart', parts.label));
       for (const t of mdTokens(parts.rest)) {
         if (t.kind === 'text') nodes.push(document.createTextNode(t.text));
+        else if (t.kind === 'check') {
+          const box = make('span', t.done ? 'check done' : 'check');
+          box.dataset.line = String(t.line + lineBase);
+          box.setAttribute('role', 'checkbox');
+          box.setAttribute('aria-checked', String(t.done));
+          if (t.done) box.append(glyph('tick', 2));
+          nodes.push(box);
+        } else if (t.kind === 'mention') { const chip = make('span', 'mention', t.text); chip.dataset.lib = t.id; nodes.push(chip); }
         else nodes.push(make(t.kind === 'bold' ? 'b' : t.kind === 'italic' ? 'i' : t.kind === 'code' ? 'code' : 'span', t.kind === 'link' ? 'link' : '', t.text));
       }
       held.words.replaceChildren(...nodes);
@@ -1638,12 +1689,63 @@ function runInPage() {
   function endEdit() {
     const e = ink.editing;
     if (!e) return;
+    closeMention();
     ink.editing = null;
     const m = info.get(e.id);
     if (m) { m.note = e.field.value; flushNote(e.id); }
     try { e.field.blur(); } catch { /* gone */ }
     drawNotes();
     focusChanged();
+  }
+  /* the @ menu (2026-11-11, Hudson: "allow me to @mention things in annotations too and have the search modal pop up
+     like it does in middle canvas"): under the note being typed in, the library's rows for the words after the `@` (main
+     finds them), and Bart at the start of a note. A pick writes the mention as a document does. */
+  function closeMention() {
+    const open = ink.mention;
+    ink.mention = null;
+    if (open && open.el) open.el.remove();
+  }
+  function askMention() {
+    const e = ink.editing;
+    const at = e ? mentionQuery(e.field.value, e.field.selectionStart) : null;
+    if (!at) { closeMention(); return; }
+    const seq = (ink.seq += 1), was = ink.mention;
+    ink.mention = { id: e.id, start: at.start, query: at.query, rows: was && was.id === e.id ? was.rows : [], idx: 0, seq, el: was ? was.el : null };
+    const bart = !e.field.value.slice(0, at.start).trim() && 'bart'.startsWith(at.query.toLowerCase());
+    Promise.resolve(ipcRenderer.invoke(CHANNELS.mention, at.query)).catch(() => []).then((rows) => {
+      const open = ink.mention;
+      if (!open || open.seq !== seq) return;
+      const list = (Array.isArray(rows) ? rows : []).filter((r) => r && typeof r.id === 'string' && typeof r.name === 'string').slice(0, 8);
+      open.rows = [...(bart ? [{ bart: true, name: 'Bart', type: 'Ask' }] : []), ...list];
+      open.idx = 0;
+      drawMention();
+    });
+  }
+  function drawMention() {
+    const open = ink.mention, held = open && ink.els.get(open.id);
+    if (!open || !held || !ink.layer) return;
+    if (!open.rows.length) { if (open.el) { open.el.remove(); open.el = null; } return; }
+    if (!open.el) { open.el = make('div', 'menu'); ink.layer.append(open.el); }
+    open.el.replaceChildren(...open.rows.map((row, i) => {
+      const el = make('div', `row${i === open.idx ? ' on' : ''}${row.bart ? ' bartrow' : ''}`);
+      el.dataset.row = String(i);
+      el.append(make('span', 'n', row.bart ? '@bart' : row.name), make('span', 'k', String(row.type || '')));
+      return el;
+    }));
+    const box = held.el.getBoundingClientRect(), at = origin();
+    open.el.style.left = `${Math.round(box.left + window.scrollX - at.x)}px`;
+    open.el.style.top = `${Math.round(box.bottom + window.scrollY - at.y + HANDLE + 4)}px`;
+  }
+  function pickMention(row) {
+    const open = ink.mention, e = ink.editing;
+    if (!open || !e || !row) return;
+    const field = e.field, end = field.selectionStart;
+    field.setRangeText(row.bart ? '@bart ' : `${mentionToken(row.name, row.id)} `, open.start, Math.max(open.start, end), 'end');
+    const m = info.get(e.id);
+    if (m) { m.note = field.value; saveSoon(e.id); }
+    closeMention();
+    inkField(); fitField(); placeSoon();
+    try { field.focus({ preventScroll: true }); } catch { /* gone */ }
   }
   function saveSoon(id) {
     clearTimeout(ink.timers.get(id));
@@ -1748,6 +1850,14 @@ function runInPage() {
       event.stopImmediatePropagation();
       const e = ink.editing;
       if (event.type !== 'keydown' || !e || event.isComposing) return;
+      // the @ menu's keys first, while it is open: ↑ ↓ move, Enter or Tab picks, Escape closes it alone (as a document's)
+      const menu = ink.mention && ink.mention.rows.length ? ink.mention : null;
+      if (menu) {
+        const n = menu.rows.length;
+        if (event.key === 'ArrowDown' || event.key === 'ArrowUp') { event.preventDefault(); menu.idx = (menu.idx + (event.key === 'ArrowDown' ? 1 : n - 1)) % n; drawMention(); return; }
+        if (event.key === 'Enter' || event.key === 'Tab') { event.preventDefault(); pickMention(menu.rows[menu.idx] || menu.rows[0]); return; }
+        if (event.key === 'Escape') { event.preventDefault(); closeMention(); return; }
+      }
       if (event.key === 'Escape') { event.preventDefault(); endEdit(); return; }
       if (event.key === 'Enter' && !event.shiftKey && !event.metaKey && !event.ctrlKey && !event.altKey && /^\s*@bart(?=\s|$)/i.test(e.field.value)) {
         event.preventDefault();
@@ -1791,6 +1901,7 @@ function runInPage() {
     inkField();
     fitField();
     placeSoon();
+    askMention();
   }
   /** Where a note is now from its passage's first line (a `pos`). */
   const offsetOf = (held) => (held && held.place ? { x: Math.round(held.place.x - held.place.first.left), y: Math.round(held.place.y - held.place.first.top) } : { x: 0, y: 0 });
@@ -1813,16 +1924,20 @@ function runInPage() {
     pointerDown = false;
     if (event.button !== 0) return;
     const el = inkAt(event), note = el && el.closest('.note'), id = note && note.dataset.id, held = id && ink.els.get(id);
+    const menuRow = el && el.closest('.menu .row');
+    if (menuRow) { event.preventDefault(); const open = ink.mention; if (open) pickMention(open.rows[Number(menuRow.dataset.row)]); return; } // the field keeps the keyboard
     if (!held || isTemp(id)) return;
     if (el.closest('.field')) return; // the caret goes where it was pressed
     event.preventDefault(); // no selection starts in the page from a note
     if (ink.editing && ink.editing.id !== id) endEdit();
     const fold = el.closest('[data-ask],[data-run]');
+    const check = el.closest('.check');
+    const chip = el.closest('.mention');
     const kind = el.closest('.grip.move') ? 'move' : el.closest('.grip.size') ? 'size' : 'press';
     // off the note's own words (its edge, its foot, the room after a line's end): a click there opens its exchange
     let onWords = false;
-    try { const range = document.createRange(); range.selectNodeContents(held.words); onWords = [...range.getClientRects()].some((r) => event.clientX >= r.left - 2 && event.clientX <= r.right + 2 && event.clientY >= r.top && event.clientY <= r.bottom); } catch { onWords = !!el.closest('.words'); }
-    ink.press = { id, kind, onWords, from: { x: event.clientX, y: event.clientY }, start: offsetOf(held), w: held.place ? held.place.w : NOTE_W, fold: fold ? { ask: fold.dataset.ask || null, run: fold.dataset.run || null } : null };
+    try { const range = document.createRange(); range.selectNodeContents(held.words); onWords = !!el.closest('.check') || [...range.getClientRects()].some((r) => event.clientX >= r.left - 2 && event.clientX <= r.right + 2 && event.clientY >= r.top && event.clientY <= r.bottom); } catch { onWords = !!el.closest('.words'); }
+    ink.press = { id, kind, onWords, lib: chip ? chip.dataset.lib : null, check: check ? Number(check.dataset.line) : null, from: { x: event.clientX, y: event.clientY }, start: offsetOf(held), w: held.place ? held.place.w : NOTE_W, fold: fold ? { ask: fold.dataset.ask || null, run: fold.dataset.run || null } : null };
     if (kind === 'size') info.get(id).pos = ink.press.start; // resized, it stays where it is and grows to the right
     if (kind !== 'press') held.el.classList.add(kind === 'move' ? 'moving' : 'sizing');
   }
@@ -1855,7 +1970,12 @@ function runInPage() {
       // a click: on an answer's line its exchange (main's popup), else the note is typed in
       // (Hudson, 2026-11-11: "clicking on note whitespace … should open it as a popup modal like clicking on the hyperlink does")
       const last = m.asks.length ? m.asks[m.asks.length - 1].id : ((running.get(p.id) || [])[0] || {}).askId;
-      if (p.fold) ipcRenderer.send(CHANNELS.open, { id: p.id, askId: p.fold.ask || p.fold.run });
+      if (p.lib) ipcRenderer.send(CHANNELS.openItem, p.lib); // a mention: its item opens, as in a document
+      else if (p.check != null && Number.isFinite(p.check)) {
+        // a checkbox ticked or cleared: the note's text changes, as a document's does
+        const next = toggleCheck(m.note, p.check);
+        if (next !== m.note) { m.note = next; ipcRenderer.send(CHANNELS.patch, { id: p.id, note: next }); drawNotes(); }
+      } else if (p.fold) ipcRenderer.send(CHANNELS.open, { id: p.id, askId: p.fold.ask || p.fold.run });
       else if (!p.onWords && last) ipcRenderer.send(CHANNELS.open, { id: p.id, askId: last });
       else editNote(p.id);
       return;
@@ -1927,4 +2047,4 @@ function runInPage() {
 }
 
 if (typeof window !== 'undefined' && typeof document !== 'undefined' && typeof require === 'function') runInPage();
-else if (typeof module === 'object' && module && module.exports) module.exports = { CHANNELS, HIGHLIGHT, PAINT, SECTION, SECTIONS, MAX_SECTIONS, SECTION_MAX, SECTION_WAIT, findWords, matchWords, sectionEnd, CONTEXT, MAX_EXACT, MAX_AFFIX, PAGE_TEXT, BOX_TEXT, EDGE, HANDLES, HANDLE_HIT, MIN_BOX, CURSORS, EDGE_CURSOR, LIVE_RESIZE, VISIBILITY, CLICK_SLOP, inRects, highlightAt, holdingHighlight, textMap, rangeOf, snapWords, quoteOf, textAround, anchor, alike, chooseAnchor, fractionsOf, placeIn, sameElement, refind, boxAt, handleAt, cursorFor, resizeRect, shows, NOTE_W, NOTE_MIN, NOTE_MAX, NOTE_GAP, NOTE_EDGE, NOTE_SPACE, UNDER_GAP, NOTE_THIN, COLUMN_SHARE, COLUMN_SLACK, PRESS_MOVE, HANDLE, FONT_NAME, lineBoxes, colorOf, groundOfRgb, groundBehind, columnIndex, notePlace, spaceNotes, pageKey, noteParts, mdTokens, noteQuestion, paintName };
+else if (typeof module === 'object' && module && module.exports) module.exports = { CHANNELS, HIGHLIGHT, PAINT, SECTION, SECTIONS, MAX_SECTIONS, SECTION_MAX, SECTION_WAIT, findWords, matchWords, sectionEnd, CONTEXT, MAX_EXACT, MAX_AFFIX, PAGE_TEXT, BOX_TEXT, EDGE, HANDLES, HANDLE_HIT, MIN_BOX, CURSORS, EDGE_CURSOR, LIVE_RESIZE, VISIBILITY, CLICK_SLOP, inRects, highlightAt, holdingHighlight, textMap, rangeOf, snapWords, quoteOf, textAround, anchor, alike, chooseAnchor, fractionsOf, placeIn, sameElement, refind, boxAt, handleAt, cursorFor, resizeRect, shows, NOTE_W, NOTE_MIN, NOTE_MAX, NOTE_GAP, NOTE_EDGE, NOTE_SPACE, UNDER_GAP, NOTE_THIN, COLUMN_SHARE, COLUMN_SLACK, PRESS_MOVE, HANDLE, FONT_NAME, lineBoxes, colorOf, groundOfRgb, groundBehind, columnIndex, notePlace, spaceNotes, pageKey, noteParts, mdTokens, toggleCheck, mentionQuery, mentionToken, noteQuestion, paintName };
