@@ -82,6 +82,11 @@ test('the text column: the outermost element around the passage that is not the 
   assert.equal(PAGE.columnIndex([{ width: 1384 }, { width: 1400 }], 1400), 0, 'a page with no column: the block itself');
   assert.equal(PAGE.columnIndex([{ width: 200 }, { width: 0 }, { width: 600 }], 1400), 2, 'an element with no box is passed over');
   assert.equal(PAGE.columnIndex([], 1000), 0);
+  // the column ends where empty room begins: text 650 wide in an 850 wrapper with nothing beside it
+  const wide = [{ width: 650, right: 660 }, { width: 650, right: 660 }, { width: 850, right: 860 }, { width: 1400, right: 1400 }];
+  assert.equal(PAGE.columnIndex(wide, 1400, () => true), 1, 'empty room right of the text is not its column');
+  assert.equal(PAGE.columnIndex(wide, 1400, () => false), 2, 'a sidebar in that room: the note goes past it');
+  assert.equal(PAGE.columnIndex([{ width: 600, right: 620 }, { width: 640, right: 660 }, { width: 1400, right: 1400 }], 1400, () => true), 1, "a card's padding is within the slack");
 });
 
 test('notes never overlap: each as high as it can be at or below its passage, clear of the ones it shares an x with', () => {

@@ -116,6 +116,7 @@ const NOTE_EDGE = 16; // kept clear of the page's edge (a handle, half outside a
 const NOTE_SPACE = 10; // between two notes one above the other
 const UNDER_GAP = 6; // a note under its passage, below its last line
 const COLUMN_SHARE = 0.85; // an element this share of the page wide, or wider, is the page, not the text's column
+const COLUMN_SLACK = 48; // an element around the text may reach this far right of it (a card's padding) and still be its column
 const PRESS_MOVE = 4; // pixels a press on a note's words moves before it is a move, not a click (canvas.js PRESS_MOVE)
 const HANDLE = 22; // a handle's target, its own container
 const FONT_NAME = 'Engelbart Caveat'; // the notes' handwriting as this page knows it, apart from any Caveat of the page's own
@@ -533,13 +534,18 @@ function groundBehind(backgrounds, { dark = false } = {}) {
  * Which element around a passage is its text's column: of `chain` ([{ width }], its block and each element around it out
  * to body, innermost first), the outermost before the first that is COLUMN_SHARE of the page's width or wider (that one
  * is the page); the block itself when it is that wide. → its index in `chain`.
+ * The column also ends where empty room begins (Hudson, 2026-11-11: "why is it so far": text 650 wide in an 850 wrapper
+ * put the note 200 from the words): an element reaching more than COLUMN_SLACK right of the one inside it is not the
+ * column when `free(inner, outer)` says nothing is drawn in that room beside the passage (a sidebar there is, and the
+ * note goes past it as before). `chain` then holds { width, right }.
  */
-function columnIndex(chain, page) {
+function columnIndex(chain, page, free = null) {
   let at = 0;
   for (let i = 1; i < (chain || []).length; i += 1) {
     const w = chain[i] && chain[i].width;
     if (!(w > 0)) continue;
     if (w >= page * COLUMN_SHARE) break;
+    if (free && chain[i].right - chain[at].right > COLUMN_SLACK && free(at, i)) break;
     at = i;
   }
   return at;
@@ -1440,14 +1446,28 @@ function runInPage() {
   }
 
   /** The text column a passage is in (columnIndex), in the document: { left, right, el }. */
-  function columnOf(range, page) {
+  function columnOf(range, page, top, bottom) {
     const el = elementOf(range.startContainer);
     const block = (el && el.closest && el.closest(BLOCKS)) || el;
     const chain = [];
     for (let at = block; at && at !== document.body && at !== document.documentElement; at = at.parentElement) chain.push(at);
     if (!chain.length) return { left: 0, right: page, el: null };
     const rects = chain.map((one) => one.getBoundingClientRect());
-    const i = columnIndex(rects, page);
+    // Whether nothing is drawn right of `inner`, inside `outer`, beside the passage (viewport `top` to `bottom`).
+    const free = (inner, outer) => {
+      const x0 = rects[inner].right + 4, x1 = rects[outer].right;
+      for (let up = inner; up < outer; up += 1) {
+        for (const other of chain[up + 1].children) {
+          if (other === chain[up] || other === ink.host) continue;
+          const r = other.getBoundingClientRect();
+          if (!(r.width > 0 && r.height > 0) || r.right <= x0 || r.left >= x1 || r.bottom <= top || r.top >= bottom) continue;
+          if (r.left < x0 && !(other.querySelector && other.querySelector('img,svg,video,canvas,iframe'))) continue; // a block of the column itself, wider than this one
+          if ((other.textContent || '').trim() || /^(IMG|SVG|VIDEO|CANVAS|IFRAME)$/i.test(other.tagName) || (other.querySelector && other.querySelector('img,svg,video,canvas,iframe'))) return false;
+        }
+      }
+      return true;
+    };
+    const i = columnIndex(rects, page, free);
     return { left: rects[i].left + window.scrollX, right: rects[i].right + window.scrollX, el: chain[i] };
   }
   /** Each note where it goes (notePlace) and clear of the others (spaceNotes), in its ground's ink. */
@@ -1461,7 +1481,7 @@ function runInPage() {
       try { lines = range && range.startContainer.isConnected ? lineBoxes([...range.getClientRects()]) : null; } catch { lines = null; }
       if (!m || !lines) { held.el.style.display = 'none'; held.place = null; continue; }
       const doc = (b) => ({ left: b.left + sx, top: b.top + sy, width: b.width, height: b.height });
-      const first = doc(lines.first), last = doc(lines.last), col = columnOf(range, page);
+      const first = doc(lines.first), last = doc(lines.last), col = columnOf(range, page, lines.first.top, lines.last.top + lines.last.height + 160);
       const column = { left: Math.min(col.left, lines.left + sx), right: Math.max(col.right, lines.right + sx) };
       const p = notePlace({ first, last, column, page, w: m.w, pos: m.pos });
       // in a margin, the ground of what holds the column; under the passage, the passage's own
@@ -1804,4 +1824,4 @@ function runInPage() {
 }
 
 if (typeof window !== 'undefined' && typeof document !== 'undefined' && typeof require === 'function') runInPage();
-else if (typeof module === 'object' && module && module.exports) module.exports = { CHANNELS, HIGHLIGHT, PAINT, SECTION, SECTIONS, MAX_SECTIONS, SECTION_MAX, SECTION_WAIT, findWords, matchWords, sectionEnd, CONTEXT, MAX_EXACT, MAX_AFFIX, PAGE_TEXT, BOX_TEXT, EDGE, HANDLES, HANDLE_HIT, MIN_BOX, CURSORS, EDGE_CURSOR, LIVE_RESIZE, VISIBILITY, CLICK_SLOP, inRects, highlightAt, holdingHighlight, textMap, rangeOf, snapWords, quoteOf, textAround, anchor, alike, chooseAnchor, fractionsOf, placeIn, sameElement, refind, boxAt, handleAt, cursorFor, resizeRect, shows, NOTE_W, NOTE_MIN, NOTE_MAX, NOTE_GAP, NOTE_EDGE, NOTE_SPACE, UNDER_GAP, COLUMN_SHARE, PRESS_MOVE, HANDLE, FONT_NAME, lineBoxes, colorOf, groundOfRgb, groundBehind, columnIndex, notePlace, spaceNotes, pageKey, noteParts, noteQuestion, paintName };
+else if (typeof module === 'object' && module && module.exports) module.exports = { CHANNELS, HIGHLIGHT, PAINT, SECTION, SECTIONS, MAX_SECTIONS, SECTION_MAX, SECTION_WAIT, findWords, matchWords, sectionEnd, CONTEXT, MAX_EXACT, MAX_AFFIX, PAGE_TEXT, BOX_TEXT, EDGE, HANDLES, HANDLE_HIT, MIN_BOX, CURSORS, EDGE_CURSOR, LIVE_RESIZE, VISIBILITY, CLICK_SLOP, inRects, highlightAt, holdingHighlight, textMap, rangeOf, snapWords, quoteOf, textAround, anchor, alike, chooseAnchor, fractionsOf, placeIn, sameElement, refind, boxAt, handleAt, cursorFor, resizeRect, shows, NOTE_W, NOTE_MIN, NOTE_MAX, NOTE_GAP, NOTE_EDGE, NOTE_SPACE, UNDER_GAP, COLUMN_SHARE, COLUMN_SLACK, PRESS_MOVE, HANDLE, FONT_NAME, lineBoxes, colorOf, groundOfRgb, groundBehind, columnIndex, notePlace, spaceNotes, pageKey, noteParts, noteQuestion, paintName };
