@@ -19,6 +19,7 @@ function server() {
     if (init.headers.authorization !== 'Bearer token') return answer(401, { error: 'no' });
     if (at.pathname === '/api/user') return answer(200, { user: { id: 7, firstName: 'Ada', lastName: 'L', userLink: 'ada' } });
     if (at.pathname === '/api/links/url') return answer(200, { link: links.get(body.url) || null });
+    if (at.pathname === '/api/links' && init.method === 'POST' && !(body.link && body.link.link && body.link.title && body.link.snippet && body.link.doc)) return answer(400, { error: 'A valid link object must be provided' });
     if (at.pathname === '/api/links' && init.method === 'POST') { const link = { id: nextLink++, link: body.link.link, title: body.link.title, highlights: [] }; links.set(link.link, link); return answer(200, { link }); }
     const m = at.pathname.match(/^\/api\/links\/(\d+)\/(highlights|highlight\/comment)$/);
     const link = m && [...links.values()].find((l) => String(l.id) === m[1]);
@@ -133,4 +134,17 @@ test('curiusOff is kept per source beside its other settings', () => {
   assert.equal(settings.setCuriusOff(ctx, where, true).curiusOff, true);
   assert.equal(settings.get(ctx, where).sectionsHidden, true);
   assert.equal(settings.setCuriusOff(ctx, where, false).curiusOff, false);
+});
+
+test('a page saved to Curius goes with its words: the page\'s own when a tab shows it, else the highlight and what is around it', async () => {
+  const srv = server();
+  const dataRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'curius-'));
+  const curius = createCurius({ fetch: srv.fetch, cookie: async () => 'token', dataRoot: async () => dataRoot, pageWords: async (url) => (url === URL1 ? 'The whole page, as drawn.' : '') });
+  await curius.connect(); await curius.choosePast('all');
+  await curius.markChanged(URL1, mark('m1', 'some words'), 'Essay');
+  await curius.markChanged('https://example.com/other', mark('m2', 'other words'), '');
+  await curius.idle();
+  const sent = srv.calls.filter((c) => c.path === '/api/links' && c.method === 'POST').map((c) => c.body.link);
+  assert.deepEqual(sent.map((l) => [l.title, l.snippet, l.doc, l.classify]), [['Essay', 'The whole page, as drawn.', 'The whole page, as drawn.', false], ['https://example.com/other', 'before other words after', 'before other words after', false]]);
+  assert.equal((await curius.status()).error, '');
 });

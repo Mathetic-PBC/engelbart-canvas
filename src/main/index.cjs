@@ -1351,6 +1351,15 @@ if (!hasSingleInstanceLock) {
     curius = createCurius({
       fetch: (url, init) => electronSession.fromPartition(BROWSER_PARTITION).fetch(url, init),
       cookie: curiusCookie,
+      // the page's own words, from whichever window has it open (Curius wants them with a page it saves)
+      pageWords: async (url) => {
+        for (const ctx of windows.all()) {
+          if (!ctx.browserViews || typeof ctx.browserViews.wordsOf !== 'function') continue;
+          const words = await ctx.browserViews.wordsOf(url).catch(() => '');
+          if (words && words.trim()) return words;
+        }
+        return '';
+      },
       dataRoot: async () => (await store.context()).dataRoot,
       signIn: () => signInWindow.openUntil({ name: 'Curius', url: `${CURIUS_ORIGIN}/extension-login`, signedInNow: async () => !!(await curiusCookie()) }),
       off: async (url) => {
@@ -1373,6 +1382,8 @@ if (!hasSingleInstanceLock) {
       onChange: (status) => sendToWindow('engelbart:curius', status),
       log: (...args) => console.warn(...args),
     });
+    // what Curius was not sent before (a call that failed, a launch without the network) goes a while after launch
+    setTimeout(() => { if (curius) void curius.sweep().catch(() => {}); }, 20000).unref();
     registerEngelbartIpc({
       curius,
       // Test mode's reset (2026-10-15): what the app keeps outside the data root forgotten too, so onboarding's popups and

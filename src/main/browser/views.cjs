@@ -1410,6 +1410,18 @@ function createBrowserViews({ electron, getWindow, send, appName, fileRoot, onLa
     }
     return '';
   }
+  /** The words of the page a tab shows at `url`, as drawn, at most `max` characters ('' when no tab shows it). */
+  async function wordsOf(url, max = 10000) {
+    for (const entry of entries.values()) {
+      const contents = entry && entry.view && entry.view.webContents;
+      try {
+        if (!contents || contents.isDestroyed() || contents.getURL() !== url) continue;
+        const text = await contents.executeJavaScript(`(document.body ? document.body.innerText : '').slice(0, ${Math.max(0, Math.min(100000, Number(max) || 0))})`);
+        return typeof text === 'string' ? text : '';
+      } catch { /* a view going away, or a page that would not say */ }
+    }
+    return '';
+  }
   /** Where Continue goes now ('project' | 'note', Stage.jsx): the popup's button says so. */
   function continueIn(kind) {
     card.continueIn = kind === 'note' ? 'note' : 'project';
@@ -2055,7 +2067,7 @@ function createBrowserViews({ electron, getWindow, send, appName, fileRoot, onLa
     if (shared) shared.members.delete(member);
   }
 
-  return { open, show, hide, command, find, section, sections, continueIn, titleOf, styleChanged, stopFind, shortcut, savePage, close, closeAll, answerLogin, flush, dispose, has: (id) => entries.has(id), highlightSelection, pageSelection, screenshot, overleafTabs, readOverleaf, startBox, endBox, makeBox, removeBox, undoBox, canBox, resizeBox, setBoxAsks };
+  return { open, show, hide, command, find, section, sections, continueIn, titleOf, wordsOf, styleChanged, stopFind, shortcut, savePage, close, closeAll, answerLogin, flush, dispose, has: (id) => entries.has(id), highlightSelection, pageSelection, screenshot, overleafTabs, readOverleaf, startBox, endBox, makeBox, removeBox, undoBox, canBox, resizeBox, setBoxAsks };
 }
 
 // Each handler is registered once and acts on the views of the window that called (`viewsFor(event)`, 2026-10-03).

@@ -22,7 +22,11 @@
 //             same cookie). Engelbart reads it from the Stage's session each time and never writes it anywhere.
 //   GET  /api/user                               → the account ({ user: { id, firstName, lastName, userLink } })
 //   POST /api/links/url        { url }           → { link } the person's saved link for a page, with its highlights
-//   POST /api/links            { link: { link, title, snippet, classify: false } }
+//   POST /api/links            { link: { link, title, snippet, doc, classify: false } }: `snippet` the page's first
+//                              thousand characters and `doc` its first ten thousand, as the extension reads them off
+//                              the page. Without them Curius answered "A valid link object must be provided"
+//                              (Hudson, 2026-11-11), so they are always sent: the page's own words when a tab shows
+//                              it (`pageWords`), else the highlight with the words around it.
 //   POST /api/links/:id/highlights  { highlight: { highlightText, rawHighlight, leftContext, rightContext } }
 //   DELETE /api/links/:id/highlights { highlightText }
 //   PUT  /api/links/:id/highlight/comment { commentText, highlightId }
@@ -85,7 +89,7 @@ const userOf = (answer) => {
  * `dataRoot()`: → the data root (async). `signIn()`: opens curius.app for the person to sign in, → when the cookie is
  * there or the window was closed. `off(url)`: → whether Curius is switched off for the page (async). `onChange(status)`.
  */
-function createCurius({ fetch, cookie, dataRoot, signIn = null, off = async () => false, past = async () => [], onChange = () => {}, log = () => {}, now = () => new Date().toISOString() }) {
+function createCurius({ fetch, cookie, dataRoot, signIn = null, pageWords = async () => '', off = async () => false, past = async () => [], onChange = () => {}, log = () => {}, now = () => new Date().toISOString() }) {
   let held = null; // the file's contents, once read
   let turn = Promise.resolve();
   let busy = 0, problem = '', connecting = false;
@@ -135,11 +139,19 @@ function createCurius({ fetch, cookie, dataRoot, signIn = null, off = async () =
     return answer;
   }
 
+  /** `work` with what failed said before Curius's own words for it ("Saving the page to Curius: …"), so the row says which step it was. */
+  const step = async (what, work) => {
+    try { return await work(); } catch (error) { if (error && !error.signedOut && error.message) error.message = `${what}: ${error.message}`; throw error; }
+  };
+
   /** The person's link for `url` on Curius, saved there now when it is not yet. → the link, or null. */
-  async function linkFor(url, title, { make = true } = {}) {
+  async function linkFor(url, title, { make = true, around = '' } = {}) {
     let link = linkOf(await call('POST', '/api/links/url', { url }).catch((error) => { if (error.signedOut) throw error; return null; }));
     if (link || !make) return link;
-    link = linkOf(await call('POST', '/api/links', { link: { link: url, title: String(title || url).slice(0, 500), snippet: '', classify: false } }));
+    let words = '';
+    try { words = String((await pageWords(url)) || ''); } catch { words = ''; }
+    words = (words.trim() || String(around || '').trim() || String(title || url)).replace(/\u0000/g, '');
+    link = linkOf(await step('Saving the page to Curius', () => call('POST', '/api/links', { link: { link: url, title: String(title || url).slice(0, 500), snippet: words.slice(0, 1000), doc: words.slice(0, 10000), classify: false } })));
     return link || linkOf(await call('POST', '/api/links/url', { url }));
   }
 
@@ -162,10 +174,10 @@ function createCurius({ fetch, cookie, dataRoot, signIn = null, off = async () =
     if (was && sameText(was.text, text) && (was.comment || '') === comment) return;
     let link = null;
     if (!was || !sameText(was.text, text)) {
-      link = await linkFor(url, title);
+      link = await linkFor(url, title, { around: `${(mark.quote && mark.quote.prefix) || ''}${text}${(mark.quote && mark.quote.suffix) || ''}` });
       if (!link) throw new Error('Curius did not save the page.');
       if (was && !sameText(was.text, text)) await call('DELETE', `/api/links/${link.id}/highlights`, { highlightText: was.text }).catch(() => null); // its words changed
-      if (!highlightIn(link, text)) await call('POST', `/api/links/${link.id}/highlights`, { highlight: highlightOf(mark) });
+      if (!highlightIn(link, text)) await step('Sending the highlight to Curius', () => call('POST', `/api/links/${link.id}/highlights`, { highlight: highlightOf(mark) }));
       held.marks[mark.id] = { url, linkId: link.id, text, comment: '' };
       await write();
     }
@@ -175,7 +187,7 @@ function createCurius({ fetch, cookie, dataRoot, signIn = null, off = async () =
       const fresh = linkOf(await call('POST', '/api/links/url', { url }));
       const there = highlightIn(fresh, text);
       if (!there || there.id == null) throw new Error('Curius did not show the highlight to comment on.');
-      await call('PUT', `/api/links/${fresh.id}/highlight/comment`, { commentText: comment, highlightId: there.id });
+      await step('Sending the note to Curius', () => call('PUT', `/api/links/${fresh.id}/highlight/comment`, { commentText: comment, highlightId: there.id }));
       now.comment = comment;
       await write();
     }
@@ -262,12 +274,21 @@ function createCurius({ fetch, cookie, dataRoot, signIn = null, off = async () =
     held.past = which; held.since = which === 'none' ? now() : null;
     await write();
     changed();
-    if (which === 'all') {
-      let pages = [];
-      try { pages = await past(); } catch { pages = []; }
-      for (const page of Array.isArray(pages) ? pages : []) if (page && page.url) void seen(page.url, page.marks, page.title || '');
-    }
+    if (which === 'all') await sweep();
     return statusNow();
+  }
+
+  /**
+   * Every saved page's highlights that Curius has not been sent, sent now: on "connect retrospectively", and at each
+   * launch after it (what failed before, or was made while Curius could not be reached, goes then). Nothing when the
+   * person skipped the earlier ones.
+   */
+  async function sweep() {
+    await read();
+    if (!held.connected || held.past !== 'all') return;
+    let pages = [];
+    try { pages = await past(); } catch { pages = []; }
+    for (const page of Array.isArray(pages) ? pages : []) if (page && page.url) void seen(page.url, page.marks, page.title || '');
   }
 
   /** Disconnect: nothing more goes to Curius. What is there stays there; the Stage stays signed in to the site. */
@@ -279,7 +300,7 @@ function createCurius({ fetch, cookie, dataRoot, signIn = null, off = async () =
     return statusNow();
   }
 
-  return { status, connect, disconnect, choosePast, markChanged, markRemoved, seen, idle: () => turn };
+  return { status, connect, disconnect, choosePast, sweep, markChanged, markRemoved, seen, idle: () => turn };
 }
 
 module.exports = { createCurius, syncable, textOf, commentOf, highlightOf, linkOf, highlightIn, userOf, ORIGIN, COOKIE };
