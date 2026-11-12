@@ -422,7 +422,7 @@ const clearRanges = () => { const h = highlights(); if (h) { h.delete(FIND); h.d
 // The pdf an answer is for, as the workspace keeps it ({ rowId } or { url }), and whether a tab's pdf is it.
 const pdfWhere = (p) => (p.rowId ? { rowId: p.rowId } : { url: p.url });
 const samePdf = (p, where) => !!p && !!where && (where.rowId ? p.rowId === where.rowId : !p.rowId && !!where.url && p.url === where.url);
-const Stage = React.forwardRef(function Stage({ projectId, visible, full, onFull, onShow, onPage, onFront, save, library, inRail, onError, onOpenItem, mentionItems, onMentionOpen, listFolder, fileState, onOpenFile, pendingAsks, onAsk, onStopAsk, onDismissAsk, onContinueAsk, onCopyText, onOpenCited, onTabs, keysToDoc }, ref) {
+const Stage = React.forwardRef(function Stage({ projectId, visible, full, onFull, onShow, onPage, onFront, save, library, inRail, onError, onOpenItem, mentionItems, onMentionOpen, listFolder, fileState, onOpenFile, pendingAsks, onAsk, onStopAsk, onDismissAsk, onContinueAsk, continueIn, onCopyText, onOpenCited, onTabs, keysToDoc }, ref) {
   const [tabs, setTabs] = React.useState(() => [blankTab()]);
   const [activeId, setActiveId] = React.useState(() => null);
   const [draft, setDraft] = React.useState('');
@@ -894,6 +894,8 @@ const Stage = React.forwardRef(function Stage({ projectId, visible, full, onFull
   // A box's card (MATH-70 build 2): its asks and Stops, through what the workspace gave; what runs goes back to main.
   const boxHandlers = React.useRef(null);
   boxHandlers.current = { onAsk, onStopAsk, onDismissAsk, pendingAsks, onContinueAsk };
+  // Where Continue goes, for a web note's popup to say (main's browser views; a pdf's popup takes the prop).
+  React.useEffect(() => { if (typeof api.browserContinueIn === 'function') api.browserContinueIn(continueIn === 'note' ? 'note' : 'project').catch(() => {}); }, [continueIn]);
   React.useEffect(() => {
     if (!api.onBrowserBoxAsk) return undefined;
     // a highlight's card (2026-10-18, a selection's) sends its quote and the page's text around it; a box's has none
@@ -1675,6 +1677,7 @@ const Stage = React.forwardRef(function Stage({ projectId, visible, full, onFull
               onStopAsk={onStopAsk}
               onDismissAsk={onDismissAsk}
               onContinueAsk={onContinueAsk ? (asked) => onContinueAsk({ ...asked, paper: { name: pdf.name || '', rowId: pdf.rowId || null, url: pdf.url || null } }) : undefined}
+              continueIn={continueIn}
               onCopyText={onCopyText}
               // a citation of the person's own workspace or note opens beside the document (Workspace openIfCited)
               onOpenLink={(href) => { if (!(onOpenCited && onOpenCited(href))) openInput(href, { newTab: true }); }}

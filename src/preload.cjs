@@ -420,6 +420,7 @@ const engelbartAPI = Object.freeze({
   // A guide's suggested sections on tab `id`'s page (2026-11-11): [{ label, find, to }] each tinted, lighter than the one a
   // link asked for; null or [] clears them. Kept with the page's document (again after it navigates within itself or reloads).
   browserSections: (id, sections) => ipcRenderer.invoke('browser:sections', id, sections),
+  browserContinueIn: (kind) => ipcRenderer.invoke('browser:continue-in', kind), // 'project' | 'note': what a web note's popup says Continue goes to
   onBrowserFound: (callback) => subscribe('browser:found', callback),
   // ⌘T / ⌘W from a page, and the Edit menu's Find items: { name, tab } (tab: the page that had the keyboard, else null).
   onBrowserShortcut: (callback) => subscribe('browser:shortcut', callback),

@@ -1969,14 +1969,18 @@ export default function Workspace({ tree, library, initialWorkspaceId, initialTa
   // Continue in workspace on a highlight's answer (MATH-27): the passage, the @bart question and the answer at the end of
   // this workspace's document as a thread like any other (pdf/canvas.js continueLines), so it goes on here. The paper is
   // mentioned, and a library paper comes into the workspace as a mention brings it.
+  // It goes on in whatever document is in front (Hudson, 2026-11-11: "continue in whatever i have open at that time,
+  // whether it is a project or a note"): a note's tab, the project's page, else this workspace's document. An archived
+  // version is read-only, so from one it goes to the workspace's.
   const continueAsk = async ({ quote, question, answer, foot, paper, page }) => {
     if (!topic) return;
-    const key = `ws:${topic.id}`, ref = { kind: 'workspace', workspaceId: topic.id };
+    const front = docOf(activeTab, topic), here = front.key && front.ref && !front.archive ? front : workspaceDoc(topic.id);
+    const key = here.key, ref = here.ref;
     try {
       const held = docsRef.current[key] !== undefined ? docsRef.current[key] : await api.readDoc(project.id, ref);
       const body = String(held || '').replace(/\n+$/, '');
       changeDoc(key, ref, `${body ? `${body}\n\n` : ''}${continueLines({ quote, question, answer, foot, paper, page }).join('\n')}\n`);
-      showWs();
+      if (here !== front) showWs();
       if (paper && paper.rowId && !inRail(paper.rowId)) await linkIds([paper.rowId]);
     } catch (error) {
       onError(error);
@@ -2599,6 +2603,7 @@ export default function Workspace({ tree, library, initialWorkspaceId, initialTa
           onStopAsk={(askId) => api.stopBart(askId).catch((error) => onError(error))}
           onDismissAsk={dropPaperAsk}
           onContinueAsk={topic ? continueAsk : undefined}
+          continueIn={activeTab === 'ws' || activeTab === PROJECT_TAB || activeTab.startsWith(ARCHIVE_TAB) ? 'project' : 'note'}
           onCopyText={(value) => api.copyText(value).catch((error) => onError(error))}
           onOpenCited={openIfCited}
           onTabs={setStagePlaces}

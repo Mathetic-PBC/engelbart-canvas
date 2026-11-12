@@ -2220,7 +2220,7 @@ export default class PaperView extends React.Component {
     if (what === 'copy') { if (this.props.onCopyText) this.props.onCopyText(a.answer || ''); say('Copied', 'Copy'); return; }
     if (what === 'continue') {
       if (this.props.onContinueAsk) this.props.onContinueAsk({ markId: m.id, page, quote: passageOf(this.marks, m), question: a.question || '', answer: a.answer || '', foot: (a.meta && a.meta.foot) || '' });
-      say('Added', 'Continue in project');
+      say('Added', this.props.continueIn === 'note' ? 'Continue in note' : 'Continue in project');
       return;
     }
     if (what !== 'delete') return;
@@ -2265,7 +2265,7 @@ export default class PaperView extends React.Component {
                   <div data-ask-body="1" style={{ ...styleDecl(type), overflowWrap: 'anywhere' }} dangerouslySetInnerHTML={html(answerParas(a.answer, lib).map((inside) => `<p>${inside}</p>`).join(''))} />
                   {sources.length ? <div data-cite-sources="1" style={{ marginTop: 4, font: '12px/1.5 var(--font-sans)' }} dangerouslySetInnerHTML={html(citationSourcesHtml(sources))} /> : null}
                   <div data-thread-acts="1" style={{ display: 'flex', flexWrap: 'wrap', gap: 2, margin: '2px 0 0 -6px' }}>
-                    {this.props.onContinueAsk ? <button type="button" data-act="continue" data-ask={a.id}>Continue in project</button> : null}
+                    {this.props.onContinueAsk ? <button type="button" data-act="continue" data-ask={a.id}>{this.props.continueIn === 'note' ? 'Continue in note' : 'Continue in project'}</button> : null}
                     {this.props.onCopyText ? <button type="button" data-act="copy" data-ask={a.id}>Copy</button> : null}
                     <button type="button" data-act="delete" data-ask={a.id}>Delete</button>
                   </div>

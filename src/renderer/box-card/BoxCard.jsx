@@ -260,7 +260,7 @@ function ThreadNote({ note, look }) {
 
 /** One answer in the popup: its question in grey when the note does not ask it now, the answer, its sources, and the
  *  actions shown on hover. */
-function ThreadAnswer({ ask, note, looks }) {
+function ThreadAnswer({ ask, note, looks, continueIn }) {
   const asked = askedByNote(ask.question, note) ? '' : String(ask.question || '');
   const [said, setSaid] = React.useState(null);
   const say = (what) => { setSaid(what); setTimeout(() => setSaid(null), 1400); };
@@ -269,7 +269,7 @@ function ThreadAnswer({ ask, note, looks }) {
       {asked && <div style={{ flex: 'none', padding: '0 6px 6px', ...looks.soft, overflowWrap: 'anywhere' }}>{asked}</div>}
       <div data-ask-body="1" onClick={noFollow} style={{ flex: 'none', padding: '0 6px 2px', overflowWrap: 'anywhere' }} dangerouslySetInnerHTML={{ __html: answerHtml(ask.answer) }} />
       <div data-acts="1" style={{ flex: 'none', display: 'flex', flexWrap: 'wrap', gap: 2, padding: '2px 0 0' }}>
-        <button type="button" data-act="continue" onClick={() => { api.continueAsk(ask.id); say('continue'); }}>{said === 'continue' ? 'Added' : 'Continue in project'}</button>
+        <button type="button" data-act="continue" onClick={() => { api.continueAsk(ask.id); say('continue'); }}>{said === 'continue' ? 'Added' : continueIn === 'note' ? 'Continue in note' : 'Continue in project'}</button>
         <button type="button" data-act="copy" onClick={() => { api.copy(ask.answer || ''); say('copy'); }}>{said === 'copy' ? 'Copied' : 'Copy'}</button>
         <button type="button" data-act="delete" onClick={() => api.deleteAsk(ask.id)}>Delete</button>
       </div>
@@ -299,9 +299,25 @@ function ThreadCard({ msg }) {
         </div>
         <div ref={body} style={{ flex: '1 1 auto', minHeight: 0, overflow: 'auto', display: 'flex', flexDirection: 'column' }}>
           {mark.note && <ThreadNote note={mark.note} look={looks.note} />}
-          {(mark.asks || []).map((ask, i) => <ThreadAnswer key={ask.id || `ask-${i}`} ask={ask} note={mark.note} looks={looks} />)}
+          {(mark.asks || []).map((ask, i) => <ThreadAnswer key={ask.id || `ask-${i}`} ask={ask} note={mark.note} looks={looks} continueIn={msg && msg.continueIn} />)}
           {running.map((run) => <Running key={run.askId} run={run} note={mark.note} looks={looks} max={100000} divided />)}
         </div>
+        {msg && msg.canAsk ? (
+          <div style={{ flex: 'none', padding: '8px 6px 0' }}>
+            <textarea data-thread-field="1" rows={1} placeholder="Ask Bart" aria-label="Ask Bart" spellCheck={false}
+              onInput={(e) => { e.currentTarget.style.height = 'auto'; e.currentTarget.style.height = `${Math.min(160, e.currentTarget.scrollHeight)}px`; }}
+              onKeyDown={(e) => {
+                if (e.key === 'Escape') { api.close(); return; }
+                if (e.key !== 'Enter' || e.shiftKey || e.nativeEvent.isComposing) return;
+                e.preventDefault();
+                const field = e.currentTarget, q = field.value.trim();
+                if (!q) return;
+                field.value = ''; field.style.height = 'auto';
+                api.ask(q);
+              }}
+              style={{ ...looks.note, display: 'block', width: '100%', boxSizing: 'border-box', margin: 0, padding: '7px 10px', border: '1px solid #eaeaea', borderRadius: 8, background: '#fafafa', resize: 'none', outline: 'none', overflow: 'auto' }} />
+          </div>
+        ) : null}
       </div>
     </div>
   );

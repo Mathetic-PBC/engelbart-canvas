@@ -15,10 +15,10 @@ export const RIGHT_MODES = [
 // `pendingAsks`, `onAsk`, `onStopAsk`, `onDismissAsk`, `onContinueAsk` and `onCopyText` (MATH-27) are @bart on a highlight.
 // `onOpenCited(href)` (2026-10-21) opens a citation of a workspace or note beside the document: whether it was one.
 // `keysToDoc` (2026-10-16) says whether the middle canvas was clicked last and so has ⌘T, ⌘W and ⌘F (model/key-side.js).
-const RightPane = React.forwardRef(function RightPane({ mode, projectDir, projectId, full, onFull, onShowStage, onPage, onFront, save, library, inRail, onError, onOpenItem, mentionItems, onMentionOpen, listFolder, fileState, onOpenFile, pendingAsks, onAsk, onStopAsk, onDismissAsk, onContinueAsk, onCopyText, onOpenCited, onTabs, keysToDoc, style }, stageRef) {
+const RightPane = React.forwardRef(function RightPane({ mode, projectDir, projectId, full, onFull, onShowStage, onPage, onFront, save, library, inRail, onError, onOpenItem, mentionItems, onMentionOpen, listFolder, fileState, onOpenFile, pendingAsks, onAsk, onStopAsk, onDismissAsk, onContinueAsk, continueIn, onCopyText, onOpenCited, onTabs, keysToDoc, style }, stageRef) {
   return (
     <section aria-label="Right pane" style={style}>
-      <Stage ref={stageRef} projectId={projectId} visible={mode === 'stage'} full={full} onFull={onFull} onShow={onShowStage} onPage={onPage} onFront={onFront} save={save} library={library} inRail={inRail} onError={onError} onOpenItem={onOpenItem} mentionItems={mentionItems} onMentionOpen={onMentionOpen} listFolder={listFolder} fileState={fileState} onOpenFile={onOpenFile} pendingAsks={pendingAsks} onAsk={onAsk} onStopAsk={onStopAsk} onDismissAsk={onDismissAsk} onContinueAsk={onContinueAsk} onCopyText={onCopyText} onOpenCited={onOpenCited} onTabs={onTabs} keysToDoc={keysToDoc} />
+      <Stage ref={stageRef} projectId={projectId} visible={mode === 'stage'} full={full} onFull={onFull} onShow={onShowStage} onPage={onPage} onFront={onFront} save={save} library={library} inRail={inRail} onError={onError} onOpenItem={onOpenItem} mentionItems={mentionItems} onMentionOpen={onMentionOpen} listFolder={listFolder} fileState={fileState} onOpenFile={onOpenFile} pendingAsks={pendingAsks} onAsk={onAsk} onStopAsk={onStopAsk} onDismissAsk={onDismissAsk} onContinueAsk={onContinueAsk} continueIn={continueIn} onCopyText={onCopyText} onOpenCited={onOpenCited} onTabs={onTabs} keysToDoc={keysToDoc} />
       <TerminalPane cwd={projectDir} projectId={projectId} visible={mode === 'terminal'} full={full} onFull={onFull} keysToDoc={keysToDoc} />
     </section>
   );

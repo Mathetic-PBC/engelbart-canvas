@@ -1152,7 +1152,7 @@ function createBrowserViews({ electron, getWindow, send, appName, fileRoot, onLa
   // A note's exchange (2026-11-11) is this view too, in mode 'thread' (else 'box'): a popup centred over the page, opened
   // by a click on an answer's line in a note (openThread), closed by Escape or a click anywhere else (its view losing the
   // keyboard). `last`, the mark it was for before, whose note may still come; `focusAsk`, the answer it was opened on.
-  const card = { view: null, ready: false, tab: null, markId: null, mode: null, last: null, height: 0, width: 0, sizes: new Map(), running: [], note: null, saving: Promise.resolve(), queued: null, focusAsk: null, openedAt: 0, pageSent: '' };
+  const card = { view: null, ready: false, tab: null, markId: null, mode: null, last: null, height: 0, width: 0, sizes: new Map(), running: [], note: null, saving: Promise.resolve(), queued: null, focusAsk: null, openedAt: 0, pageSent: '', continueIn: 'project' };
   /** Messages from the card's own page alone (box-card.html, its main frame). */
   function fromCard(event) {
     try { assertTrustedRenderer(event, BOX_CARD_URL); } catch { return false; }
@@ -1240,7 +1240,7 @@ function createBrowserViews({ electron, getWindow, send, appName, fileRoot, onLa
       const win = getWindow(), appZoom = (win && win.webContents && win.webContents.getZoomFactor && win.webContents.getZoomFactor()) || 1;
       const page = entry.view.getBounds();
       const width = Math.max(240, Math.min(THREAD_W, Math.floor(page.width / appZoom) - 2 * SEL.CARD_SHADE.side));
-      sendCard({ mode, mark: { ...mark, quote: m.quote ? String(m.quote.exact || '') : '' }, running, type: cardType(m), focusAsk: card.focusAsk, width, maxHeight: Math.max(120, Math.floor(page.height / appZoom)) });
+      sendCard({ mode, mark: { ...mark, quote: m.quote ? String(m.quote.exact || '') : '' }, running, type: cardType(m), focusAsk: card.focusAsk, continueIn: card.continueIn, canAsk: mode === 'thread' && !!m.quote, width, maxHeight: Math.max(120, Math.floor(page.height / appZoom)) });
       const contents = entry.view.webContents, one = forPage(m), text = JSON.stringify(one);
       if (one && !contents.isDestroyed() && card.pageSent !== text) { card.pageSent = text; contents.send(PAGE.CHANNELS.mark, one); }
       return;
@@ -1379,6 +1379,12 @@ function createBrowserViews({ electron, getWindow, send, appName, fileRoot, onLa
    * page's, as a single section is), or null / [] for none. Kept with the document they were given for: sent again when it
    * navigates within itself or is reloaded; another document has none. → whether the tab is there.
    */
+  /** Where Continue goes now ('project' | 'note', Stage.jsx): the popup's button says so. */
+  function continueIn(kind) {
+    card.continueIn = kind === 'note' ? 'note' : 'project';
+    if (card.mode === 'thread' && card.tab) void refreshCard();
+    return true;
+  }
   function sections(id, list) {
     assertId(id);
     const clean = sectionsInput(list);
@@ -1459,9 +1465,16 @@ function createBrowserViews({ electron, getWindow, send, appName, fileRoot, onLa
     let list = [];
     try { list = await pageMarks.list(url); } catch { list = []; }
     const m = (Array.isArray(list) ? list : []).find((x) => x && x.id === markId);
-    if (!m || !BOX.isBox(m) || card.tab !== tab || contents.isDestroyed()) return;
-    const note = card.note && card.note.markId === markId ? card.note.text : String(m.note || '');
+    if (!m || card.tab !== tab || contents.isDestroyed()) return;
     const turns = cardAsks(m.asks).slice(-40).map((a) => ({ question: a.question, answer: a.answer }));
+    // a note's popup (2026-11-11, Hudson: "i should be able to respond without putting it in a project or note"): the
+    // next question on the same passage, asked as the note's own @bart is (askFromPage)
+    if (!BOX.isBox(m)) {
+      if (card.mode !== 'thread' || !m.quote || typeof m.quote.exact !== 'string') return;
+      send('browser:box-ask', { tab, markId, url, title: contents.getTitle(), question, note: String(m.note || ''), turns, quote: m.quote.exact, pageText: '' });
+      return;
+    }
+    const note = card.note && card.note.markId === markId ? card.note.text : String(m.note || '');
     send('browser:box-ask', { tab, markId, url, title: contents.getTitle(), question, note, turns });
   }
   /**
@@ -1996,7 +2009,7 @@ function createBrowserViews({ electron, getWindow, send, appName, fileRoot, onLa
     if (shared) shared.members.delete(member);
   }
 
-  return { open, show, hide, command, find, section, sections, styleChanged, stopFind, shortcut, savePage, close, closeAll, answerLogin, flush, dispose, has: (id) => entries.has(id), highlightSelection, pageSelection, screenshot, overleafTabs, readOverleaf, startBox, endBox, makeBox, removeBox, undoBox, canBox, resizeBox, setBoxAsks };
+  return { open, show, hide, command, find, section, sections, continueIn, styleChanged, stopFind, shortcut, savePage, close, closeAll, answerLogin, flush, dispose, has: (id) => entries.has(id), highlightSelection, pageSelection, screenshot, overleafTabs, readOverleaf, startBox, endBox, makeBox, removeBox, undoBox, canBox, resizeBox, setBoxAsks };
 }
 
 // Each handler is registered once and acts on the views of the window that called (`viewsFor(event)`, 2026-10-03).
@@ -2018,6 +2031,7 @@ function registerBrowserIpc({ ipcMain, trustedHandler, viewsFor = null, views = 
   handle('browser:stop-find', (mine, id) => mine.stopFind(id));
   handle('browser:section', (mine, id, text) => mine.section(id, text));
   handle('browser:sections', (mine, id, list) => mine.sections(id, list)); // a guide's suggested sections (2026-11-11)
+  handle('browser:continue-in', (mine, kind) => mine.continueIn(kind)); // the document in front: a project's or a note's
   handle('browser:close', (mine, id) => mine.close(id));
   handle('browser:login-reply', (mine, requestId, credentials) => mine.answerLogin(requestId, credentials));
   handle('browser:close-all', (mine) => { mine.closeAll(); return true; });
