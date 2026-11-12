@@ -16,17 +16,14 @@ const WIDTH = 288;
 const LABEL = { padding: '12px 10px 6px', font: '500 9px/1 var(--font-sans)', letterSpacing: '1.6px', textTransform: 'uppercase', color: '#8f8f8f' };
 const SELECTED = { outline: '1.5px solid #171717', outlineOffset: -1 };
 
-// Three slider rails with a round knob each, at a third, two thirds and a third (Hudson's reference).
+// Two switches, one over the other: the upper off (an outline, its knob at the left), the lower on (filled, its knob
+// at the right). Hudson's reference (2026-11-11: "switch the tools icon to this"); three slider rails until then.
 export const SlidersGlyph = () => (
   <svg width="14" height="14" viewBox="0 0 14 14" aria-hidden="true" style={{ display: 'block', flex: 'none' }}>
-    <g fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round">
-      <path d="M1.5 3.5h11M1.5 7h11M1.5 10.5h11" />
-    </g>
-    <g fill="#fafafa" stroke="currentColor" strokeWidth="1.3">
-      <circle cx="4.75" cy="3.5" r="1.6" />
-      <circle cx="9.25" cy="7" r="1.6" />
-      <circle cx="4.75" cy="10.5" r="1.6" />
-    </g>
+    <rect x="1.15" y="1.4" width="11.7" height="5" rx="2.5" fill="none" stroke="currentColor" strokeWidth="1.3" />
+    <circle cx="3.9" cy="3.9" r="1.15" fill="currentColor" />
+    <rect x="0.5" y="7.6" width="13" height="5.9" rx="2.95" fill="currentColor" />
+    <circle cx="10.1" cy="10.55" r="1.55" fill="#fafafa" />
   </svg>
 );
 
