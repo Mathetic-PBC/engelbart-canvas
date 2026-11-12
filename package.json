@@ -9,6 +9,8 @@
   "scripts": {
     "build": "node scripts/build.mjs",
     "start": "npm run build && electron .",
+    "dev": "node scripts/build.mjs --watch",
+    "dev:copy": "sh scripts/dev-copy.sh",
     "relaunch": "sh scripts/relaunch.sh",
     "new-mac": "sh scripts/new-mac.sh",
     "mac-states": "node scripts/mac-states/run.cjs",

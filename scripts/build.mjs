@@ -1,4 +1,4 @@
-import { build } from 'esbuild';
+import { build, context } from 'esbuild';
 import { mkdir, copyFile, rm } from 'node:fs/promises';
 
 const mode = process.env.NODE_ENV === 'production' ? 'production' : 'development';
@@ -7,7 +7,7 @@ const release = mode === 'production';
 
 await mkdir('dist', { recursive: true });
 for (const map of ['index.js.map', 'index.css.map', 'post-it.js.map', 'post-it.css.map', 'box-card.js.map', 'box-card.css.map']) await rm(`dist/${map}`, { force: true }); // a development build's
-await build({
+const options = {
   // the card beside a selected box on a web page (MATH-70 build 2): its own view, engelbart://app/box-card.html
   entryPoints: { index: 'src/renderer/index.jsx', 'post-it': 'src/renderer/post-its/Card.jsx', 'box-card': 'src/renderer/box-card/BoxCard.jsx' },
   bundle: true,
@@ -22,7 +22,9 @@ await build({
   loader: { '.css': 'css', '.woff2': 'file', '.woff': 'file', '.ttf': 'file', '.svg': 'file', '.png': 'file' },
   define: { 'process.env.NODE_ENV': JSON.stringify(mode) },
   logLevel: 'warning',
-});
+};
+// `npm run dev`: rebuild dist/ on every save, so a window shows a change after ⌘R (main-process files need a restart).
+if (process.argv.includes('--watch')) { const watching = await context(options); await watching.watch(); } else await build(options);
 await copyFile('src/renderer/index.html', 'dist/index.html');
 await copyFile('src/renderer/post-its/post-it.html', 'dist/post-it.html');
 await copyFile('src/renderer/box-card/box-card.html', 'dist/box-card.html');
