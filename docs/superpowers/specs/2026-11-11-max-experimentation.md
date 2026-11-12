@@ -144,3 +144,11 @@ the page found by its text, by the note, and with a typo. `smoke-keys`, `smoke-p
 `smoke-quote-mention` pass; `smoke-sidebar` times out, as it does on the base commit.
 
 Nothing here was seen on Hudson's display or run on his data root.
+
+## Later the same day
+
+- **Dev runs.** `npm run dev` (watch build), `npm run dev:real` (this checkout on the real `~/.engelbart` in place of the installed app; run from a terminal outside Engelbart), `npm run dev:copy` (beside the installed app, on a copy under `~/.engelbart/test/max-experimentation`, deleted on quit).
+- **Web note placement.** The text's column ends where empty room begins (`columnIndex(chain, page, free)`, `COLUMN_SLACK` 48): a note sits beside the words, not at the far side of an empty wrapper; a sidebar in that room still pushes it past.
+- **Continue.** Goes on in the document in front (a note's tab, the project page, else the workspace's); the button says "Continue in note" or "Continue in project" (`continueIn`). A web note's popup has an Ask Bart field (`canAsk`, `cardAsk` for a quote mark).
+- **Curius** (`src/main/curius/curius.cjs`, Settings → Connections). A web page's highlights and the notes on them go to the person's Curius; never a pdf's, a box, an `@bart` note or Bart's answers. The calls are the ones Curius's own extension (0.2.8.45) makes, read from its source; no response shape was checked against a live account. Sign-in is the Stage session's `jwt` cookie on curius.app, read each time, never written. On connecting, a popup asks once: Skip (only what is made from then on) or Connect retrospectively (every saved page's highlights now, any other page's when it is next opened). Per page: the sliders menu's Curius switch (`curiusOff`). State: `<data root>/annotations/curius.json`.
+- **Notes.** Marks written in a note are drawn while it is not typed in (`mdTokens` on web, `noteMdHtml` on a pdf). The move and resize handles are in the foot of the note's container. On a web page a note that asks Bart is typed over its own words drawn again, `@bart` blue as it is typed.
