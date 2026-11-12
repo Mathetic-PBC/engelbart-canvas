@@ -127,7 +127,7 @@ import { mergeLineRects, bandRects, placeHighlight, boxSeed, selectionParts, sca
 import { nextFind, createTargetGate, sectionSpans, paintSection, clearFind, FIND, FIND_ACTIVE } from '../model/find.js';
 import { wheelZooms, wheelZoom, createPageCache } from '../model/paper-zoom.js';
 import { nearOrder, allOrder, tooFar, DRAW_AHEAD, columnGeometry, settleView, nextTick } from '../model/paper-draw.js';
-import { mentionAt, libMention, fileMention, fileMentionOf, noteHtml, noteInkHtml, noteParts, noteOffset, inlineHtml, esc, LIB_MENTION_RE } from '../model/doc.js';
+import { mentionAt, libMention, fileMention, fileMentionOf, noteHtml, noteInkHtml, noteParts, noteOffset, inlineHtml, esc, LIB_MENTION_RE, NOTE_AGENT_RE } from '../model/doc.js';
 import { isFolderRow, folderRows, firstPick, parentRel } from '../model/rail.js';
 import { ERROR_INK, CARD_GROUND, cardCss, styleOf as styleDecl } from './card-look.js';
 import { cleanStyle, styleOfMark, LEGACY_PDF, groundOf, inkColor, noteType, answerType, highlightPaint, rgba } from '../../shared/annotation-style.cjs';
@@ -2083,7 +2083,18 @@ export default class PaperView extends React.Component {
     box.onmouseenter = () => this.paintFocus(m.id);
     box.onmouseleave = () => this.paintFocus(this.focusId);
     box.onmousedown = (ev) => ev.stopPropagation(); // not a press on the page: no new note, the pending selection stays
-    if (m.note != null) box.appendChild(this.noteSection(m, page));
+    // a click on the card's empty part (its edge, the room after a line's end) opens its exchange, as its folded line
+    // does (2026-11-11, Hudson: "clicking on note whitespace … should open it as a popup modal")
+    box.onclick = (ev) => {
+      if (!(asks.length || runs.length) || this.drag || (ev.target.closest && ev.target.closest('[data-handle],[data-thread],textarea,a,[data-lib],[data-file]'))) return;
+      const view = box.querySelector('[data-note-view]');
+      if (view && this.onNoteWords(view, ev)) return;
+      this.openThread(m.id, page);
+    };
+    // a question to Bart with its exchange under it is not drawn again above it (2026-11-11, Hudson: "dont show the og
+    // prompt since there is a hyperlink"): the folded line is the card, and the popup shows the question
+    const asked = (asks.length || runs.length) && NOTE_AGENT_RE.test(String(m.note || '')) && this.editing !== m.id;
+    if (m.note != null && !asked) box.appendChild(this.noteSection(m, page));
     if (asks.length || runs.length) box.appendChild(this.threadLine(m, asks, runs, page));
     // The handles (2026-11-11; one small move icon at the lower right since 2026-10-16, which Hudson kept missing): each
     // in a container of its own, shown with the card's. Move: pressed, the card is dragged, as a press on its words
@@ -2299,20 +2310,30 @@ export default class PaperView extends React.Component {
             })}
           </div>
           {typeof this.props.onAsk === 'function' && this.asksFrom(m) ? (
+            // as the document's reply field (DocEditor fieldBox; 2026-11-11, Hudson: "make the bart send bar look similar to
+            // middle canvas like w blue arrow"): on the cards' grey, a blue @bart, a round send that is blue once typed in
             <div style={{ flex: 'none', padding: '6px 14px 14px' }}>
-              <textarea data-thread-field="1" rows={1} placeholder="Ask Bart" aria-label="Ask Bart" spellCheck={false}
-                onInput={(e) => { e.currentTarget.style.height = 'auto'; e.currentTarget.style.height = `${Math.min(160, e.currentTarget.scrollHeight)}px`; }}
-                onKeyDown={(e) => {
-                  e.stopPropagation();
-                  if (e.key === 'Escape') { this.closeThread(); return; }
-                  if (e.key !== 'Enter' || e.shiftKey || e.nativeEvent.isComposing) return;
-                  e.preventDefault();
-                  const field = e.currentTarget, q = field.value.trim();
-                  if (!q) return;
-                  field.value = ''; field.style.height = 'auto';
-                  this.askMore(m, page, q);
-                }}
-                style={{ ...styleDecl(type), display: 'block', width: '100%', boxSizing: 'border-box', margin: 0, padding: '7px 10px', border: '1px solid #eaeaea', borderRadius: 8, background: '#fafafa', resize: 'none', outline: 'none', overflow: 'auto' }} />
+              <div data-thread-bar="1" style={{ ...styleDecl(type), display: 'flex', alignItems: 'flex-end', gap: 8, padding: '8px 8px 8px 12px', borderRadius: 10, background: '#fafafa' }}>
+                <span style={{ flex: 'none', alignSelf: 'flex-start', color: '#0070f3' }}>@bart</span>
+                <textarea data-thread-field="1" rows={1} placeholder="Respond…" aria-label="Ask Bart" spellCheck={false}
+                  onInput={(e) => { const el = e.currentTarget; el.style.height = 'auto'; el.style.height = `${Math.min(160, el.scrollHeight)}px`; const b = el.parentNode.querySelector('[data-thread-send]'); if (b) { const on = !!el.value.trim(); b.style.background = on ? '#0070f3' : '#ececec'; b.style.color = on ? '#fff' : '#a3a3a3'; } }}
+                  onKeyDown={(e) => {
+                    e.stopPropagation();
+                    if (e.key === 'Escape') { this.closeThread(); return; }
+                    if (e.key !== 'Enter' || e.shiftKey || e.nativeEvent.isComposing) return;
+                    e.preventDefault();
+                    const field = e.currentTarget, q = field.value.trim();
+                    if (!q) return;
+                    field.value = ''; field.style.height = 'auto';
+                    this.askMore(m, page, q);
+                  }}
+                  style={{ flex: 1, minWidth: 0, display: 'block', margin: 0, padding: 0, border: 0, background: 'none', outline: 'none', resize: 'none', overflow: 'auto', font: 'inherit', letterSpacing: 'inherit', color: 'inherit' }} />
+                <button type="button" data-thread-send="1" aria-label="Send"
+                  onClick={(e) => { const field = e.currentTarget.parentNode.querySelector('textarea'), q = field ? field.value.trim() : ''; if (!q) return; field.value = ''; field.style.height = 'auto'; this.askMore(m, page, q); }}
+                  style={{ flex: 'none', display: 'inline-flex', alignItems: 'center', justifyContent: 'center', width: 28, height: 28, padding: 0, border: 0, borderRadius: '50%', background: '#ececec', color: '#a3a3a3', cursor: 'pointer' }}>
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M12 19V5" /><path d="m5 12 7-7 7 7" /></svg>
+                </button>
+              </div>
             </div>
           ) : null}
         </div>
@@ -2614,6 +2635,7 @@ export default class PaperView extends React.Component {
       if (ev.button !== 0) return;
       ev.preventDefault();
       if (ev.target.closest && ev.target.closest('[data-lib],[data-file],a[data-link]')) return; // its click opens it
+      if (this.hasThread(m) && !this.onNoteWords(view, ev)) return; // off its words: the click opens its exchange (cardBox)
       this.startPress(ev, m, page, view);
     };
     view.onclick = (ev) => {
@@ -2627,6 +2649,10 @@ export default class PaperView extends React.Component {
       if (this.props.onOpenMention) this.props.onOpenMention(link.dataset.lib);
     };
     return view;
+  }
+  // Whether a click is on the note's own words (a line of its text), not the room around them.
+  onNoteWords(view, ev) {
+    try { const range = document.createRange(); range.selectNodeContents(view); return [...range.getClientRects()].some((r) => ev.clientX >= r.left - 2 && ev.clientX <= r.right + 2 && ev.clientY >= r.top && ev.clientY <= r.bottom); } catch { return true; }
   }
   // Where in the note's text a click on its shown text lands (model/doc.js noteOffset); null when it cannot be told.
   noteCaret(view, m, ev) {
@@ -2711,6 +2737,7 @@ export default class PaperView extends React.Component {
     if (up == null) this.setState({ browse: null, mentionIdx: 0 }); else this.openFolder(b.row, up);
   }
   // A note that can ask Bart (MATH-27): one on a highlight, with somewhere to send the question. A free note has no passage.
+  hasThread(m) { return !!m && ((Array.isArray(m.asks) && m.asks.some((x) => x && !x.deleted)) || (this.props.pendingAsks || []).some((p) => p && p.markId === m.id)); }
   asksFrom(m) { return typeof this.props.onAsk === 'function' && !!m && Array.isArray(m.rects) && m.rects.length > 0; }
   pageOf(m) { for (const [page, list] of Object.entries(this.marks || {})) if ((list || []).includes(m)) return Number(page); return 0; }
   // The menu's rows: library items, and Bart where it can ask (MATH-27): a highlight's note, at its start. A note does not

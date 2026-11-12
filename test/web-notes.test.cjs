@@ -546,3 +546,15 @@ test('a page zooms through the steps with the keys and smoothly with a pinch, be
   assert.ok(nextZoom(1, { by: 10 }) < 1);
   assert.equal(nextZoom(4.9, { by: -100 }), 5);
 });
+
+test('a question from an annotation starts on Sonnet high, or Sol high on Codex, whatever was picked last in a document', () => {
+  const { forAnnotation } = require('../src/main/bart/in-force.cjs');
+  const models = { provider: 'anthropic', providers: {
+    anthropic: { models: { sonnet: {}, opus: {}, fable: {} }, efforts: ['low', 'medium', 'high', 'xhigh', 'max'], start: { model: 'fable', effort: 'max' } },
+    openai: { models: { luna: {}, sol: {}, astra: {} }, efforts: ['low', 'medium', 'high', 'xhigh', 'ultra'], start: { model: 'astra', effort: 'ultra' } } } };
+  assert.deepEqual(forAnnotation(models).providers.anthropic.start, { model: 'sonnet', effort: 'high' });
+  assert.deepEqual(forAnnotation({ ...models, provider: 'openai' }).providers.openai.start, { model: 'sol', effort: 'high' });
+  assert.deepEqual(models.providers.anthropic.start, { model: 'fable', effort: 'max' }, 'the list read is not changed');
+  const other = { provider: 'local', providers: { local: { models: { a: {} }, efforts: ['high'] } } };
+  assert.equal(forAnnotation(other), other, 'a provider with no such step keeps its own');
+});

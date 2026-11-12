@@ -146,7 +146,8 @@ function createWindows({ appUrl, manager, makeViews, onChange = () => {}, report
     return all()
       .filter((ctx) => ctx.place && !ctx.win.isDestroyed())
       .sort((a, b) => a.focusedAt - b.focusedAt)
-      .map((ctx) => ({ ...ctx.place, bounds: typeof ctx.win.getNormalBounds === 'function' ? ctx.win.getNormalBounds() : ctx.win.getBounds() }));
+      // `fullScreen` (2026-11-11): a window in a Space of its own comes back in one (Hudson: "full screen in their own window like i have it")
+      .map((ctx) => ({ ...ctx.place, bounds: typeof ctx.win.getNormalBounds === 'function' ? ctx.win.getNormalBounds() : ctx.win.getBounds(), ...(typeof ctx.win.isFullScreen === 'function' && ctx.win.isFullScreen() ? { fullScreen: true } : {}) }));
   }
 
   /* ------------------------------------------------------------ sending */

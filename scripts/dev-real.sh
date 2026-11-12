@@ -13,4 +13,5 @@ unset ENGELBART_HOME_DIR ENGELBART_ROOT_DIR CLAUDECODE CLAUDE_CODE_ENTRYPOINT CL
 node scripts/build.mjs
 node scripts/build.mjs --watch >"$HOME/Library/Logs/Engelbart-dev-watch.log" 2>&1 & WATCH=$!
 trap 'kill $WATCH 2>/dev/null' EXIT INT TERM
-./node_modules/.bin/electron .
+# every window comes back full screen, each in a Space of its own (the installed app's state.json does not say which were)
+ENGELBART_FULLSCREEN_WINDOWS=1 ./node_modules/.bin/electron .

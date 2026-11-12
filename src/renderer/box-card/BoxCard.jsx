@@ -277,6 +277,40 @@ function ThreadAnswer({ ask, note, looks, continueIn }) {
   );
 }
 
+/**
+ * The popup's field, as the document's reply field is drawn (DocEditor fieldBox; Hudson, 2026-11-11: "make the bart send
+ * bar look similar to middle canvas like w blue arrow"): on the cards' grey with no outline, a blue @bart, the words in
+ * the note's own type, and a round send at its lower right that is blue once something is typed. Enter sends.
+ */
+function ThreadField({ look }) {
+  const field = React.useRef(null);
+  const [typed, setTyped] = React.useState(false);
+  const send = () => {
+    const el = field.current, q = el ? el.value.trim() : '';
+    if (!q) return;
+    el.value = ''; el.style.height = 'auto'; setTyped(false);
+    api.ask(q);
+  };
+  return (
+    <div data-thread-bar="1" style={{ flex: 'none', display: 'flex', alignItems: 'flex-end', gap: 8, margin: '10px 0 0', padding: '8px 8px 8px 12px', borderRadius: 10, background: '#fafafa', ...look }}>
+      <span style={{ flex: 'none', alignSelf: 'flex-start', color: '#0070f3' }}>@bart</span>
+      <textarea ref={field} data-thread-field="1" rows={1} placeholder="Respond…" aria-label="Ask Bart" spellCheck={false}
+        onInput={(e) => { e.currentTarget.style.height = 'auto'; e.currentTarget.style.height = `${Math.min(160, e.currentTarget.scrollHeight)}px`; setTyped(!!e.currentTarget.value.trim()); }}
+        onKeyDown={(e) => {
+          if (e.key === 'Escape') { api.close(); return; }
+          if (e.key !== 'Enter' || e.shiftKey || e.nativeEvent.isComposing) return;
+          e.preventDefault();
+          send();
+        }}
+        style={{ flex: 1, minWidth: 0, display: 'block', margin: 0, padding: 0, border: 0, background: 'none', outline: 'none', resize: 'none', overflow: 'auto', font: 'inherit', letterSpacing: 'inherit', color: 'inherit' }} />
+      <button type="button" data-thread-send="1" aria-label="Send" onClick={send}
+        style={{ flex: 'none', display: 'inline-flex', alignItems: 'center', justifyContent: 'center', width: 28, height: 28, padding: 0, border: 0, borderRadius: '50%', background: typed ? '#0070f3' : '#ececec', color: typed ? '#fff' : '#a3a3a3', cursor: 'pointer' }}>
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M12 19V5" /><path d="m5 12 7-7 7 7" /></svg>
+      </button>
+    </div>
+  );
+}
+
 function ThreadCard({ msg }) {
   const body = React.useRef(null);
   const mark = (msg && msg.mark) || { id: '', note: '', quote: '', asks: [] };
@@ -288,7 +322,9 @@ function ThreadCard({ msg }) {
     const el = body.current, at = msg && msg.focusAsk;
     if (!el || !at) return;
     const one = [...el.querySelectorAll('[data-thread-ask],[data-ask-run]')].find((node) => (node.dataset.threadAsk || node.dataset.askRun) === at);
-    if (one && typeof one.scrollIntoView === 'function') one.scrollIntoView({ block: 'nearest' });
+    // within the popup's own scroller, never the card's page (its view is exactly the card's size)
+    if (one) { const top = one.offsetTop - el.offsetTop; if (top < el.scrollTop || top + one.offsetHeight > el.scrollTop + el.clientHeight) el.scrollTop = Math.max(0, top - 8); }
+    try { window.scrollTo(0, 0); } catch { /* no window */ }
   }, [msg && msg.focusAsk, mark.id]);
   return (
     <div style={{ padding: `${CARD_SHADE.top}px ${CARD_SHADE.side}px ${CARD_SHADE.bottom}px` }}>
@@ -302,22 +338,7 @@ function ThreadCard({ msg }) {
           {(mark.asks || []).map((ask, i) => <ThreadAnswer key={ask.id || `ask-${i}`} ask={ask} note={mark.note} looks={looks} continueIn={msg && msg.continueIn} />)}
           {running.map((run) => <Running key={run.askId} run={run} note={mark.note} looks={looks} max={100000} divided />)}
         </div>
-        {msg && msg.canAsk ? (
-          <div style={{ flex: 'none', padding: '8px 6px 0' }}>
-            <textarea data-thread-field="1" rows={1} placeholder="Ask Bart" aria-label="Ask Bart" spellCheck={false}
-              onInput={(e) => { e.currentTarget.style.height = 'auto'; e.currentTarget.style.height = `${Math.min(160, e.currentTarget.scrollHeight)}px`; }}
-              onKeyDown={(e) => {
-                if (e.key === 'Escape') { api.close(); return; }
-                if (e.key !== 'Enter' || e.shiftKey || e.nativeEvent.isComposing) return;
-                e.preventDefault();
-                const field = e.currentTarget, q = field.value.trim();
-                if (!q) return;
-                field.value = ''; field.style.height = 'auto';
-                api.ask(q);
-              }}
-              style={{ ...looks.note, display: 'block', width: '100%', boxSizing: 'border-box', margin: 0, padding: '7px 10px', border: '1px solid #eaeaea', borderRadius: 8, background: '#fafafa', resize: 'none', outline: 'none', overflow: 'auto' }} />
-          </div>
-        ) : null}
+        {msg && msg.canAsk ? <ThreadField look={looks.note} /> : null}
       </div>
     </div>
   );
@@ -342,6 +363,12 @@ function CardPage() {
     observer.observe(el);
     return () => observer.disconnect();
   }, []);
+  // …and once for every state main sends: a popup opened again on the same exchange is the size it was, which the
+  // observer never reports, and main had given its view the least height (2026-11-11: the popup cut to a strip).
+  React.useEffect(() => {
+    const el = root.current;
+    if (el && msg) api.size({ height: el.offsetHeight, width: el.offsetWidth });
+  }, [msg]);
   const thread = !!(msg && msg.mode === 'thread');
   return (
     <div ref={root} style={{ display: 'inline-block', verticalAlign: 'top' }}>

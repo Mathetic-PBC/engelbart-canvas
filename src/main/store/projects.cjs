@@ -1089,7 +1089,7 @@ function cleanWindows(value) {
   for (const entry of Array.isArray(value) ? value : []) {
     const input = plainObject(entry); if (!input) continue;
     const projectId = idOrNull(input.projectId);
-    out.push({ projectId, workspaceId: projectId ? idOrNull(input.workspaceId) : null, bounds: cleanBounds(input.bounds) });
+    out.push({ projectId, workspaceId: projectId ? idOrNull(input.workspaceId) : null, bounds: cleanBounds(input.bounds), ...(input.fullScreen === true ? { fullScreen: true } : {}) });
   }
   return out.slice(-MAX_WINDOWS);
 }

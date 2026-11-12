@@ -53,4 +53,18 @@ function startingAt(models, place, held) {
   return { ...models, build: { ...build, provider: held.provider, providers: { ...build.providers, [held.provider]: { ...entry, default: { model: held.model, effort: held.effort } } } } };
 }
 
-module.exports = { onlyProviders, preferUsable, startingAt };
+/**
+ * The list a question asked from an annotation starts on (Hudson, 2026-11-11: "@bart, irrespective of last used in
+ * middle canvas, should default to claude sonnet high or the equivalent for openai depending on [which] one is used"):
+ * the provider in force stays, and its start is ANNOTATION_START's step for it, whatever was picked last in a
+ * document. A provider with no such model or effort keeps its own start. Flags in the note still pick by hand.
+ */
+const ANNOTATION_START = Object.freeze({ anthropic: Object.freeze({ model: 'sonnet', effort: 'high' }), openai: Object.freeze({ model: 'sol', effort: 'high' }) });
+function forAnnotation(models) {
+  const entry = isObject(models) && isObject(models.providers) ? models.providers[models.provider] : null;
+  const step = ANNOTATION_START[models && models.provider];
+  if (!entry || !step || !entry.models || !entry.models[step.model] || !Array.isArray(entry.efforts) || !entry.efforts.includes(step.effort)) return models;
+  return { ...models, providers: { ...models.providers, [models.provider]: { ...entry, start: { ...step } } } };
+}
+
+module.exports = { onlyProviders, preferUsable, startingAt, forAnnotation, ANNOTATION_START };

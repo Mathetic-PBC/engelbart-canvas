@@ -315,9 +315,10 @@ test('one card a highlight: its note, then its exchange with Bart folded to one 
   const [card] = cards;
   assert.equal(card.style.border, undefined, 'nothing of the card to see: no edge');
   assert.equal(card.style.background, undefined, 'no fill');
-  const [note, line] = card.children;
-  assert.ok(note.dataset.cardNote, 'the note at the top');
-  assert.equal(line.dataset.thread, 'm1', 'then the exchange, one line');
+  // a question to Bart with its exchange is not drawn again above it (2026-11-11): the line is the card
+  const line = [...card.children].find((el) => el.dataset.thread);
+  assert.equal(card.querySelector('[data-card-note]'), null, 'the question is in the popup, not above its line');
+  assert.equal(line.dataset.thread, 'm1', 'the exchange, one line');
   assert.equal(card.querySelectorAll('[data-ask]').length + card.querySelectorAll('[data-ask-run]').length + card.querySelectorAll('[data-ask-body]').length, 0, 'no answer in the card');
   const title = line.querySelector('[data-thread-title]');
   assert.equal(title.textContent, 'Then it settles.', 'what the last answer begins with, as plain words');

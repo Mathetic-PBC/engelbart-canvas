@@ -1375,6 +1375,7 @@ function runInPage() {
 .grip:hover{color:var(--select)}
 .move{left:3px;cursor:grab}
 .size{right:0;cursor:nwse-resize}
+.layer.through .note,.layer.through .note::before,.layer.through .note *{pointer-events:none!important}
 .note.moving,.note.moving *{cursor:grabbing}
 .note.sizing,.note.sizing *{cursor:nwse-resize}
 `;
@@ -1477,6 +1478,10 @@ function runInPage() {
       inkField();
     } else {
       const parts = noteParts(m.note), nodes = [];
+      // a question to Bart that has its exchange under it is not drawn again above it (Hudson, 2026-11-11: "dont show the
+      // og prompt since there is a hyperlink"): the line is the note now, and the popup shows the question
+      const asked = !!parts.label && (m.asks.length > 0 || (running.get(id) || []).length > 0);
+      if (asked) parts.label = parts.rest = '';
       if (parts.label) nodes.push(make('span', 'bart', parts.label));
       for (const t of mdTokens(parts.rest)) {
         if (t.kind === 'text') nodes.push(document.createTextNode(t.text));
@@ -1484,18 +1489,21 @@ function runInPage() {
       }
       held.words.replaceChildren(...nodes);
     }
-    const lines = [];
-    for (const a of m.asks) {
-      const line = make('div', 'fold');
+    // One line for the whole exchange (Hudson, 2026-11-11: "one response should be the conversation hyperlink, right
+    // now there is a hyperlink for each message"), as a pdf's note has: what Bart is doing now, else his last answer's
+    // first words, else that he gave none. It opens the exchange.
+    const lines = [], runs = running.get(id) || [];
+    const run = runs.find((r) => !r.failed), failed = !run && !m.asks.length && runs.find((r) => r.failed);
+    if (run || failed) {
+      const r = run || failed, line = make('div', r.failed ? 'fold failed' : 'fold run');
+      line.dataset.run = r.askId;
+      line.append(make('span', r.failed ? 't' : 't wave', r.label));
+      lines.push(line);
+    } else if (m.asks.length) {
+      const a = m.asks[m.asks.length - 1], line = make('div', 'fold');
       line.dataset.ask = a.id;
       line.title = a.title || 'Bart';
       line.append(glyph('chat', 1.6), make('span', 't', a.title || 'Bart'));
-      lines.push(line);
-    }
-    for (const r of running.get(id) || []) {
-      const line = make('div', r.failed ? 'fold failed' : 'fold run');
-      line.dataset.run = r.askId;
-      line.append(make('span', r.failed ? 't' : 't wave', r.label));
       lines.push(line);
     }
     held.asks.replaceChildren(...lines);
@@ -1791,7 +1799,13 @@ function runInPage() {
     if (!onInk(event)) {
       // a press anywhere else: the note being typed is left (kept), the highlight in focus let go (a click on one puts it
       // back, on the press's end)
-      if (event.type === 'mousedown' && event.button === 0) { if (ink.editing) endEdit(); if (focusId) focusHighlight(null); }
+      if (event.type === 'mousedown' && event.button === 0) {
+        if (ink.editing) endEdit();
+        if (focusId) focusHighlight(null);
+        // a press in the page may drag a selection on: until it is let go the notes let the pointer through (Hudson,
+        // 2026-11-11: "it wont let me keep highlighting because there is a note there")
+        if (ink.layer) ink.layer.classList.add('through');
+      }
       return;
     }
     event.stopImmediatePropagation();
@@ -1805,7 +1819,10 @@ function runInPage() {
     if (ink.editing && ink.editing.id !== id) endEdit();
     const fold = el.closest('[data-ask],[data-run]');
     const kind = el.closest('.grip.move') ? 'move' : el.closest('.grip.size') ? 'size' : 'press';
-    ink.press = { id, kind, from: { x: event.clientX, y: event.clientY }, start: offsetOf(held), w: held.place ? held.place.w : NOTE_W, fold: fold ? { ask: fold.dataset.ask || null, run: fold.dataset.run || null } : null };
+    // off the note's own words (its edge, its foot, the room after a line's end): a click there opens its exchange
+    let onWords = false;
+    try { const range = document.createRange(); range.selectNodeContents(held.words); onWords = [...range.getClientRects()].some((r) => event.clientX >= r.left - 2 && event.clientX <= r.right + 2 && event.clientY >= r.top && event.clientY <= r.bottom); } catch { onWords = !!el.closest('.words'); }
+    ink.press = { id, kind, onWords, from: { x: event.clientX, y: event.clientY }, start: offsetOf(held), w: held.place ? held.place.w : NOTE_W, fold: fold ? { ask: fold.dataset.ask || null, run: fold.dataset.run || null } : null };
     if (kind === 'size') info.get(id).pos = ink.press.start; // resized, it stays where it is and grows to the right
     if (kind !== 'press') held.el.classList.add(kind === 'move' ? 'moving' : 'sizing');
   }
@@ -1828,7 +1845,7 @@ function runInPage() {
   function onUp(event) {
     const p = ink.press;
     if (p || onInk(event)) event.stopImmediatePropagation();
-    if (event.type === 'mouseup' && event.button === 0) pointerDown = false;
+    if (event.type === 'mouseup' && event.button === 0) { pointerDown = false; if (ink.layer) ink.layer.classList.remove('through'); }
     if (!p || event.type !== 'mouseup' || event.button !== 0) return;
     ink.press = null;
     const held = ink.els.get(p.id), m = info.get(p.id);
@@ -1836,7 +1853,10 @@ function runInPage() {
     if (!m) return;
     if (p.kind === 'press') {
       // a click: on an answer's line its exchange (main's popup), else the note is typed in
+      // (Hudson, 2026-11-11: "clicking on note whitespace … should open it as a popup modal like clicking on the hyperlink does")
+      const last = m.asks.length ? m.asks[m.asks.length - 1].id : ((running.get(p.id) || [])[0] || {}).askId;
       if (p.fold) ipcRenderer.send(CHANNELS.open, { id: p.id, askId: p.fold.ask || p.fold.run });
+      else if (!p.onWords && last) ipcRenderer.send(CHANNELS.open, { id: p.id, askId: last });
       else editNote(p.id);
       return;
     }
@@ -1882,6 +1902,7 @@ function runInPage() {
   }, true);
   window.addEventListener('blur', () => {
     pointerDown = false;
+    if (ink.layer) ink.layer.classList.remove('through');
     const p = ink.press;
     if (p) { ink.press = null; const held = ink.els.get(p.id); if (held) held.el.classList.remove('moving', 'sizing'); }
   });

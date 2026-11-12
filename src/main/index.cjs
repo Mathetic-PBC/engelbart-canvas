@@ -532,13 +532,15 @@ function showWindow() {
  * A window (2026-10-03: there may be several). `place` is where it opens ({ projectId, workspaceId }, projectId null for
  * the projects screen; none: where the app was last); `bounds` a saved window's; `from` the window it is opened from.
  */
-function openWindow({ place = null, bounds = null, from = null } = {}) {
+function openWindow({ place = null, bounds = null, from = null, fullScreen = false } = {}) {
   // The last window closed on macOS is only hidden, for the Dock icon to bring back; once another opens, it goes.
   for (const held of windows.all()) if (held.closedHidden && !held.win.isDestroyed()) held.win.destroy();
   const workAreas = require('electron').screen.getAllDisplays().map((display) => display.workArea);
   const fromBounds = from && !from.win.isDestroyed() ? from.win.getBounds() : null;
   const win = new BrowserWindow({
     show: process.env.ENGELBART_HEADLESS !== '1', // isolated automated checks; never take desktop focus
+    // a window that was full screen when the app last quit comes back full screen, in a Space of its own on a Mac
+    fullscreen: !!fullScreen && process.env.ENGELBART_HEADLESS !== '1',
     ...placement({ bounds, from: fromBounds, workAreas, min: { width: 900, height: 560 }, size: { width: 1440, height: 900 } }),
     minWidth: 900,
     minHeight: 560,
@@ -574,7 +576,7 @@ function openWindow({ place = null, bounds = null, from = null } = {}) {
   win.on('resize', () => { ctx.postItViews.layout(); saveWindows(); });
   win.on('move', () => saveWindows());
   // The header clears the traffic lights only while they are there (preload marks <html data-fullscreen>).
-  const sendFullScreen = () => windows.send(ctx, 'window:fullscreen', win.isFullScreen());
+  const sendFullScreen = () => { windows.send(ctx, 'window:fullscreen', win.isFullScreen()); saveWindows(); };
   win.on('enter-full-screen', sendFullScreen);
   win.on('leave-full-screen', sendFullScreen);
   win.webContents.on('did-finish-load', sendFullScreen);
@@ -1473,7 +1475,9 @@ if (!hasSingleInstanceLock) {
     // one window where the app was last.
     let saved = [];
     try { saved = projects.readWindows({ dataRoot: store.config().dataRoot }); } catch { saved = []; }
-    if (saved.length) for (const entry of saved) openWindow({ place: entry, bounds: entry.bounds });
+    // ENGELBART_FULLSCREEN_WINDOWS=1 (`npm run dev:real`): every window comes back full screen, whatever was kept — the
+    // installed app this checkout takes over from keeps no such mark.
+    if (saved.length) for (const entry of saved) openWindow({ place: entry, bounds: entry.bounds, fullScreen: entry.fullScreen === true || process.env.ENGELBART_FULLSCREEN_WINDOWS === '1' });
     else openWindow();
   }).catch((error) => {
     dialog.showErrorBox('Engelbart failed to start', error.message);

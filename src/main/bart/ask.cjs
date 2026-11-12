@@ -89,6 +89,7 @@ const { CREATE_SYSTEM_PROMPT } = require('./create-system-prompt.cjs');
 const { CREATE_TIMEOUT_MS, openDraft, dropDraft, keepCreated, saveAllCreated, createdBody, createdSentence, requestSentence } = require('./create.cjs');
 const { createMaking, createdLine } = require('./making.cjs');
 const { readQuestion, readBrainstorm, readDiscover, withChoice } = require('./models.cjs');
+const { forAnnotation } = require('./in-force.cjs');
 const { readMode, readProvider, readRefine, modelOf, effortOf } = require('./question.cjs');
 const { OPENING, NEXT_ID, NEXT_PLACEHOLDER, cardBody, cardOfAnswer, cardAsText, questionOf, readCard, readAnswer, resultText, parseJson } = require('./card.cjs');
 const { plainTitle, capTitle } = require('./name-chat.cjs');
@@ -817,7 +818,7 @@ function createBart({ readModels, environment = process.env, runDirectory = path
    * Overleaf tabs (overleaf/stage.cjs forTurn), for <stage source="overleaf"> and <overleaf_tabs>.
    */
   async function ask(ctx, projectId, { askId, ref, workspaceId, text, turns, choice, agent = 'bart', highlight = null, stage = null, live = null, overleaf = null, routed: routedInput = null, place = null, steer = null }, { onProgress } = {}) {
-    const models = readModels();
+    const models = highlight ? forAnnotation(readModels()) : readModels(); // from an annotation: Sonnet high or its counterpart, whatever was last picked in a document
     const bart = agent === 'bart', create = agent === 'create', routed = routedOf(routedInput);
     // The context first: @brainstorm's path is read against the library it shows (turnPlan).
     const context = await buildContext(ctx, projectId, { ref, workspaceId, askId, agent, highlight, stage, live, overleaf });
@@ -1144,7 +1145,7 @@ function createFakeBart({ readModels, delayMs = 1200, threads = createThreads(),
   const router = createFakeRouter({ runLog });
   return {
     async ask(ctx, projectId, { askId, ref, workspaceId, text, turns, choice, agent = 'bart', highlight = null, stage = null, live = null, overleaf = null, routed: routedInput = null, place = null, steer = null }, { onProgress } = {}) {
-      const models = readModels(), routed = routedOf(routedInput);
+      const models = highlight ? forAnnotation(readModels()) : readModels(), routed = routedOf(routedInput);
       const context = await buildContext(ctx, projectId, { ref, workspaceId, askId, agent, highlight, stage, live, overleaf });
       const plan = turnPlan({ agent, text, turns, choice: ['bart', 'create', 'brainstorm', 'discover'].includes(agent) ? choice : null, entries: context.entries, welcome: welcomeHere(ctx, projectId, agent, ref, workspaceId) }, models);
       const { brainstorm, question, provider, steps, pinned, prior } = plan, discover = agent === 'discover', create = agent === 'create';
