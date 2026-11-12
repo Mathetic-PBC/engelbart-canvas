@@ -248,7 +248,12 @@ function runningSessionCount() {
 async function requestQuit({ update = false, relaunch = false } = {}) {
   if (quitPending || quitReady) { if (relaunch) relaunchWanted = true; return false; }
   quitPending = true;
-  const runningCount = update ? 0 : runningSessionCount();
+  // `npm run dev:real` restarting this window (scripts/dev-real.sh, 2026-11-11) leaves a file named for this process
+  // before it asks it to quit: the terminals come back in the window it starts next, so nothing is asked. (It waited
+  // half a minute on this dialog, gave up, and the terminals it had read were never handed on.)
+  let askedByRestart = false;
+  try { const mark = path.join(require('node:os').tmpdir(), `engelbart-quit-${process.pid}`); if (fs.existsSync(mark)) { askedByRestart = true; fs.rmSync(mark, { force: true }); } } catch { askedByRestart = false; }
+  const runningCount = update || askedByRestart ? 0 : runningSessionCount();
   if (runningCount > 0) {
     const options = {
       type: 'warning',
@@ -532,6 +537,23 @@ function writeWindows() {
   }
 }
 
+// Windows going full screen at launch, one after another (2026-11-11): macOS runs one such transition at a time, and a
+// second window asked while the first is still moving stays as it was (Hudson: "it only opens one of my engelbart's
+// fullscreen, the rest are small windows"). Each waits for the one before to arrive (or two seconds, or its closing).
+let fullScreenTurn = Promise.resolve();
+function fullScreenInTurn(win) {
+  fullScreenTurn = fullScreenTurn.then(() => new Promise((resolve) => {
+    if (win.isDestroyed() || win.isFullScreen()) { resolve(); return; }
+    let timer = null;
+    const done = () => { clearTimeout(timer); win.removeListener('enter-full-screen', arrived); win.removeListener('closed', done); resolve(); };
+    const arrived = () => setTimeout(done, 150); // the Space settles before the next window leaves for its own
+    timer = setTimeout(done, 2500);
+    win.once('enter-full-screen', arrived);
+    win.once('closed', done);
+    try { win.setFullScreen(true); } catch { done(); }
+  }));
+}
+
 /** A new window on the workspace `from` shows, else on the projects screen. */
 function newWindow(from) {
   const place = from && from.place && from.place.projectId ? from.place : { projectId: null };
@@ -559,8 +581,6 @@ function openWindow({ place = null, bounds = null, from = null, fullScreen = fal
   const fromBounds = from && !from.win.isDestroyed() ? from.win.getBounds() : null;
   const win = new BrowserWindow({
     show: process.env.ENGELBART_HEADLESS !== '1', // isolated automated checks; never take desktop focus
-    // a window that was full screen when the app last quit comes back full screen, in a Space of its own on a Mac
-    fullscreen: !!fullScreen && process.env.ENGELBART_HEADLESS !== '1',
     ...placement({ bounds, from: fromBounds, workAreas, min: { width: 900, height: 560 }, size: { width: 1440, height: 900 } }),
     minWidth: 900,
     minHeight: 560,
@@ -578,6 +598,9 @@ function openWindow({ place = null, bounds = null, from = null, fullScreen = fal
     },
   });
   const ctx = windows.add(win, place);
+  // A window that was full screen when the app last quit comes back full screen, in a Space of its own on a Mac
+  // (fullScreenInTurn: macOS takes one window into full screen at a time).
+  if (fullScreen && process.env.ENGELBART_HEADLESS !== '1') fullScreenInTurn(win);
   // What the page would open in a new window or tab (a ⌘-click on a link): a new Stage tab while one of this window's
   // Stages listens, else the default browser; GitHub's sign-in pages always the default browser; untrusted schemes remain
   // closed (window-open.cjs).

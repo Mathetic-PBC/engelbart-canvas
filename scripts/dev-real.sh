@@ -29,8 +29,17 @@ if [ -n "$DEV_PID" ]; then
   # run from one of its own terminals, quitting it would end this script with it
   p=$$; while [ -n "$p" ] && [ "$p" -gt 1 ]; do [ "$p" = "$DEV_PID" ] && { echo "Run this from a terminal outside Engelbart (Terminal.app): this one goes when the dev window quits" >&2; exit 1; }; p="$(ps -o ppid= -p "$p" | tr -d ' ')"; done
   snapshot --pid "$DEV_PID"
+  # this file tells the window not to ask before it quits (index.cjs requestQuit): its terminals are read and come back.
+  # A window from before that still asks: it is waited for, five minutes, and says so.
+  : > "${TMPDIR:-/tmp}/engelbart-quit-$DEV_PID" 2>/dev/null || true
   kill -TERM "$DEV_PID" 2>/dev/null || true
-  i=0; while kill -0 "$DEV_PID" 2>/dev/null; do i=$((i+1)); [ $i -ge 60 ] && { echo "The dev window did not quit; quit it by hand and run again" >&2; exit 1; }; sleep 0.5; done
+  i=0; while kill -0 "$DEV_PID" 2>/dev/null; do
+    i=$((i+1))
+    [ $i -eq 6 ] && echo "Waiting for the Engelbart window to quit. If it asks, press “Quit and End Sessions”: its terminals have been read and come back."
+    [ $i -ge 600 ] && { rm -f "${TMPDIR:-/tmp}/engelbart-quit-$DEV_PID"; echo "The dev window did not quit; quit it by hand and run again" >&2; exit 1; }
+    sleep 0.5
+  done
+  rm -f "${TMPDIR:-/tmp}/engelbart-quit-$DEV_PID"
 fi
 unset ENGELBART_HOME_DIR ENGELBART_ROOT_DIR CLAUDECODE CLAUDE_CODE_ENTRYPOINT CLAUDE_CODE_SESSION_ID CLAUDE_CODE_EXECPATH CLAUDE_PID
 node scripts/build.mjs

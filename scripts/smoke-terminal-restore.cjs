@@ -112,6 +112,19 @@ async function drive() {
     assert.equal(third[0].rest, `${dirs.sub} --resume ${first.id}`, 'from the snapshot: the same conversation, the same folder');
     assert.equal(fs.existsSync(snapshotFile), false, 'the snapshot is used once and deleted');
     console.log('PASS from a snapshot taken outside the app (dev-real.sh\'s way): restored in the project holding its folder, resumed, the file gone');
+    // `npm run dev:real` restarting a window (2026-11-11): it leaves `engelbart-quit-<pid>` and sends SIGTERM. The window
+    // quits without asking (here its dialog would answer Cancel) and still records its terminals on the way out.
+    const before = JSON.parse(fs.readFileSync(path.join(dirs.data, '.engelbart', 'terminals.json'), 'utf8')).savedAt;
+    await phase(4, { SMOKE_REFUSE_QUIT: '1' }, async (child) => {
+      for (let i = 0; i < 1200 && !fs.existsSync(path.join(dirs.root, 'ready4')); i++) await new Promise((resolve) => setTimeout(resolve, 100));
+      fs.writeFileSync(path.join(os.tmpdir(), `engelbart-quit-${child.pid}`), '');
+      child.kill('SIGTERM');
+    });
+    const last = JSON.parse(fs.readFileSync(path.join(dirs.data, '.engelbart', 'terminals.json'), 'utf8'));
+    assert.ok(Date.parse(last.savedAt) > Date.parse(before), 'recorded again at that quit');
+    assert.equal(last.terminals.length, 2, 'both terminals in the record');
+    assert.equal((last.terminals.find((entry) => entry.cwd === dirs.sub).agent || {}).sessionId, logLines(dirs.log)[3].id, 'with the conversation running in one');
+    console.log('PASS asked to quit by dev-real.sh (its file, then SIGTERM): no question, the terminals recorded');
     fs.rmSync(dirs.root, { recursive: true, force: true });
     console.log('PASS terminal restore smoke');
   } catch (error) {
@@ -137,7 +150,8 @@ function inElectron() {
   process.env.ENGELBART_BUILD_FAKE = '1';
   process.env.ENGELBART_HEADLESS = '1';
   // Quit's question ("Quit and end 2 running terminal sessions?") answered as a person would to quit
-  dialog.showMessageBox = async () => ({ response: 0, checkboxChecked: false });
+  // (launch 4 answers Cancel: only dev-real.sh's file gets it to quit)
+  dialog.showMessageBox = async () => ({ response: process.env.SMOKE_REFUSE_QUIT === '1' ? 1 : 0, checkboxChecked: false });
   require('../src/main/index.cjs');
 
   const pause = (ms = 50) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -168,6 +182,16 @@ function inElectron() {
       assert.equal(started.rest.trim(), dirs.sub, 'started bare, in the folder cd\'d into');
       assert.equal(ppid(started.pid), one.pid, 'by the terminal\'s shell');
       console.log('PASS launch 1: two terminals, a stand-in claude running in the first after a cd');
+    } else if (phase === 4) {
+      const listed = (await terminal('bootstrap()')).sessions;
+      assert.equal(listed.length, 2, 'both terminals back');
+      // launch 3 ended its agent before quitting, so none is resumed here: one is started by hand, as a person would
+      await pause(1500);
+      await terminal(`writeSession(${JSON.stringify(listed.find((session) => session.cwd === dirs.sub).id)}, ${JSON.stringify('claude\r')})`);
+      await until(() => logLines(dirs.log)[3], 'the stand-in claude started by hand');
+      await pause(800); // its pid file written
+      fs.writeFileSync(path.join(dirs.root, 'ready4'), '');
+      return; // the driver asks it to quit, as dev-real.sh does
     } else if (phase === 3) {
       // only the snapshot: no project known for either terminal; the one in the project's code folder goes to it
       const meta = JSON.parse(fs.readFileSync(path.join(dirs.root, 'phase1.json'), 'utf8'));
