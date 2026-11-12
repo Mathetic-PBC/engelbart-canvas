@@ -157,6 +157,13 @@ let connect = null; // Connect your library's sessions (./connect/session.cjs): 
 let quitPending = false;
 let quitReady = false;
 
+// Chromium's FedCM (the browser's own "sign in with …" sheet) is off (2026-11-11): Electron draws no sheet for it, so a
+// site that asks for it gets "NetworkError: Error retrieving a token" and nothing else. Curius's "Continue with Google"
+// (Google's old sign-in library, which uses FedCM where the browser has it) then crashed its page to a blank window.
+// With it off, such a library opens its sign-in pop-up as it does in a browser without FedCM (seen in
+// scripts/probe-curius-signin.cjs). Before the app is ready, as every such switch must be.
+app.commandLine.appendSwitch('disable-features', 'FedCm');
+
 protocol.registerSchemesAsPrivileged([
   { scheme: 'engelbart', privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: false, stream: true } },
 ]);

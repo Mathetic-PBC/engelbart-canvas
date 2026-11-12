@@ -239,9 +239,13 @@ function createCurius({ fetch, cookie, dataRoot, signIn = null, off = async () =
     if (connecting) return statusNow();
     connecting = true; problem = ''; changed();
     try {
-      if (!(await cookie()) && signIn) await signIn();
+      // `signIn()` → { status }: 'signed-in', 'closed' (the person closed it), or 'rejected' (Google refused the window)
+      const result = !(await cookie()) && signIn ? await signIn() : null;
       const user = await account();
-      if (!user) { problem = (await cookie()) ? 'Curius did not say who is signed in.' : ''; return statusNow(); }
+      if (!user) {
+        problem = (await cookie()) ? 'Curius did not say who is signed in.' : result && result.status === 'rejected' ? 'Google would not sign in in this window. Use “Use email instead” there, or sign in to curius.app in a Stage tab and press Connect again.' : '';
+        return statusNow();
+      }
       held.connected = true; held.user = user;
       await write();
     } catch (error) { problem = (error && error.message) || 'Curius could not be reached.'; } finally { connecting = false; changed(); }
