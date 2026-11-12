@@ -447,6 +447,7 @@ const engelbartAPI = Object.freeze({
   curiusStatus: invoke('curius-status'),
   curiusConnect: invoke('curius-connect'),
   curiusDisconnect: invoke('curius-disconnect'),
+  curiusPast: invoke('curius-past'), // 'all' | 'none': the highlights made before connecting
   onCurius: (callback) => subscribe('engelbart:curius', callback),
   onAnnotationSettings: (callback) => subscribe('engelbart:annotation-settings', callback),
   // A source's suggested sections from every @discover guide (2026-11-11): (projectId, where) → [{ label, find, to }].

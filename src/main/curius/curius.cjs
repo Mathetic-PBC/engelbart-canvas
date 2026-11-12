@@ -5,8 +5,11 @@
 //
 // What goes there: a web page's highlight becomes a highlight on that page's link in the person's Curius (the link is
 // saved there when it is not yet), and the note typed on it becomes that highlight's comment. A highlight removed here
-// is removed there; one brought back (undo) is added again. A page's highlights made before Curius was connected go
-// there the next time the page is opened (`seen`). What does NOT go: a pdf's marks (Curius anchors a highlight in a
+// is removed there; one brought back (undo) is added again. On connecting, the person says once what becomes
+// of the highlights made before (Hudson: "a popup to either connect retrospectively on the right or to skip on the
+// left"; `choosePast`), and nothing goes until they have: 'all' sends every saved page's now (`past`) and any other
+// page's the next time it is opened (`seen`: a page that is not in the library is filed by a hash of its address, which
+// cannot be read back); 'none' sends only what is made from then on (`since`). What does NOT go: a pdf's marks (Curius anchors a highlight in a
 // page's text, and a pdf's are the viewer's own), a box (a picture, not words), a note that asks @bart and Bart's
 // answers (an exchange with an agent, not the person's comment), a preview or file: page, and any page Curius is
 // switched off for (store/annotation-settings.cjs `curiusOff`, the Stage's sliders menu). A highlight made while a page
@@ -24,8 +27,8 @@
 //   DELETE /api/links/:id/highlights { highlightText }
 //   PUT  /api/links/:id/highlight/comment { commentText, highlightId }
 //
-// What Engelbart remembers, <data root>/annotations/curius.json: { connected, user, marks: { [mark id]: { url, linkId,
-// text, comment, local } } }: which marks are there (so one is sent once, and can be removed there after it is gone
+// What Engelbart remembers, <data root>/annotations/curius.json: { connected, user, past ('all' | 'none' |
+// null: not said yet), since (ISO, with 'none'), marks: { [mark id]: { url, linkId, text, comment, local } } }: which marks are there (so one is sent once, and can be removed there after it is gone
 // here), and which stay here only (`local`).
 
 const fs = require('node:fs');
@@ -82,7 +85,7 @@ const userOf = (answer) => {
  * `dataRoot()`: → the data root (async). `signIn()`: opens curius.app for the person to sign in, → when the cookie is
  * there or the window was closed. `off(url)`: → whether Curius is switched off for the page (async). `onChange(status)`.
  */
-function createCurius({ fetch, cookie, dataRoot, signIn = null, off = async () => false, onChange = () => {}, log = () => {} }) {
+function createCurius({ fetch, cookie, dataRoot, signIn = null, off = async () => false, past = async () => [], onChange = () => {}, log = () => {}, now = () => new Date().toISOString() }) {
   let held = null; // the file's contents, once read
   let turn = Promise.resolve();
   let busy = 0, problem = '', connecting = false;
@@ -91,7 +94,7 @@ function createCurius({ fetch, cookie, dataRoot, signIn = null, off = async () =
     if (held) return held;
     let value = null;
     try { value = JSON.parse(fs.readFileSync(fileOf(await dataRoot()), 'utf8')); } catch { value = null; }
-    held = { connected: !!(value && value.connected), user: (value && value.user && typeof value.user === 'object') ? value.user : null, marks: (value && value.marks && typeof value.marks === 'object' && !Array.isArray(value.marks)) ? value.marks : {} };
+    held = { connected: !!(value && value.connected), past: value && (value.past === 'all' || value.past === 'none') ? value.past : null, since: value && typeof value.since === 'string' ? value.since : null, user: (value && value.user && typeof value.user === 'object') ? value.user : null, marks: (value && value.marks && typeof value.marks === 'object' && !Array.isArray(value.marks)) ? value.marks : {} };
     return held;
   }
   async function write() {
@@ -106,7 +109,7 @@ function createCurius({ fetch, cookie, dataRoot, signIn = null, off = async () =
 
   const statusNow = () => ({
     connected: !!(held && held.connected), name: (held && held.user && held.user.name) || '', userLink: (held && held.user && held.user.userLink) || '',
-    pending: connecting, syncing: busy > 0, error: problem, sent: held ? Object.values(held.marks).filter((m) => m && !m.local).length : 0,
+    choose: !!(held && held.connected && !held.past), pending: connecting, syncing: busy > 0, error: problem, sent: held ? Object.values(held.marks).filter((m) => m && !m.local).length : 0,
   });
   const changed = () => { try { onChange(statusNow()); } catch { /* a window gone */ } };
 
@@ -154,6 +157,8 @@ function createCurius({ fetch, cookie, dataRoot, signIn = null, off = async () =
     const text = textOf(mark), comment = commentOf(mark);
     const was = held.marks[mark.id] || null;
     if (!text || (was && was.local)) return;
+    // made before connecting, and the person said to leave those: it stays here
+    if (!was && held.past === 'none' && held.since && typeof mark.at === 'string' && mark.at < held.since) { held.marks[mark.id] = { url, local: true }; await write(); return; }
     if (was && sameText(was.text, text) && (was.comment || '') === comment) return;
     let link = null;
     if (!was || !sameText(was.text, text)) {
@@ -176,7 +181,7 @@ function createCurius({ fetch, cookie, dataRoot, signIn = null, off = async () =
     }
   }
 
-  const ready = async (url) => { await read(); return held.connected && syncable(url); };
+  const ready = async (url) => { await read(); return held.connected && !!held.past && syncable(url); };
 
   /** A highlight made, or its note or words changed, on web page `url` (`title`: the page's). */
   const latest = new Map(); // mark id → its newest change still to send: a note saved as it is typed goes once, as it ended
@@ -243,16 +248,34 @@ function createCurius({ fetch, cookie, dataRoot, signIn = null, off = async () =
     return statusNow();
   }
 
+  /**
+   * What becomes of the highlights made before connecting, said once: 'all' → every saved page's go now (and the rest as
+   * their pages are opened), 'none' → only what is made from now on.
+   */
+  async function choosePast(which) {
+    await read();
+    if (!held.connected || (which !== 'all' && which !== 'none')) return statusNow();
+    held.past = which; held.since = which === 'none' ? now() : null;
+    await write();
+    changed();
+    if (which === 'all') {
+      let pages = [];
+      try { pages = await past(); } catch { pages = []; }
+      for (const page of Array.isArray(pages) ? pages : []) if (page && page.url) void seen(page.url, page.marks, page.title || '');
+    }
+    return statusNow();
+  }
+
   /** Disconnect: nothing more goes to Curius. What is there stays there; the Stage stays signed in to the site. */
   async function disconnect() {
     await read();
-    held.connected = false; problem = '';
+    held.connected = false; held.past = null; held.since = null; problem = '';
     await write();
     changed();
     return statusNow();
   }
 
-  return { status, connect, disconnect, markChanged, markRemoved, seen, idle: () => turn };
+  return { status, connect, disconnect, choosePast, markChanged, markRemoved, seen, idle: () => turn };
 }
 
 module.exports = { createCurius, syncable, textOf, commentOf, highlightOf, linkOf, highlightIn, userOf, ORIGIN, COOKIE };

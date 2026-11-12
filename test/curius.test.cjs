@@ -31,12 +31,14 @@ function server() {
   return { fetch, links, calls };
 }
 
-function make({ token = 'token', off = async () => false } = {}) {
+function make({ token = 'token', off = async () => false, past = async () => [] } = {}) {
   const dataRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'curius-'));
   const srv = server();
   const state = { token };
-  const curius = createCurius({ fetch: srv.fetch, cookie: async () => state.token, dataRoot: async () => dataRoot, off });
-  return { curius, srv, dataRoot, state };
+  const curius = createCurius({ fetch: srv.fetch, cookie: async () => state.token, dataRoot: async () => dataRoot, off, past, now: () => '2026-11-11T12:00:00.000Z' });
+  // most tests have already answered the popup: everything from before goes too
+  const connect = async (which = 'all') => { await curius.connect(); if (which) await curius.choosePast(which); await curius.idle(); return curius.status(); };
+  return { curius, srv, dataRoot, state, connect };
 }
 const mark = (id, exact, note = '') => ({ id, quote: { exact, prefix: 'before ', suffix: ' after' }, note });
 const URL1 = 'https://example.com/essay';
@@ -56,11 +58,29 @@ test('nothing goes before it is connected; connect reads the account from the se
   const status = await curius.connect();
   assert.equal(status.connected, true);
   assert.equal(status.name, 'Ada L');
+  assert.equal(status.choose, true, 'the popup is owed');
+  await curius.markChanged(URL1, mark('m1', 'some words'), 'Essay');
+  assert.equal(srv.links.size, 0, 'nothing goes until the popup is answered');
+});
+
+test('the popup: retrospectively sends every saved page\'s highlights now; skip sends only what is made from then on', async () => {
+  const old = { ...mark('old', 'from before', 'old note'), at: '2026-10-01T00:00:00.000Z' };
+  const all = make({ past: async () => [{ url: URL1, title: 'Essay', marks: [old] }] });
+  assert.equal((await all.connect('all')).choose, false);
+  assert.deepEqual(all.srv.links.get(URL1).highlights.map((h) => [h.highlight, h.comment]), [['from before', 'old note']]);
+  const none = make({ past: async () => [{ url: URL1, title: 'Essay', marks: [old] }] });
+  await none.connect('none');
+  await none.curius.seen(URL1, [old], 'Essay');
+  assert.equal(none.srv.links.size, 0, 'skipped: what was made before stays here');
+  await none.curius.markChanged(URL1, { ...mark('new', 'made after'), at: '2026-11-11T12:00:01.000Z' }, 'Essay');
+  assert.deepEqual(none.srv.links.get(URL1).highlights.map((h) => h.highlight), ['made after']);
+  assert.equal((await none.curius.disconnect()).choose, false);
+  assert.equal((await none.curius.connect()).choose, true, 'asked again on connecting again');
 });
 
 test('a highlight saves the page and adds the highlight; its note becomes the comment; removed here, removed there', async () => {
-  const { curius, srv, dataRoot } = make();
-  await curius.connect();
+  const { curius, srv, dataRoot, connect } = make();
+  await connect();
   await curius.markChanged(URL1, mark('m1', 'some words'), 'Essay');
   const link = srv.links.get(URL1);
   assert.equal(link.title, 'Essay');
@@ -81,8 +101,8 @@ test('a highlight saves the page and adds the highlight; its note becomes the co
 
 test('a page switched off: its new highlights stay here, also after it is switched on; marks from before connecting go when the page is opened', async () => {
   let off = true;
-  const { curius, srv } = make({ off: async () => off });
-  await curius.connect();
+  const { curius, srv, connect } = make({ off: async () => off });
+  await connect();
   await curius.markChanged(URL1, mark('m1', 'kept here'), 'Essay');
   assert.equal(srv.links.size, 0);
   off = false;
@@ -91,8 +111,8 @@ test('a page switched off: its new highlights stay here, also after it is switch
 });
 
 test('signed out: said in the status, nothing thrown; pdfs and local pages never go', async () => {
-  const { curius, srv, state } = make();
-  await curius.connect();
+  const { curius, srv, state, connect } = make();
+  await connect();
   state.token = '';
   await curius.markChanged(URL1, mark('m1', 'words'), 'Essay');
   assert.match((await curius.status()).error, /Sign in to Curius again/);

@@ -6,6 +6,7 @@ import { rowOf } from '../model/tools.js';
 import { useGithubStatus } from './useGithubStatus.js';
 import { useZoteroStatus } from './useZoteroStatus.js';
 import ConnectionActions, { ConnectionProgress } from './ConnectionActions.jsx';
+import CuriusPast from './CuriusPast.jsx';
 
 // Connections (restored 2026-10-02 from feat/canvas-workspace-updates-2026-09-28): the app's accounts. A page of the
 // Settings window, after Model (../ui/Settings.jsx; MATH-64, 2026-10-06: until then an icon in the top-right controls,
@@ -222,7 +223,7 @@ export function ConnectionsPage() {
     if (curiusBusy) return;
     setCuriusBusy(action); setCuriusProblem('');
     try {
-      const next = await (action === 'connect' ? api.curiusConnect() : api.curiusDisconnect());
+      const next = await (action === 'connect' ? api.curiusConnect() : action === 'all' || action === 'none' ? api.curiusPast(action) : api.curiusDisconnect());
       if (next) setCurius(next);
     } catch (error) { setCuriusProblem(errorMessage(error)); }
     finally { setCuriusBusy(null); }
@@ -260,6 +261,7 @@ export function ConnectionsPage() {
     finally { setToolBusy(current => ({ ...current, [name]: null })); }
   };
   return <Group title="Accounts" data-connections-page="1">
+    {curius?.connected && curius.choose && <CuriusPast busy={curiusBusy} onChoose={actCurius} />}
     <GithubConnection key="github" status={status} busy={busy} error={problem} onAction={act} />
     <ZoteroConnection key="zotero" status={zotero} busy={zoteroBusy} error={zoteroProblem} onAction={actZotero} />
     {typeof api.curiusStatus === 'function' && <CuriusConnection key="curius" status={curius} busy={curiusBusy} error={curiusProblem} onAction={actCurius} />}

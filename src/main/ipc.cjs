@@ -1251,10 +1251,11 @@ function registerEngelbartIpc({ curius = null, ipcMain, trustedHandler, store, o
   handle('set-sections-hidden', withCtx((ctx, value, hidden) => { const where = sourceOf(value); return settingsChanged(where, annotationSettings.setSectionsHidden(ctx, where, hidden === true)); }));
   handle('set-curius-off', withCtx((ctx, value, off) => { const where = sourceOf(value); return settingsChanged(where, annotationSettings.setCuriusOff(ctx, where, off === true)); }));
   // Curius (main/curius/curius.cjs): its status never carries the sign-in.
-  const NO_CURIUS = { connected: false, name: '', userLink: '', pending: false, syncing: false, error: '', sent: 0 };
+  const NO_CURIUS = { connected: false, name: '', userLink: '', choose: false, pending: false, syncing: false, error: '', sent: 0 };
   handle('curius-status', async () => (curius ? curius.status() : NO_CURIUS));
   handle('curius-connect', async () => (curius ? curius.connect() : NO_CURIUS));
   handle('curius-disconnect', async () => (curius ? curius.disconnect() : NO_CURIUS));
+  handle('curius-past', async (which) => (curius ? curius.choosePast(which === 'all' ? 'all' : 'none') : NO_CURIUS)); // the popup's answer
   // A source's suggested sections from every @discover guide the person has, this project's first (2026-11-11,
   // store/guide-sections.cjs): [{ label, find, to }].
   handle('guide-sections', withCtx((ctx, projectId, value) => guideSections.gather(ctx, projectId == null ? null : str(projectId, 'project id', 64), sourceOf(value))));

@@ -1293,6 +1293,17 @@ if (!hasSingleInstanceLock) {
         try { const found = await library.lookupItem(ctx, url); rowId = found && found.row ? found.row.id : null; } catch { rowId = null; }
         return annotationSettings.get(ctx, { rowId, url }).curiusOff === true;
       },
+      // every saved web page with highlights, for "connect retrospectively"
+      past: async () => {
+        const ctx = await store.context(), pages = [];
+        for (const row of await ctx.libraryDb.list()) {
+          if (!row || !row.url) continue;
+          let ink = null;
+          try { ink = await library.readAnnotations(ctx, row.id); } catch { ink = null; }
+          if (ink && Array.isArray(ink.web) && ink.web.length) pages.push({ url: row.url, title: row.name || '', marks: ink.web });
+        }
+        return pages;
+      },
       onChange: (status) => sendToWindow('engelbart:curius', status),
       log: (...args) => console.warn(...args),
     });
