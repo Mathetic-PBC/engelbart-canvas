@@ -13,7 +13,7 @@ import { libraryCounts } from '../model/kind.js';
 import GithubPane from './GithubPane.jsx';
 import { useAddRun } from './useAddRun.js';
 import { usePlaced } from '../ui/usePlaced.js';
-import { useBodies } from './useBodies.js';
+import { useContentSearch } from './useContentSearch.js';
 import { carriesDrop, readDrop } from '../model/drop.js';
 import { carriesLibRows, writeLibDrag } from '../model/mention.js';
 import TrashPanel from '../post-its/TrashPanel.jsx';
@@ -166,7 +166,7 @@ function AddMenuBody({ projectId = null, search = true, onAdd, onPickDisk, onNew
     return () => { alive = false; clearTimeout(wait); };
   }, [typedAddable, typed]);
   const answer = typedAddable && found && found.query === typed ? found.result : undefined;
-  const bodies = useBodies(projectId, search, { all: !projectId }); // what things say, matched too (MATH-29); the home page's library has no project, so it reads the whole library's
+  const bodies = useContentSearch(projectId, typed, { open: search, all: !projectId }); // what things say, matched too (MATH-29; main's search since 2026-11-11); the home page's library has no project
   const results = search && typed ? searchRows({ query: typed, library, inRail, found: answer, bodies }) : [];
   const at = results.length ? Math.min(idx, results.length - 1) : -1;
   const pickResult = (result) => { if (result && !busy) void run(async () => { await onSearchPick(result, typed); return []; }); };

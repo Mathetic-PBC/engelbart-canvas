@@ -294,7 +294,10 @@ async function readWebMark(ctx, where, markId) {
 
 // What a change to a web mark may set (updateWebMark): its note (a highlight's or a box's), and a box's rectangle and the
 // text under it. Its id, its answers and its picture's name are not the caller's to set.
-const PATCHABLE = ['note', 'box', 'text'];
+// 2026-11-11 (notes drawn in the page, browser/page-preload.cjs): a highlight's note moved by hand (`pos`, { x, y } from
+// its passage's first line, null for its own place) and resized (`w`, CSS px). `deleteAsk` (an answer's id) marks that
+// answer deleted, inside the same turn as the write, so an answer landing meanwhile is never lost.
+const PATCHABLE = ['note', 'box', 'text', 'pos', 'w'];
 
 /**
  * Mark `markId` of web page `url` with `patch` ({ note, box, text }: what PATCHABLE allows) put on it, and for a box
@@ -310,6 +313,7 @@ async function updateWebMark(ctx, url, markId, patch = {}, { crop = null } = {})
     const was = at.list[index];
     const next = { ...was };
     for (const key of PATCHABLE) if (patch && Object.prototype.hasOwnProperty.call(patch, key)) next[key] = patch[key];
+    if (patch && typeof patch.deleteAsk === 'string' && Array.isArray(was.asks)) next.asks = was.asks.map((a) => (a && a.id === patch.deleteAsk ? { ...a, deleted: true } : a));
     if ('box' in next && !isBox(next)) return null; // a box stays a box
     let picture = null;
     if (crop && crop.length && isBox(was)) {
@@ -1235,6 +1239,19 @@ function namedByFile(row) {
   return row.name === base || row.name === path.basename(base, path.extname(base));
 }
 
+/**
+ * Nor was a pdf kept from the web whose name is the last part of its address (2026-11-11), as addPdfCopy and addFileCopy
+ * name one: arXiv's "2603.19504v1", a row whose address is its abstract's (2603.19504) and was named from its pdf's.
+ */
+function namedByAddress(row) {
+  if (row.type !== 'pdf' || !row.path || !row.url) return false;
+  const last = lastSegment(row.url);
+  if (!last) return false;
+  const arxiv = ARXIV_RE.test(row.url);
+  const bare = (value) => { const stem = String(value).replace(/\.pdf$/i, ''); return arxiv ? stem.replace(/v\d+$/, '') : stem; };
+  return bare(row.name) === bare(last);
+}
+
 /** An md's first `# ` heading outside a code block, among its first 8 KB; '' when it has none. */
 function mdHeading(file) {
   const head = readHead(file, MAX_HEAD_BYTES);
@@ -1285,6 +1302,20 @@ async function describeRows(ctx, { pdfTitle = null, timeoutMs = 15_000 } = {}) {
     await ctx.libraryDb.setTitle(row.id, renaming, settled ? TITLE_RULES : null);
     if (renaming) report.renamed.push({ id: row.id, from: row.name, to: renaming });
     if (!settled) report.due += 1;
+  }
+  // A pdf kept from the web still named by its address (namedByAddress) takes its metadata Title as rule 1 gives one to a
+  // pdf named by its file (2026-11-11: Hudson searched "beyond the desk" for a paper the library listed as
+  // "2603.19504v1"). Looked at on every open, whatever `titled` says, and never by bumping TITLE_RULES: that would run
+  // rule 1 again over every md an import named. One with no Title keeps its name (and is asked again next time).
+  if (pdfTitle) {
+    for (const row of await ctx.libraryDb.papersWithFiles()) {
+      if (!namedByAddress(row) || !fs.existsSync(row.path)) continue;
+      let name = '';
+      try { name = cleanTitle(await within(pdfTitle(row.path), timeoutMs)); } catch { /* not readable as a pdf */ }
+      if (!name || name === row.name) continue;
+      await ctx.libraryDb.setTitle(row.id, name, null);
+      report.renamed.push({ id: row.id, from: row.name, to: name });
+    }
   }
   return report;
 }

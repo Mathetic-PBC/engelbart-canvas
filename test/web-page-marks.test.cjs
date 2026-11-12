@@ -168,9 +168,12 @@ test('the preload is registered once on the browsing session, and tabs a page op
   assert.deepEqual(made.css, [[MARK_CSS, undefined]]); // an author sheet: Chromium paints ::highlight() from no user sheet
 });
 
-test('the tint is a soft yellow with a 2px underline (2026-10-18), a guide\'s section the pdf section\'s yellow, and the preload and main agree on names and limits', () => {
-  assert.equal(MARK_CSS, '::highlight(engelbart-web-mark){background-color:rgba(255,214,0,.22) !important;text-decoration-line:underline !important;text-decoration-style:solid !important;text-decoration-color:rgba(240,190,0,.9) !important;text-decoration-thickness:2px !important;text-underline-offset:3px !important}::highlight(engelbart-web-section){background-color:rgba(255,196,0,.13) !important}');
+test('the tint: a mark from before styles is the soft yellow with a 2px underline (2026-10-18), a guide\'s section the pdf section\'s yellow; one rule a style and ground (2026-11-11); the preload and main agree on names and limits', () => {
+  assert.ok(MARK_CSS.startsWith('::highlight(engelbart-web-mark){background-color:rgba(255,214,0,.22) !important;text-decoration-line:underline !important;text-decoration-style:solid !important;text-decoration-color:rgba(240,190,0,.9) !important;text-decoration-thickness:2px !important;text-underline-offset:3px !important}'));
+  assert.ok(MARK_CSS.includes('::highlight(engelbart-web-section){background-color:rgba(255,196,0,.13) !important}'));
+  assert.ok(MARK_CSS.includes('::highlight(engelbart-web-sections){background-color:rgba(255,196,0,.07) !important}'));
   assert.equal(PAGE.HIGHLIGHT, 'engelbart-web-mark');
+  assert.equal((MARK_CSS.match(/::highlight\(engelbart-web-(?:yellow|blue|green|pink|orange)-(?:marker|flat|underline)-(?:light|dark)(?:-focus)?\)/g) || []).length, 5 * 3 * 2 * 2);
   const preload = fs.readFileSync(PAGE_PRELOAD, 'utf8').replace(/^\s*\/\/.*$/gm, ''); // its code, not its comments
   assert.doesNotMatch(preload, /contextBridge|exposeInMainWorld/); // the page is given nothing
   assert.doesNotMatch(preload, /require\((?!'electron'\))/); // sandboxed: electron only
@@ -256,10 +259,11 @@ test('shapes main accepts and gives', () => {
   assert.deepEqual(quoteInput({ exact: 'a', prefix: 'b', suffix: 'c', extra: 1 }), { exact: 'a', prefix: 'b', suffix: 'c' });
   assert.deepEqual(quoteInput({ exact: 'a' }), { exact: 'a', prefix: '', suffix: '' });
   for (const bad of [null, 'a', ['a'], { exact: '' }, { exact: '  ' }, { exact: 'a', prefix: 3 }, { exact: 'x'.repeat(PAGE.MAX_EXACT + 1) }]) assert.equal(quoteInput(bad), null);
-  const list = [{ id: 'ok', quote: { exact: 'a', prefix: 'p'.repeat(100), suffix: 's'.repeat(100) }, note: 'kept out', asks: [1] }, { id: 7, quote: { exact: 'a' } }, { id: 'no-quote' }, null];
-  // a mark with a note is given its symbol (noted), never its note's words
-  assert.deepEqual(marksForPage(list), [{ id: 'ok', quote: { exact: 'a', prefix: 'p'.repeat(PAGE.MAX_AFFIX), suffix: 's'.repeat(PAGE.MAX_AFFIX) }, noted: true }]);
-  assert.deepEqual(marksForPage([{ id: 'a', quote: { exact: 'a' }, note: '  ' }, { id: 'b', quote: { exact: 'b' }, asks: [{ answer: 'yes' }] }, { id: 'c', quote: { exact: 'c' }, asks: [{ answer: 'gone', deleted: true }] }]).map((m) => [m.id, !!m.noted]), [['a', false], ['b', true], ['c', false]]);
+  const list = [{ id: 'ok', quote: { exact: 'a', prefix: 'p'.repeat(100), suffix: 's'.repeat(100) }, note: 'drawn in the page', asks: [1] }, { id: 7, quote: { exact: 'a' } }, { id: 'no-quote' }, null];
+  // 2026-11-11: a highlight's note is drawn in the page, so its words go to it (they stay in its isolated world and a
+  // closed shadow root), and each answer as its one line
+  assert.deepEqual(marksForPage(list), [{ id: 'ok', quote: { exact: 'a', prefix: 'p'.repeat(PAGE.MAX_AFFIX), suffix: 's'.repeat(PAGE.MAX_AFFIX) }, note: 'drawn in the page' }]);
+  assert.deepEqual(marksForPage([{ id: 'a', quote: { exact: 'a' }, note: '  ' }, { id: 'b', quote: { exact: 'b' }, asks: [{ id: 'x', answer: 'yes' }] }, { id: 'c', quote: { exact: 'c' }, asks: [{ id: 'y', answer: 'gone', deleted: true }] }]).map((m) => [m.id, m.note, m.asks]), [['a', undefined, undefined], ['b', undefined, [{ id: 'x', title: 'yes' }]], ['c', undefined, undefined]]);
   assert.equal(marksForPage(Array.from({ length: 2500 }, (_, i) => ({ id: `m${i}`, quote: { exact: 'a' } }))).length, 2000);
 });
 

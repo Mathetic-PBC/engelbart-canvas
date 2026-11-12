@@ -100,15 +100,26 @@
 //   browser's word boxes.
 // - A page has a small drawing under its own (keepThumb), made from it or drawn small near the view, so a zoom out shows
 //   pages, not white, while their drawings come.
-// The card a selection opens (2026-10-18, David: "the annotation card should appear by itself just under the selection,
-// ready to type into"): once the pointer is up on a selection it is pending (tinted, nothing kept) and an empty card shows
-// under its last line, left in line with it (../../shared/selection-card.cjs; above the selection with no room under it,
-// always inside the pane), "Write a note or ask @bart" in it. The keyboard stays where it was (the pending selection's
-// keys, pendingSelKey, are the card's: ⌘C, ⌘A and the arrows are as they were): the first character keeps the highlight
-// with that character as its note (addMark) and its card is drawn where the empty one was, its field with the keyboard,
-// on the paper's white (CARD_GROUND, as a web page's card is) until the note is left, when it goes beside its highlight as
-// any card does (selCard). Enter keeps a highlight with no note; Escape, a click elsewhere, another selection or the
-// selection scrolled out of the pane puts the empty card away and keeps nothing.
+// A selection has no card (Hudson, 2026-11-11: "having the white box overlapping text telling me to write a note or ask
+// bart is annoying. I should just be able to select text, hit enter if I want to actually save the highlight, or start
+// typing and then … see where it actually starts typing"). David's empty card under a selection (2026-10-18) is gone:
+// once the pointer is up the selection is pending (tinted, nothing kept); Enter keeps it as a highlight, the first
+// character typed keeps it with that character as its note, and the note opens where it will live, in the margin beside
+// its highlight, with the keyboard in it (pendingSelKey). Escape, a click elsewhere or another selection drops it.
+// Styles (2026-11-11, ../../shared/annotation-style.cjs): a mark made here takes the paper's style of the moment
+// (`annotationStyle`: font, ink, highlight colour and highlight style) and keeps it; one from before is drawn as it was
+// (Caveat, blue zigzag). The ink is the style's for the paper's ground, light or dark, measured from page 1's drawing
+// (readGround); a dark paper's pane is its colour, so the room beside the page is not white.
+// A card on hover (2026-11-11): a faint container, a move handle at its lower left and a resize handle at its lower
+// right, each in a container of its own ("this icon is way too small/without a container I always miss it"; "expand the
+// note by basically how i would resize an image … right corner for [resizing] and … lower left for actually dragging").
+// Bart on a note (2026-11-11): the exchange is one folded line under the note, a chat glyph and the answer's first words
+// in blue, in the note's own type ("similar to how bart chats fold up in main canvas"); a click opens the whole exchange
+// in a popup over the pane (the thread: state.thread), never inline with the paper. What Bart is doing is said as the
+// app's moving grey wave, no spinner. In the popup an answer's Continue in project, Copy and Delete show only while the
+// pointer is on it; its Sources always do.
+// Suggested sections (2026-11-11): `sections` ([{ label, find, to }], every passage an @discover guide suggested for this
+// paper, the Stage's) are all tinted, lighter than the one a link asked for (`target`), while the Stage shows them.
 import React from 'react';
 import * as pdfjsLib from 'pdfjs-dist';
 import rough from 'roughjs';
@@ -118,13 +129,14 @@ import { wheelZooms, wheelZoom, createPageCache } from '../model/paper-zoom.js';
 import { nearOrder, allOrder, tooFar, DRAW_AHEAD, columnGeometry, settleView, nextTick } from '../model/paper-draw.js';
 import { mentionAt, libMention, fileMention, fileMentionOf, noteHtml, noteInkHtml, noteParts, noteOffset, inlineHtml, esc, LIB_MENTION_RE } from '../model/doc.js';
 import { isFolderRow, folderRows, firstPick, parentRel } from '../model/rail.js';
-import { NOTE_INK, NOTE_TYPE, ANSWER_FONT, ANSWER_INK, QUESTION_INK, LABEL_INK, ERROR_INK, ANSWER_GAP, SPINNER, CARD_GROUND, cardCss } from './card-look.js';
+import { ERROR_INK, CARD_GROUND, cardCss, styleOf as styleDecl } from './card-look.js';
+import { cleanStyle, styleOfMark, LEGACY_PDF, groundOf, inkColor, noteType, answerType, highlightPaint, rgba } from '../../shared/annotation-style.cjs';
 import { sideSpace, deskGeom, placeOf, posOf, spaceBoxes, noteQuestion, askedByNote, turnsOf, shownAsks, keptMarks, runningLabel, textColumn, fitWidth, freeNoteWidth, noteScale, NOTE_FLOOR, HIDE_ROOM, FREE_MIN, FREE_FIT, EDGE_PAD, NOTE_W, NOTE_MIN, BOX_GAP, SIDE_GAP, POS_DY, PRESS_MOVE } from './canvas.js';
 import { fieldCaret } from '../workspace/caret.js';
-import { selectionCardPlace } from '../../shared/selection-card.cjs';
 import { matchPassage } from '../../shared/passage-text.cjs';
 import { citationNumbers, citationSources, citationSourcesHtml, citationTip, openCitationRun, libraryName, streamingText, CITE_CSS } from '../model/cite.js';
 import MentionMenu from '../workspace/MentionMenu.jsx';
+import { AGENTS_PATH } from '../ui/SidebarIcons.jsx';
 
 // pdf.js 6: a document is torn down through its loading task (PDFDocumentProxy has no destroy()).
 const destroyDoc = (doc) => { try { const task = doc && doc.loadingTask; if (task && typeof task.destroy === 'function') task.destroy().catch(() => {}); } catch { /* already gone */ } };
@@ -191,16 +203,29 @@ const LAYER_CSS = `
 [data-pdf] .pdf-text{content-visibility:auto}
 [data-pdf] .pdf-text ::selection{background:transparent;color:transparent}
 [data-pdf] .pdf-text br::selection{background:transparent}
-[data-pdf] [data-box] [data-move]{position:absolute;right:0;bottom:-15px;width:15px;height:15px;display:flex;align-items:center;justify-content:center;color:#8f8f8f;opacity:0;cursor:move;pointer-events:auto;transition:opacity 120ms;transform-origin:100% 0;transform:scale(calc(1 / (var(--ns,1) * var(--inv,1))))}
-[data-pdf] [data-box]:hover [data-move]{opacity:1}
-[data-pdf] [data-box] [data-move]:hover{color:#171717}
-[data-pdf][data-dragging] [data-move]{opacity:0}
+[data-pdf] [data-box]::before{content:"";position:absolute;inset:-3px -2px -2px;z-index:-1;border:calc(1px / (var(--ns,1) * var(--inv,1))) solid rgba(0,0,0,.16);border-radius:calc(6px / (var(--ns,1) * var(--inv,1)));background:rgba(255,255,255,.82);opacity:0;pointer-events:none;transition:opacity 120ms}
+[data-pdf] [data-box][data-ground="dark"]::before{border-color:rgba(255,255,255,.28);background:rgba(0,0,0,.42)}
+[data-pdf] [data-box]:hover::before,[data-pdf] [data-box]:focus-within::before,[data-pdf] [data-box][data-sizing]::before{opacity:1}
+[data-pdf] [data-box] [data-handle]{position:absolute;top:100%;width:22px;height:22px;box-sizing:border-box;display:flex;align-items:center;justify-content:center;border:1px solid #dcdcdc;border-radius:6px;background:#fff;color:#4d4d4d;box-shadow:0 1px 2px rgba(0,0,0,.08);opacity:0;pointer-events:none;transition:opacity 120ms,color 120ms,border-color 120ms;transform:scale(calc(1 / (var(--ns,1) * var(--inv,1))))}
+[data-pdf] [data-box] [data-handle="move"]{left:-2px;margin-top:4px;cursor:move;transform-origin:0 0}
+[data-pdf] [data-box] [data-handle="size"]{right:-2px;margin-top:4px;cursor:nwse-resize;transform-origin:100% 0}
+[data-pdf] [data-box]:hover [data-handle],[data-pdf] [data-box][data-sizing] [data-handle]{opacity:1;pointer-events:auto}
+[data-pdf] [data-box] [data-handle]:hover{color:#171717;border-color:#b5b5b5}
+[data-pdf] [data-box][data-ground="dark"] [data-handle]{background:#2b2b2b;border-color:#5a5a5a;color:#dcdcdc}
+[data-pdf][data-dragging] [data-handle]{opacity:0!important}
+[data-pdf][data-sizing],[data-pdf][data-sizing] *{cursor:nwse-resize!important;user-select:none!important}
+[data-pdf][data-ground="dark"] [data-hl]{mix-blend-mode:screen}
+[data-pdf] [data-box] [data-thread]:hover [data-thread-title]:not(.eb-wave){text-decoration:underline;text-underline-offset:.15em}
+[data-thread-card] [data-thread-acts]{opacity:0;transition:opacity 120ms}
+[data-thread-card] [data-thread-ask]:hover [data-thread-acts],[data-thread-card] [data-thread-ask]:focus-within [data-thread-acts]{opacity:1}
+[data-thread-card] [data-run-body] p,[data-thread-card] [data-ask-body] p{margin:0 0 .55em}
 [data-pdf] [data-page]{cursor:text}
 [data-pdf] [data-hl]{mix-blend-mode:multiply}
 [data-pdf][data-dragging],[data-pdf][data-dragging] *{cursor:grabbing!important;user-select:none!important}
 [data-pdf] [data-box] [data-note-view]{cursor:text}
 ${cardCss('[data-pdf] [data-box]')}
-@keyframes sel-caret{50%{opacity:0}}
+${cardCss('[data-thread-card]')}
+::highlight(pdf-guide){background-color:rgba(255,196,0,.08)}
 ::highlight(pdf-section){background-color:rgba(255,196,0,.13)}
 ::highlight(pdf-find){background-color:rgba(255,196,0,.35)}
 ::highlight(pdf-find-active){background-color:rgba(255,140,0,.6)}
@@ -217,12 +242,18 @@ const BAR_PCT = { flex: 'none', minWidth: 48, height: 26, padding: '0 6px', bord
 // third round: notes the size of the paper's text). A pinch under way multiplies that by --inv (cardsInverse) only where
 // the pinch would take a note under NOTE_FLOOR.
 const BOX_LOOK = 'position:absolute;box-sizing:border-box;pointer-events:auto;transform-origin:0 0;transform:scale(calc(var(--ns,1) * var(--inv,1)))';
-// The move handle at a card's lower right, shown while the pointer is on the card (Hudson's four arrows).
+// A card's handles, shown while the pointer is on the card (2026-11-11): move at its lower left (Hudson's four arrows,
+// at the lower right and 15px until then), resize at its lower right (a corner's two-way arrow).
 const MOVE_ICON = '<svg viewBox="0 0 16 16" width="13" height="13" aria-hidden="true"><path fill="currentColor" d="M8 .5 10.6 3.4H8.9V7.1h3.7V5.4L15.5 8l-2.9 2.6V8.9H8.9v3.7h1.7L8 15.5l-2.6-2.9h1.7V8.9H3.4v1.7L.5 8l2.9-2.6v1.7h3.7V3.4H5.4z"/></svg>';
+const SIZE_ICON = '<svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 3l10 10"/><path d="M3 7.5V3h4.5"/><path d="M13 8.5V13H8.5"/></svg>';
+// A folded exchange's line (threadLine): the collapsed conversation's pointer (the document's, ../ui/SidebarIcons.jsx)
+// and the app's blue, lighter on a dark paper.
+const THREAD_ICON = `<svg viewBox="0 0 24 24" width="100%" height="100%" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="${AGENTS_PATH}"/></svg>`;
+const THREAD_INK = '#0070f3', THREAD_INK_DARK = '#6cb0ff';
+// What an answer begins with, as plain words for its folded line: links and citations as their words, no emphasis marks.
+const answerLead = (text) => String(text || '').replace(/\[([^\]\n]*)\]\([^)\s]*\)/g, '$1').replace(/[*_`#>]+/g, '').replace(/\s+/g, ' ').trim().slice(0, 160);
 const REVEAL_PAD = 16; // px a card is kept from the pane's edges: its widest (paneFit), and scrolled into view (revealCard)
 const REMOVED_MS = 5000; // how long "Highlight removed · Undo" stays
-const SEL_PLACEHOLDER = 'Write a note or ask @bart'; // the empty card's, as a web page's card says it (BoxCard PLACEHOLDER)
-const SEL_BAR_ROOM = 58; // px at the pane's foot the page-and-zoom bar takes (BAR: 16 from the foot, 34 high, 8 clear)
 const TOAST = { position: 'absolute', left: '50%', bottom: 60, transform: 'translateX(-50%)', zIndex: 6, display: 'flex', alignItems: 'center', gap: 4, height: 30, boxSizing: 'border-box', padding: '0 4px 0 12px', background: '#171717', borderRadius: 8, font: '400 12.5px/1 var(--font-sans)', color: '#fff', whiteSpace: 'nowrap', boxShadow: '0 2px 8px rgba(0,0,0,.12)' };
 const TOAST_UNDO = { flex: 'none', height: 22, padding: '0 8px', border: 0, borderRadius: 5, background: 'transparent', font: '500 12.5px/1 var(--font-sans)', color: '#fff', cursor: 'pointer' };
 
@@ -238,6 +269,9 @@ const targetKey = (find, to) => (find ? (to ? `${find}\n${to}` : find) : '');
 // so a place found in one is the same place in the other.
 const contentText = (content) => (content && Array.isArray(content.items) ? content.items : []).map((it) => (typeof it.str === 'string' ? it.str + (it.hasEOL ? '\n' : '') : '')).join('');
 const highlights = () => (typeof CSS !== 'undefined' && CSS.highlights && typeof Highlight === 'function' ? CSS.highlights : null);
+// Every section a guide suggested for the paper (`sections`, 2026-11-11), tinted under the one a link asked for (SECTION).
+const GUIDE = 'pdf-guide';
+const GUIDE_WAIT_MS = 800; // while pages are still being read, where the sections are is worked out again this often at most
 
 const clone = (v) => JSON.parse(JSON.stringify(v));
 const markId = (prefix = 'm') => prefix + Date.now() + Math.random().toString(36).slice(2, 6); // 'g…': a selection across pages' group
@@ -277,8 +311,33 @@ function textRects(range) {
   return out.length ? out : [...range.getClientRects()];
 }
 const SVG = 'http://www.w3.org/2000/svg';
-// A note's handwriting, the same in its field and shown as text (./card-look.js NOTE_TYPE, a web box's card's too).
-const NOTE_LOOK = `pointer-events:auto;${NOTE_TYPE};transition:opacity 120ms,background 120ms`;
+// A note's type, the same in its field and shown as text: its mark's style on its page's ground (2026-11-11,
+// ../../shared/annotation-style.cjs noteType; Caveat on white for a mark from before styles).
+const noteLook = (style, ground) => `pointer-events:auto;padding:0 6px;${noteType(style, ground)};transition:opacity 120ms,background 120ms`;
+// A paper's ground from a page's drawing (2026-11-11, Hudson: "it needs to detect the background color, which the pdf
+// should do as well"): the drawing made GROUND_PX wide and its outermost pixels, the page's margins, read once. → [r, g, b]
+// of the middle one by brightness (a figure bleeding to one edge does not decide it), or null when it cannot be read.
+const GROUND_PX = 12;
+function groundColor(canvas) {
+  try {
+    const small = document.createElement('canvas');
+    small.width = GROUND_PX; small.height = GROUND_PX;
+    const ctx = small.getContext('2d', { willReadFrequently: true });
+    ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, GROUND_PX, GROUND_PX); // a page drawn with no ground of its own is white paper
+    ctx.drawImage(canvas, 0, 0, GROUND_PX, GROUND_PX);
+    const px = ctx.getImageData(0, 0, GROUND_PX, GROUND_PX).data, edge = [];
+    for (let y = 0; y < GROUND_PX; y += 1) for (let x = 0; x < GROUND_PX; x += 1) {
+      if (x && y && x < GROUND_PX - 1 && y < GROUND_PX - 1) continue;
+      const i = (y * GROUND_PX + x) * 4;
+      edge.push([px[i], px[i + 1], px[i + 2]]);
+    }
+    small.width = 0; small.height = 0;
+    edge.sort((a, b) => (a[0] * 299 + a[1] * 587 + a[2] * 114) - (b[0] * 299 + b[1] * 587 + b[2] * 114));
+    return edge[edge.length >> 1] || null;
+  } catch {
+    return null;
+  }
+}
 
 // An answer as its box draws it (MATH-27): a paragraph a line, with what Bart was told a box may hold (bold, italic,
 // code, links), and a list's or a heading's mark taken off should one come anyway. answerParas: each paragraph's inside.
@@ -291,28 +350,8 @@ function answerParas(text, opts) {
     return item ? `• ${inlineHtml(item[1], opts)}` : head ? `<strong>${inlineHtml(head[1], opts)}</strong>` : inlineHtml(line, opts);
   });
 }
-// and its sources under it, each by its number and what it is (../model/cite.js citationSources)
-const answerHtml = (text, opts) => {
-  const sources = citationSources(String(text || ''), opts);
-  return answerParas(text, opts).map((inside) => `<p>${inside}</p>`).join('') + (sources.length ? `<div data-cite-sources="1" style="margin-top:8px;padding-top:8px;border-top:1px solid #eaeaea;font:12px/1.5 var(--font-sans)">${citationSourcesHtml(sources)}</div>` : '');
-};
-
-// A box being written is changed in place as Bart works (second pass, 2026-10-06): its Stop and "▸ steps" buttons stay
-// the elements they were, so a click on one never lands between two drawings of the box and is lost. `shownHtml`: what
-// each line of its steps and its answer so far was last given (syncKids); a line that reads the same is left alone, and
-// a selection in it, or a link being clicked, outlasts the next tick.
-const shownHtml = new WeakMap();
-function syncKids(parent, htmls, make) {
-  htmls.forEach((html, i) => {
-    let el = parent.children[i];
-    if (!el) { el = make(); parent.appendChild(el); }
-    if (shownHtml.get(el) !== html) { el.innerHTML = html; shownHtml.set(el, html); }
-  });
-  while (parent.children.length > htmls.length) parent.lastElementChild.remove();
-}
 const setText = (el, text) => { if (el.textContent !== text) el.textContent = text; };
-const showEl = (el, on) => { const display = on ? '' : 'none'; if (el.style.display !== display) el.style.display = display; };
-/** An element made with its look, and `data` (dataset), as runBox builds a box being written. */
+/** An element made with its look, and `data` (dataset). */
 function makeEl(tag, css, data = {}, text = '') {
   const el = document.createElement(tag);
   if (css) el.style.cssText = css;
@@ -334,7 +373,7 @@ export default class PaperView extends React.Component {
   citeTip = citationTip(); // a citation's card, over a box's circle (../model/cite.js)
   constructor(props) {
     super(props);
-    this.state = { note: 'Opening the paper…', page: 0, pages: 0, pct: 100, mention: null, mentionIdx: 0, removed: null, browse: null };
+    this.state = { note: 'Opening the paper…', page: 0, pages: 0, pct: 100, mention: null, mentionIdx: 0, removed: null, browse: null, thread: null };
     this.host = React.createRef();
     this.root = React.createRef(); // the pane: the paper, its bar and its toast
     this.marks = clone(props.marks || {}); // { [page]: Mark[] }, geometry in page units
@@ -352,8 +391,7 @@ export default class PaperView extends React.Component {
     this.pageW = null; // page 1's drawn width
     this.resetGeometry();
     this.pendingSel = null;
-    this.selEl = null; // the empty card under the pending selection (openSelCard)
-    this.selCard = null; // { markId }: the mark typed from that card, drawn where it was until its note is left
+    this.paneGround = null; // the pane's colour for a dark paper ([r, g, b], readGround); null: the card's white
     this.pdfDown = null;
     this.dirty = false;
     this.saveTimer = null;
@@ -401,7 +439,12 @@ export default class PaperView extends React.Component {
     this.onKeyUp = () => { if (!this.pointerIsDown) this.endSelecting(); };
     this.onSelectionChange = () => { this.trackSelecting(); this.liveSoon(); };
     this.liveRaf = 0;
-    this.onKeyCapture = (e) => { if (this.copyKey(e) || this.pendingSelKey(e) || this.undoKey(e) || this.markKey(e)) e.stopPropagation(); };
+    // While a thread's popup is open the paper takes no keys (Backspace would remove the mark in focus under it): Escape
+    // closes it, wherever the keyboard is.
+    this.onKeyCapture = (e) => {
+      if (this.state.thread) { if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); this.closeThread(); } return; }
+      if (this.copyKey(e) || this.pendingSelKey(e) || this.undoKey(e) || this.markKey(e)) e.stopPropagation();
+    };
     this.onWheel = (e) => this.pinch(e);
     this.onScroll = () => {
       if (this.state.mention) this.closeMention();
@@ -411,7 +454,6 @@ export default class PaperView extends React.Component {
         const host = this.host.current;
         // Past 100% the page scrolls sideways: its cards are kept in the pane (arrangePages) as it goes.
         if (host && host.scrollLeft !== this.viewX) { this.viewX = host.scrollLeft; this.arrangeNear(); }
-        this.placeSelCard(); this.placeTypedCard();
         this.syncBar(); this.drawSoon();
       });
     };
@@ -423,11 +465,16 @@ export default class PaperView extends React.Component {
     this.onPressUp = (e) => this.pressUp(e);
     this.onDragMove = (e) => { const d = this.drag; if (!d) return; d.at = { x: e.clientX, y: e.clientY }; this.dragTo(); };
     this.onDragUp = () => this.endDrag();
+    this.sizing = null; // a card being resized by its lower-right handle (startSize)
+    this.onSizeMove = (e) => this.sizeTo(e);
+    this.onSizeUp = () => this.endSize();
     this.findQuery = '';
     this.findAt = -1;
     this.findRanges = [];
     this.findSpots = []; // where each of findRanges is: { page, from, to } in its page's text
     this.section = null; // { text, to, spot }: a link's section, its start words found at `spot` ({ page, from, to })
+    this.guide = { key: '', spans: [], at: 0 }; // where the suggested sections are (guideSpans), for the pages read so far
+    this.guideRaf = 0;
     this.gate = createTargetGate();
     const first = props.target ? { find: props.target, to: props.targetTo } : props.initialSection || {};
     this.gate.set(targetKey(first.find, first.to));
@@ -486,6 +533,7 @@ export default class PaperView extends React.Component {
       this.marks = clone(this.props.marks || {});
       this.dirty = false;
       this.clearPending();
+      if (this.state.thread) this.setState({ thread: null });
       this.load();
       return;
     }
@@ -495,6 +543,7 @@ export default class PaperView extends React.Component {
       this.renderAllMarks();
     }
     if (prev.pendingAsks !== this.props.pendingAsks) this.syncPending(prev.pendingAsks || []);
+    if (prev.sections !== this.props.sections) this.paintGuide();
     // A mentioned item renamed, or gone from the library: its mentions are drawn again with its name now.
     if ((prev.library !== this.props.library || prev.fileState !== this.props.fileState) && this.libKey() !== this.libDrawn) this.renderAllMarks();
   }
@@ -510,6 +559,7 @@ export default class PaperView extends React.Component {
     }
     this.pressUp(null);
     if (this.drag) this.endDrag(true);
+    if (this.sizing) this.endSize();
     window.removeEventListener('keydown', this.onKeyCapture, true);
     document.removeEventListener('pointerdown', this.onPointerDown);
     document.removeEventListener('pointerup', this.onPointerUp);
@@ -530,6 +580,9 @@ export default class PaperView extends React.Component {
     this.cancelText();
     this.stopFind();
     this.clearSection();
+    if (this.guideRaf) cancelAnimationFrame(this.guideRaf);
+    const h = highlights();
+    if (h) h.delete(GUIDE);
     if (this.doc) { const d = this.doc; this.doc = null; destroyDoc(d); }
   }
   // In this viewer only: the Paper pane and a pdf in the Browser pane can both be open, with the same page numbers.
@@ -580,6 +633,8 @@ export default class PaperView extends React.Component {
     this.hideRemoved();
     this.cols.clear();
     this.textRects.clear();
+    this.paneGround = null;
+    if (host) { host.style.background = CARD_GROUND; delete host.dataset.ground; }
     this.gate.drawing();
     const data = toBytes(this.props.bytes);
     if (!data) { this.setState({ note: 'No paper to open.', page: 0, pages: 0 }); return; }
@@ -939,6 +994,7 @@ export default class PaperView extends React.Component {
       // Under the highlights, which multiply with it.
       if (s.canvas) { const was = s.canvas; was.replaceWith(c); was.width = 0; was.height = 0; } else s.wrap.insertBefore(c, s.hl);
       s.canvas = c; s.drawn = true;
+      this.readGround(n, c);
       if (!s.thumb) this.keepThumb(n, c);
       // A canvas Chromium let go of under memory pressure comes back blank: drawn again.
       if (c.addEventListener) c.addEventListener('contextrestored', () => { if (s.canvas === c) { s.drawn = false; this.drawSoon(); } });
@@ -953,6 +1009,30 @@ export default class PaperView extends React.Component {
     if (s.marksW !== this.pdfW) this.renderMarks(n);
     else if (s.cards && s.cardsAt !== this.cardKey()) this.arrange(n);
   }
+
+  // Page n's ground, read from its drawing the first time it has one (groundColor): 'dark' draws its notes in their
+  // style's light ink and its highlights lightening the paper, not multiplying into it. The pane takes the colour of the
+  // first dark page drawn, so the room beside a dark paper is not white (a note there is light ink too).
+  readGround(n, canvas) {
+    const s = this.sheets[n];
+    if (!s || s.ground) return;
+    const rgb = groundColor(canvas), ground = groundOf(rgb || [255, 255, 255]);
+    s.ground = ground;
+    if (s.hl) s.hl.style.mixBlendMode = ground === 'dark' ? 'screen' : '';
+    if (ground === 'dark' && rgb && !this.paneGround) {
+      this.paneGround = rgb;
+      const host = this.host.current;
+      if (host) { host.style.background = `rgb(${rgb[0]},${rgb[1]},${rgb[2]})`; host.dataset.ground = 'dark'; }
+    }
+    if (ground === 'dark' && s.marksW != null) this.renderMarks(n); // drawn already, as on white
+  }
+  // The ground a page's cards are drawn on: its own once it is drawn, else the pane's.
+  groundOn(page) { const s = this.sheets[page]; return (s && s.ground) || (this.paneGround ? 'dark' : 'light'); }
+  // The style a mark made now takes (`annotationStyle`, the Stage's for this paper), or null with none given: such a
+  // mark carries no style and is drawn as marks always were.
+  styleNow() { return cleanStyle(this.props.annotationStyle); }
+  // A mark's note's type on its page (noteLook).
+  noteLookOf(m, page) { return noteLook(styleOfMark(m, LEGACY_PDF), this.groundOn(page)); }
 
   // Page n's small drawing (2026-10-16, later; Hudson: "some weird white strip over the zoomed out PDF"): THUMB_W canvas
   // px wide, under its drawing and stretched to the page, so a page whose drawing was given back, or is not drawn yet for
@@ -1016,6 +1096,7 @@ export default class PaperView extends React.Component {
     if (doc !== this.gen) return;
     s.texted = true;
     this.targetOn(n);
+    this.guideSoon(); // a suggested section on this page can be tinted now
   }
 
   // Page n's text read, as find and a link's passage search it (`strs`), and its runs' boxes and column (textBoxes), with
@@ -1079,6 +1160,7 @@ export default class PaperView extends React.Component {
     this.textsAt = this.gen;
     if (this.findQuery) this.report(this.find(this.findQuery, 0, { scroll: false }));
     if (this.section) { this.section.spot = this.sectionStart(this.section.text).spot; this.paintSection(); }
+    this.paintGuide();
     const text = this.gate.drawn();
     if (text) this.applyTarget(text);
   }
@@ -1219,6 +1301,43 @@ export default class PaperView extends React.Component {
     const pages = start ? this.pageTexts() : [];
     const spans = start ? (s.to && sectionSpans(start, this.matchSpots(s.to, pages))) || [start] : [];
     paintSection(h, spans.map((span) => this.rangeIn(pages, span.page, span.from, span.to)).filter(Boolean), Highlight);
+  }
+
+  // The suggested sections (`sections`: [{ label, find, to }], 2026-11-11; Hudson: "toggle show/hide suggestions … to
+  // basically show or hide the sections"), every one tinted at once, lighter than the section a link asked for. Where
+  // each is comes from the pages' text as read (strs: every page's, in time, with no text layer needed), each from its
+  // start words' first match to just before its `to` words (../model/find.js sectionSpans); what is painted is the part on
+  // the pages that have a text layer now, again as more get theirs (drawText). Never ink, and gone with the prop.
+  guideSpans() {
+    const list = Array.isArray(this.props.sections) ? this.props.sections.filter((x) => x && String(x.find || '').trim()) : [];
+    const read = this.strs.reduce((n, str) => n + (str ? 1 : 0), 0), all = this.textsAt === this.gen;
+    const key = `${this.gen}\n${list.map((x) => `${x.find}\n${x.to || ''}`).join('\n\n')}`;
+    const held = this.guide, now = Date.now();
+    if (held.key === key && (held.read === read || (!all && now - held.at < GUIDE_WAIT_MS))) return held.spans;
+    const pages = this.readTexts(), spans = [];
+    for (const each of list) {
+      const start = this.matchSpots(String(each.find), pages)[0];
+      if (!start) continue;
+      const to = String(each.to || '');
+      spans.push(...((to && sectionSpans(start, this.matchSpots(to, pages))) || [start]));
+    }
+    this.guide = { key, spans, read, at: now };
+    return spans;
+  }
+  paintGuide() {
+    const h = highlights();
+    if (!h) return;
+    const spans = this.doc ? this.guideSpans() : [];
+    const pages = spans.length ? this.pageTexts() : [];
+    const ranges = spans.map((span) => this.rangeIn(pages, span.page, span.from, span.to)).filter(Boolean);
+    if (!ranges.length) { h.delete(GUIDE); return; }
+    const tint = new Highlight(...ranges);
+    tint.priority = -2; // under the section in front, and under find
+    h.set(GUIDE, tint);
+  }
+  guideSoon() {
+    if (this.guideRaf || !Array.isArray(this.props.sections) || !this.props.sections.length || typeof requestAnimationFrame !== 'function') return;
+    this.guideRaf = requestAnimationFrame(() => { this.guideRaf = 0; this.paintGuide(); });
   }
 
   stopFind() {
@@ -1380,7 +1499,6 @@ export default class PaperView extends React.Component {
       if (!parts.length) return;
       this.pendingSel = { parts, text };
       this.showPending(); sel.removeAllRanges();
-      this.openSelCard();
       return;
     }
     const down = this.pdfDown, still = !!down && Math.hypot(e.clientX - down.x, e.clientY - down.y) < PRESS_MOVE;
@@ -1524,6 +1642,7 @@ export default class PaperView extends React.Component {
     delete a.deleted;
     this.renderMarks(page);
     this.scheduleSave();
+    if (this.state.thread && this.state.thread.markId === markId) this.forceUpdate();
     return true;
   }
 
@@ -1561,10 +1680,7 @@ export default class PaperView extends React.Component {
     if (e.key === 'Enter') { e.preventDefault(); this.addMark(p, null); this.clearPending(); return true; }
     if (e.key.length === 1 && !e.metaKey && !e.ctrlKey && !e.altKey) {
       e.preventDefault();
-      const card = !!this.selEl;
       const m = this.addMark(p, e.key); this.clearPending();
-      // typed from the card: its note is drawn where the card was until it is left (selCard)
-      if (card && m) { const found = this.findMark(m.id); this.selCard = { markId: m.id }; if (found) this.renderMarks(found.page); }
       // The keyboard goes to the note now, not a frame later (2026-10-16): the next key, typed fast, was lost on the way.
       // This key's own character is not typed twice: its default is prevented above.
       const ta = m && this.find1(`textarea[data-mark="${m.id}"]`);
@@ -1581,7 +1697,6 @@ export default class PaperView extends React.Component {
     const p = this.pendingSel; if (!p) return;
     if (page == null) this.hidePending();
     this.drawParts(page == null ? p.parts : p.parts.filter((part) => part.page === page), 'pending');
-    this.placeSelCard();
   }
   // Parts of a selection drawn on their pages' highlight layers, each a group marked `data-<tag>` (pending, live).
   drawParts(parts, tag) {
@@ -1589,121 +1704,19 @@ export default class PaperView extends React.Component {
       const hl = this.find1(`[data-hl="${part.page}"]`); if (!hl) continue;
       // The highlight layer is drawn in desk px (renderMarks): the part's px of a page `u` wide, taken there.
       const g = document.createElementNS(SVG, 'g'), f = this.desk(part.page).pageW / (part.u || this.geom(part.page).pageW || 1);
+      // in the colour the highlight would be kept in (the paper's style now; blue with none)
+      const fill = rgba(highlightPaint(this.styleNow() || LEGACY_PDF, this.groundOn(part.page)).rgb, this.groundOn(part.page) === 'dark' ? 0.4 : 0.22);
       g.dataset[tag] = '1';
       for (const r of part.rects) {
         const el = document.createElementNS(SVG, 'rect');
-        el.setAttribute('x', r.x * f); el.setAttribute('y', r.y * f); el.setAttribute('width', r.w * f); el.setAttribute('height', r.h * f); el.setAttribute('fill', 'rgba(0,112,243,.22)');
+        el.setAttribute('x', r.x * f); el.setAttribute('y', r.y * f); el.setAttribute('width', r.w * f); el.setAttribute('height', r.h * f); el.setAttribute('fill', fill);
         g.appendChild(el);
       }
       hl.appendChild(g);
     }
   }
   hidePending() { const host = this.host.current; if (host) host.querySelectorAll('[data-pending]').forEach((n) => n.remove()); }
-  clearPending() { this.pendingSel = null; this.hidePending(); this.closeSelCard(); }
-
-  /* ---------------------------------------------------------------- the selection's card (2026-10-18) */
-  // Where a selection is, in the pane's scrolled content (host px, scrollLeft and scrollTop counted in): its last line
-  // (the boxes level with its lowest, the last part's) and all of it, from `parts` ([{ page, rects, u }]: rects in px of
-  // a page `u` wide, as pendingSel's, or a mark's page units with u 1), measured against each page's text layer as it is
-  // drawn now (any zoom, a pinch's transform too). null when none of its pages has a text layer.
-  selectionGeom(parts) {
-    const host = this.host.current;
-    if (!host || !parts || !parts.length) return null;
-    const hr = host.getBoundingClientRect();
-    const ox = host.scrollLeft - hr.left - (host.clientLeft || 0), oy = host.scrollTop - hr.top - (host.clientTop || 0);
-    const boxes = [];
-    for (const part of parts) {
-      const tl = this.find1(`[data-text-layer="${part.page}"]`);
-      if (!tl || !(part.rects || []).length) continue;
-      const r = tl.getBoundingClientRect(), f = r.width / (part.u || 1);
-      if (!(f > 0)) continue;
-      boxes.push(part.rects.map((b) => ({ x: r.left + b.x * f + ox, y: r.top + b.y * f + oy, width: b.w * f, height: b.h * f })));
-    }
-    if (!boxes.length) return null;
-    const last = boxes[boxes.length - 1], all = boxes.flat();
-    const low = last.reduce((a, b) => (b.y + b.height > a.y + a.height ? b : a));
-    const line = last.filter((b) => b.y < low.y + low.height && b.y + b.height > low.y);
-    const span = (list) => {
-      const x = Math.min(...list.map((b) => b.x)), y = Math.min(...list.map((b) => b.y));
-      return { x, y, width: Math.max(...list.map((b) => b.x + b.width)) - x, height: Math.max(...list.map((b) => b.y + b.height)) - y };
-    };
-    return { line: span(line), all: span(all), page: parts[parts.length - 1].page };
-  }
-  // What shows of the pane, in the same px, kept EDGE_PAD from its sides and clear of the page-and-zoom bar.
-  selectionPane() {
-    const host = this.host.current;
-    if (!host) return null;
-    const bar = this.state.pages > 0 && !this.state.note ? SEL_BAR_ROOM : EDGE_PAD;
-    return { x: host.scrollLeft + EDGE_PAD, y: host.scrollTop + EDGE_PAD, width: Math.max(0, host.clientWidth - 2 * EDGE_PAD), height: Math.max(0, host.clientHeight - EDGE_PAD - bar) };
-  }
-  // The empty card, over the pane (the pane's frame, not the paper: it is placed again as the paper scrolls), drawn as a
-  // card's note is (cardBox, noteSection) at the size of the last part's page's handwriting (boxScale), on the paper's
-  // white, its words the placeholder's after a caret. A press on it keeps the selection and the keyboard where they are.
-  openSelCard() {
-    this.closeSelCard();
-    const host = this.host.current, frame = host && host.parentElement, p = this.pendingSel;
-    if (!frame || !p || !p.parts.length) return;
-    const page = p.parts[p.parts.length - 1].page, ns = this.boxScale(page);
-    const el = makeEl('div', `position:absolute;left:0;top:0;z-index:4;box-sizing:border-box;width:${Math.min(NOTE_W, this.paneFit(page))}px;background:${CARD_GROUND};transform-origin:0 0;transform:scale(${ns});cursor:text;visibility:hidden`, { selCard: '1' });
-    const line = makeEl('div', `${NOTE_LOOK};position:relative;padding-bottom:4px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis`);
-    line.append(makeEl('span', `display:inline-block;width:1.5px;height:1.05em;margin-right:1px;vertical-align:-0.18em;background:${NOTE_INK};animation:sel-caret 1.06s steps(1) infinite`, { selCaret: '1' }), makeEl('span', 'color:#b5b5b5', { selPlaceholder: '1' }, SEL_PLACEHOLDER));
-    el.appendChild(line);
-    el.onmousedown = (ev) => { ev.preventDefault(); ev.stopPropagation(); };
-    el.dataset.page = String(page);
-    frame.appendChild(el);
-    this.selEl = el;
-    this.placeSelCard();
-  }
-  closeSelCard() { if (this.selEl) { this.selEl.remove(); this.selEl = null; } }
-  // The empty card where the pending selection is now (selectionCardPlace); put away with the selection once that shows
-  // nowhere in the pane.
-  placeSelCard() {
-    const host = this.host.current, el = this.selEl, p = this.pendingSel;
-    if (!el || !host) return;
-    if (!p) { this.closeSelCard(); return; }
-    const geom = this.selectionGeom(p.parts), ns = this.boxScale(Number(el.dataset.page) || 1);
-    if (el.style.transform !== `scale(${ns})`) el.style.transform = `scale(${ns})`; // the page's handwriting at the zoom now
-    const at = geom && selectionCardPlace(geom.line, geom.all, this.selectionPane(), { width: el.offsetWidth * ns, height: el.offsetHeight * ns });
-    if (!at) { if (geom) this.clearPending(); return; }
-    el.style.left = `${at.x - host.scrollLeft + host.offsetLeft + (host.clientLeft || 0)}px`;
-    el.style.top = `${at.y - host.scrollTop + host.offsetTop + (host.clientTop || 0)}px`;
-    el.style.visibility = '';
-  }
-  // The mark typed from the card (selCard): every part of its selection, a page each, for selectionGeom.
-  typedParts(id) {
-    const found = this.findMark(id);
-    if (!found) return [];
-    const parts = found.m.group ? Object.entries(this.marks || {}).flatMap(([n, list]) => (list || []).filter((x) => x && x.group === found.m.group).map((x) => ({ page: Number(n), m: x }))) : [{ page: found.page, m: found.m }];
-    return parts.sort((a, b) => a.page - b.page).map(({ page, m }) => ({ page, rects: m.rects || [], u: 1 }));
-  }
-  // That mark's card where the empty one was: in its page's notes layer at the place selectionCardPlace gives it now.
-  // → whether it was placed (its selection shows; else it is laid out as any card is).
-  placeTypedCard(b) {
-    const sc = this.selCard, host = this.host.current;
-    if (!sc || !host) return false;
-    if (!b) {
-      const found = this.findMark(sc.markId), model = found && this.drawn[found.page];
-      b = model && model.boxes.find((x) => x.sel);
-      if (!b) return false;
-    }
-    const notes = this.sheets[b.page] && this.sheets[b.page].notes;
-    const geom = this.selectionGeom(this.typedParts(sc.markId));
-    const at = notes && geom && selectionCardPlace(geom.line, geom.all, this.selectionPane(), { width: b.width, height: b.height });
-    if (!at) return false;
-    const nr = notes.getBoundingClientRect(), hr = host.getBoundingClientRect(), k = notes.offsetWidth > 0 ? nr.width / notes.offsetWidth : 1;
-    b.left = (at.x - host.scrollLeft + hr.left + (host.clientLeft || 0) - nr.left) / (k || 1);
-    b.top = (at.y - host.scrollTop + hr.top + (host.clientTop || 0) - nr.top) / (k || 1);
-    b.el.style.left = `${b.left}px`; b.el.style.top = `${b.top}px`;
-    if (b.el.style.visibility) b.el.style.visibility = '';
-    b.hidden = false;
-    return true;
-  }
-  // The note typed from the card was left: its card goes beside its highlight.
-  leaveSelCard(id) {
-    if (!this.selCard || this.selCard.markId !== id) return false;
-    this.selCard = null;
-    return true;
-  }
+  clearPending() { this.pendingSel = null; this.hidePending(); }
 
   // p carries pixel geometry from the current layout; the stored marks are in page units. A free note (`pos`) is p.page's
   // alone. A selection (`p.parts`) is one mark a part, on its own page (./marks.js partMarks): the parts of a selection
@@ -1711,9 +1724,11 @@ export default class PaperView extends React.Component {
   // placeHighlight): inside one already there it adds nothing, and overlapping ones without notes become one. Answers
   // the mark that holds the first part (or the free note), whose note a caller may focus.
   addMark(p, note, pos) {
+    const stamp = this.styleNow();
     if (pos) {
       const { G, pageW } = this.geom(p.page), u = pageW || 1;
       const m = { id: markId(), rects: [], side: p.side, y: p.y / u, note, text: p.text, pos: { x: (pos.x - G) / u, y: pos.y / u } };
+      if (stamp) m.style = stamp; // the paper's style now, kept (2026-11-11)
       if (pos.w) m.w = pos.w; // screen px, measured where it was written (writeAt)
       this.editing = m.id; // a new note opens as its field, for the caller to focus
       this.marks[p.page] = [...(this.marks[p.page] || []), m];
@@ -1724,7 +1739,8 @@ export default class PaperView extends React.Component {
     }
     let first = null;
     for (const { page, mark } of partMarks(p.parts, note, markId, (n) => this.geom(n).pageW)) {
-      const placed = placeHighlight(this.marks[page] || [], mark);
+      // its style goes with it; joined to a highlight already there, that one's stays (placeHighlight keeps the earliest's)
+      const placed = placeHighlight(this.marks[page] || [], stamp ? { ...mark, style: stamp } : mark);
       this.marks[page] = placed.list;
       if (!first) {
         first = placed.mark;
@@ -1845,11 +1861,16 @@ export default class PaperView extends React.Component {
     if (P > 0 && H > 0) hl.setAttribute('viewBox', `0 0 ${P} ${H}`);
     const rc = rough ? rough.svg(hl) : null;
     const list = (this.marks || {})[page] || [];
-    for (const b of mergeLineRects(list.flatMap((m) => bandRects(m.rects || [])))) {
-      const r = { x: b.x * P, y: b.y * P, w: b.w * P, h: b.h * P };
-      if (rc) hl.appendChild(rc.rectangle(r.x, r.y + r.h * 0.12, r.w, r.h * 0.76, { fill: 'rgba(0,112,243,.16)', fillStyle: 'zigzag', fillWeight: 1.3, hachureGap: 2.4, hachureAngle: -4, stroke: 'none', roughness: 0.9, seed: boxSeed(page, b) }));
-      else { const d = document.createElementNS(SVG, 'rect'); d.setAttribute('x', r.x); d.setAttribute('y', r.y); d.setAttribute('width', r.w); d.setAttribute('height', r.h); d.setAttribute('fill', 'rgba(0,112,243,.12)'); hl.appendChild(d); }
+    // A band a style (2026-11-11): the marks of one highlight colour and style are merged and drawn together, so two
+    // overlapping in the same style draw no darker, and each style is drawn as its own kind (drawBand).
+    const ground = this.groundOn(page), paints = new Map();
+    for (const m of list) {
+      if (!(m.rects || []).length) continue;
+      const style = styleOfMark(m, LEGACY_PDF), key = `${style.highlight}/${style.highlightStyle}`;
+      if (!paints.has(key)) paints.set(key, { paint: highlightPaint(style, ground), rects: [] });
+      paints.get(key).rects.push(...bandRects(m.rects));
     }
+    for (const { paint, rects } of paints.values()) for (const b of mergeLineRects(rects)) this.drawBand(hl, rc, page, { x: b.x * P, y: b.y * P, w: b.w * P, h: b.h * P }, b, paint);
     const boxes = [], units = [], running = this.pendingOn(page);
     for (const m of list) {
       const asks = shownAsks(m), runs = running.filter((p) => p.markId === m.id);
@@ -1857,10 +1878,8 @@ export default class PaperView extends React.Component {
       const side = m.side === 'left' ? 'left' : 'right';
       const el = this.cardBox(m, asks, runs, page);
       notes.appendChild(el);
-      const sel = !!(this.selCard && this.selCard.markId === m.id);
-      const b = { el, m, page, sel, fixed: !!m.pos && !sel, pos: m.pos || null, how: 'pos', left: 0, top: 0, width: 0, height: 0, want: this.cardWidth(m, page), typing: this.typingIn(m, asks, runs), w: null };
-      if (sel) { b.how = side; el.style.background = CARD_GROUND; el.style.zIndex = '2'; }
-      else if (!m.pos) { b.how = side; units.push({ id: m.id, side, boxes: [b] }); }
+      const b = { el, m, page, fixed: !!m.pos, pos: m.pos || null, how: 'pos', left: 0, top: 0, width: 0, height: 0, want: this.cardWidth(m, page), typing: this.typingIn(m, asks, runs), w: null };
+      if (!m.pos) { b.how = side; units.push({ id: m.id, side, boxes: [b] }); }
       boxes.push(b);
     }
     this.drawn[page] = { boxes, units };
@@ -1878,6 +1897,21 @@ export default class PaperView extends React.Component {
       const ta = notes.querySelector(`textarea[data-mark="${open.markId}"]`);
       if (ta && document.activeElement === ta) this.setState({ mention: { ...open, anchor: fieldCaret(ta, undefined, this.boxScale(page)) } }); else this.closeMention();
     }
+  }
+
+  // One band of a highlight on the page's highlight layer (desk px `r`; `b` its page units, for the zigzag's seed):
+  // a marker's zigzag (rough.js, as every highlight was until 2026-11-11), a flat band, or a line under the words.
+  drawBand(hl, rc, page, r, b, paint) {
+    const rect = (x, y, w, h, fill, rx = 0) => {
+      const d = document.createElementNS(SVG, 'rect');
+      d.setAttribute('x', x); d.setAttribute('y', y); d.setAttribute('width', w); d.setAttribute('height', h); d.setAttribute('fill', fill);
+      if (rx) d.setAttribute('rx', rx);
+      hl.appendChild(d);
+    };
+    if (paint.kind === 'underline') { const t = Math.max(1.2, r.h * 0.08); rect(r.x, r.y + r.h * 0.93 - t / 2, r.w, t, rgba(paint.rgb, paint.line), t / 2); return; }
+    if (paint.kind === 'flat') { rect(r.x, r.y + r.h * 0.06, r.w, r.h * 0.88, rgba(paint.rgb, paint.fill), 1); return; }
+    if (rc) hl.appendChild(rc.rectangle(r.x, r.y + r.h * 0.12, r.w, r.h * 0.76, { fill: rgba(paint.rgb, paint.fill), fillStyle: 'zigzag', fillWeight: 1.3, hachureGap: 2.4, hachureAngle: -4, stroke: 'none', roughness: 0.9, seed: boxSeed(page, b) }));
+    else rect(r.x, r.y, r.w, r.h, rgba(paint.rgb, paint.fill * 0.75));
   }
 
   /* ---------------------------------------------------------------- cards (MATH-27) */
@@ -1931,8 +1965,7 @@ export default class PaperView extends React.Component {
       for (const b of model.boxes) {
         if (b === dragged) continue;
         let w;
-        if (b.sel) w = Math.min(b.want, span);
-        else if (b.fixed) {
+        if (b.fixed) {
           const at = placeOf(b.pos, g.G, g.pageW);
           b.ax = at.left; b.top = at.top;
           // The text it keeps clear of is the page it lies over: a note's `pos` can be past its own page's foot.
@@ -1944,11 +1977,14 @@ export default class PaperView extends React.Component {
           // has FREE_MIN of room (round 2 began a note near the pane's edge that far in).
           b.inLeft = b.ax < L - SIDE_GAP;
           if (!b.inLeft && b.ax < R + SIDE_GAP && b.ax + FREE_MIN * ns > R && (vR - R - SIDE_GAP) / ns >= FREE_MIN) b.ax = R + SIDE_GAP;
-          const from = Math.max(b.ax, vL), room = ((b.inLeft ? L - SIDE_GAP : vR) - from) / ns; // from where it can show
+          // A card the person gave a width (startSize) is that wide wherever it is, up to the pane's side: its room is
+          // not its margin's.
+          const wide = !!b.m.wide;
+          const from = Math.max(b.ax, vL), room = ((b.inLeft && !wide ? L - SIDE_GAP : vR) - from) / ns; // from where it can show
           // In a margin it narrows to that margin's room (down to FREE_MIN) before it is moved over the text.
           const inRight = b.ax >= R + SIDE_GAP - 0.5, rL = (L - SIDE_GAP - vL) / ns, rR = (vR - R - SIDE_GAP) / ns;
           const least = b.inLeft ? Math.min(b.want, FREE_FIT, Math.max(FREE_MIN, rL)) : inRight ? Math.min(b.want, FREE_FIT, Math.max(FREE_MIN, rR)) : Math.min(b.want, FREE_FIT);
-          w = fitWidth(b.want, room, least, span);
+          w = fitWidth(b.want, room, wide ? Math.min(b.want, FREE_MIN) : least, span);
           // Hidden when its margin is out of view, or, put in the text's column, when its place is.
           b.hide = b.inLeft ? rL < HIDE_ROOM : inRight ? rR < HIDE_ROOM : b.ax < vL - 0.5 || b.ax > vR - FREE_MIN * ns;
         } else {
@@ -1959,11 +1995,11 @@ export default class PaperView extends React.Component {
         }
         if (b.w !== w) {
           b.w = w;
-          if (b.typing) { b.el.style.width = `${w}px`; b.el.style.maxWidth = ''; } else { b.el.style.width = 'max-content'; b.el.style.maxWidth = `${w}px`; }
+          if (b.typing || b.m.wide) { b.el.style.width = `${w}px`; b.el.style.maxWidth = ''; } else { b.el.style.width = 'max-content'; b.el.style.maxWidth = `${w}px`; }
           for (const ta of b.el.querySelectorAll('textarea')) this.fitNote(ta);
         }
       }
-      work.push({ page, model, g, L, R, dragged, ns, narrow: Math.min(roomL, roomR) < NOTE_MIN });
+      work.push({ page, model, g, L, R, dragged, ns, known: !!col, narrow: Math.min(roomL, roomR) < NOTE_MIN });
     }
     // Measured once for every page (one layout), then on screen: note px times ns.
     for (const { model, ns } of work) for (const b of model.boxes) { b.width = b.el.offsetWidth * ns; b.height = b.el.offsetHeight * ns; }
@@ -1975,18 +2011,10 @@ export default class PaperView extends React.Component {
       const v = off ? 'hidden' : '';
       if (b.el.style.visibility !== v) b.el.style.visibility = v;
     };
-    for (const { model, g, L, R, dragged, narrow, ns } of work) {
-      // the card typed from a selection's card, where that card was (placeTypedCard); its selection out of the pane, beside it
-      for (const b of model.boxes) {
-        if (!b.sel || this.placeTypedCard(b)) continue;
-        const side = b.how === 'left' ? 'left' : 'right';
-        b.left = Math.max(vL, Math.min(side === 'left' ? L - SIDE_GAP - b.width : R + SIDE_GAP, vR - b.width));
-        b.top = Math.max(0, b.m.y * g.pageW - 6);
-        b.el.style.left = `${b.left}px`; b.el.style.top = `${b.top}px`;
-      }
+    for (const { model, g, L, R, dragged, narrow, ns, known } of work) {
       const fixed = model.boxes.filter((b) => b.fixed);
       for (const b of fixed) {
-        if (b !== dragged) b.left = Math.max(vL, Math.min(b.inLeft ? Math.min(b.ax, b.L - SIDE_GAP - b.width) : b.ax, vR - b.width));
+        if (b !== dragged) b.left = Math.max(vL, Math.min(b.inLeft && !b.m.wide ? Math.min(b.ax, b.L - SIDE_GAP - b.width) : b.ax, vR - b.width));
         b.el.style.left = `${b.left}px`; b.el.style.top = `${b.top}px`;
         show(b, b !== dragged && b.hide);
       }
@@ -2000,7 +2028,9 @@ export default class PaperView extends React.Component {
         for (const b of unit.boxes) {
           const want = side === 'left' ? L - SIDE_GAP - b.width : R + SIDE_GAP;
           b.left = Math.max(vL, Math.min(want, vR - b.width));
-          show(b, room < HIDE_ROOM);
+          // A page with too little text to tell its column (a title page, a slide) has no margin to be out of view: its
+          // notes show, against the pane's side (2026-11-11: one typed there was hidden the moment it was left).
+          show(b, known && room < HIDE_ROOM);
         }
       }
       // Hidden cards take no room from the others.
@@ -2010,7 +2040,6 @@ export default class PaperView extends React.Component {
         for (const b of unit.boxes) { b.top = t; b.el.style.left = `${b.left}px`; b.el.style.top = `${t}px`; t += b.height + BOX_GAP; }
       }
     }
-    this.placeSelCard();
   }
 
   // The width a card would be, note px (cardBox), before the pane's sides narrow it (arrangePages): a note typed anywhere keeps
@@ -2026,57 +2055,66 @@ export default class PaperView extends React.Component {
     return NOTE_W;
   }
   // A card that keeps its whole width to type into: its note is being typed in (or is empty, or has nowhere for a
-  // mention to go), or it holds answers. Others are as wide as what they hold, up to their width (cardBox).
-  typingIn(m, asks, runs) {
-    return (m.note != null && (this.editing === m.id || !String(m.note).trim() || !this.showsNotes())) || !!asks.length || !!runs.length;
+  // mention to go). Others are as wide as what they hold, up to their width (cardBox); answers no longer widen one
+  // (2026-11-11: they are a folded line, read in the thread's popup).
+  typingIn(m) {
+    return m.note != null && (this.editing === m.id || !String(m.note).trim() || !this.showsNotes());
   }
 
-  // A mark's card (2026-10-06): its note (being typed in, empty, or with nowhere for a mention to go: its field; else its
-  // text), then each answer (askSection) and each answer being written (runBox), with room, not a rule, between them
-  // (2026-10-16). Nothing of the card itself shows but the move handle while the pointer is on it. Shown, it is only as
-  // wide as what it holds, up to its width (arrangePages), and wraps there, growing down; a note being typed in keeps the
-  // whole width to type into. Pointing at a card marks it and its
-  // highlight (MATH-15), while the pointer is there.
+  // A mark's card (2026-10-06; as it is since 2026-11-11): its note (being typed in, empty, or with nowhere for a mention
+  // to go: its field; else its text) and, when Bart was asked from it, the exchange folded to one line under the note
+  // (threadLine), which opens the thread's popup. Nothing of the card itself shows until the pointer is on it: then a
+  // faint container (LAYER_CSS [data-box]::before), a move handle at its lower left and a resize handle at its lower
+  // right. Shown, it is only as wide as what it holds, up to its width (arrangePages), and wraps there, growing down; a
+  // note being typed in, or one the person gave a width (`wide`, startSize), keeps that whole width. Pointing at a card
+  // marks it and its highlight (MATH-15), while the pointer is there.
   cardBox(m, asks, runs, page) {
     const width = Math.min(this.cardWidth(m, page), this.paneFit(page));
-    const size = this.typingIn(m, asks, runs) ? `width:${width}px` : `width:max-content;max-width:${width}px`;
+    const size = this.typingIn(m, asks, runs) || m.wide ? `width:${width}px` : `width:max-content;max-width:${width}px`;
     const box = document.createElement('div');
     box.dataset.box = 'card'; box.dataset.boxMark = m.id; box.dataset.noteFor = m.id;
+    if (this.groundOn(page) === 'dark') box.dataset.ground = 'dark';
     box.style.cssText = `${BOX_LOOK};left:0;top:0;${size};display:flex;flex-direction:column;transition:opacity 120ms`;
     box.onmouseenter = () => this.paintFocus(m.id);
     box.onmouseleave = () => this.paintFocus(this.focusId);
     box.onmousedown = (ev) => ev.stopPropagation(); // not a press on the page: no new note, the pending selection stays
-    let n = 0;
-    if (m.note != null) { box.appendChild(this.noteSection(m, page)); n += 1; }
-    for (const a of asks) box.appendChild(this.askSection(m, a, page, n++ > 0));
-    for (const p of runs) box.appendChild(this.runBox(p, page, n++ > 0));
-    // The move handle (2026-10-16, later; Hudson: "when I hover over text annotation there should be this icon in the lower
-    // right corner"): pressed, the card is dragged, as a press on its words moved past PRESS_MOVE drags it.
-    const grip = makeEl('div', '', { move: m.id });
-    grip.innerHTML = MOVE_ICON;
-    grip.title = 'Move';
-    grip.onmousedown = (ev) => {
-      ev.stopPropagation();
-      if (ev.button !== 0) return;
-      ev.preventDefault();
-      const ta = document.activeElement;
-      if (ta && ta.tagName === 'TEXTAREA' && box.contains(ta)) ta.blur();
-      this.startDrag(ev, box, page);
+    if (m.note != null) box.appendChild(this.noteSection(m, page));
+    if (asks.length || runs.length) box.appendChild(this.threadLine(m, asks, runs, page));
+    // The handles (2026-11-11; one small move icon at the lower right since 2026-10-16, which Hudson kept missing): each
+    // in a container of its own, shown with the card's. Move: pressed, the card is dragged, as a press on its words
+    // moved past PRESS_MOVE drags it. Size: dragged, the card is as wide as the pointer is from its left edge.
+    const handle = (name, title, svg, start) => {
+      const el = makeEl('div', '', { [name]: m.id });
+      el.dataset.handle = name;
+      el.innerHTML = svg;
+      el.title = title;
+      el.onmousedown = (ev) => {
+        ev.stopPropagation();
+        if (ev.button !== 0) return;
+        ev.preventDefault();
+        const ta = document.activeElement;
+        if (ta && ta.tagName === 'TEXTAREA' && box.contains(ta)) ta.blur();
+        start(ev);
+      };
+      box.appendChild(el);
     };
-    box.appendChild(grip);
+    handle('move', 'Move', MOVE_ICON, (ev) => this.startDrag(ev, box, page));
+    handle('size', 'Resize', SIZE_ICON, (ev) => this.startSize(ev, box, page));
     return box;
   }
 
-  // A card's note: its field or its text, with a little room under it. The field of a note that can ask Bart lies over a
-  // backdrop of its own text (2026-10-06, model/doc.js noteInkHtml), where a leading @bart is the document's blue label:
-  // the field's own text is transparent, its caret and selection are not, and the two wrap alike (same look, same width).
+  // A card's note: its field or its text, with a little room under it, in its mark's type (noteLookOf). The field of a
+  // note that can ask Bart lies over a backdrop of its own text (2026-10-06, model/doc.js noteInkHtml), where a leading
+  // @bart is blue: the field's own text is transparent, its caret and selection are not, and the two wrap alike (same
+  // look, same width). The name is in the note's own type since 2026-11-11 (Hudson: "i hate that @bart … is in a
+  // standard font"), no longer the document's label drawn over it.
   noteSection(m, page) {
-    const sec = makeEl('div', 'flex:none;padding-bottom:4px', { cardNote: '1' });
+    const sec = makeEl('div', 'flex:none;padding-bottom:4px', { cardNote: '1' }), look = this.noteLookOf(m, page);
     if (this.editing === m.id || !String(m.note).trim() || !this.showsNotes()) {
       const ta = this.noteField(m, page), inked = this.asksFrom(m);
-      ta.style.cssText = `${NOTE_LOOK};display:block;width:100%;box-sizing:border-box;margin:0;border:0;background:transparent;resize:none;overflow:hidden;outline:none${inked ? `;position:relative;color:transparent;caret-color:${NOTE_INK}` : ''}`;
+      ta.style.cssText = `${look};display:block;width:100%;box-sizing:border-box;margin:0;border:0;background:transparent;resize:none;overflow:hidden;outline:none${inked ? `;position:relative;color:transparent;caret-color:${inkColor(styleOfMark(m, LEGACY_PDF), this.groundOn(page))}` : ''}`;
       if (inked) {
-        const ink = makeEl('div', `${NOTE_LOOK};position:absolute;left:0;top:0;right:0;bottom:0;box-sizing:border-box;margin:0;border:0;white-space:pre-wrap;overflow-wrap:break-word;overflow:hidden;pointer-events:none`, { noteInk: m.id });
+        const ink = makeEl('div', `${look};position:absolute;left:0;top:0;right:0;bottom:0;box-sizing:border-box;margin:0;border:0;white-space:pre-wrap;overflow-wrap:break-word;overflow:hidden;pointer-events:none`, { noteInk: m.id });
         ink.setAttribute('aria-hidden', 'true');
         ta.onscroll = () => { ink.scrollTop = ta.scrollTop; };
         const both = makeEl('div', 'position:relative');
@@ -2086,40 +2124,45 @@ export default class PaperView extends React.Component {
       } else sec.appendChild(ta);
     } else {
       const view = this.noteView(m, page);
-      view.style.cssText = `${NOTE_LOOK};white-space:pre-wrap;overflow-wrap:break-word;cursor:text`;
+      view.style.cssText = `${look};white-space:pre-wrap;overflow-wrap:break-word;cursor:text`;
       sec.appendChild(view);
     }
     return sec;
   }
 
-  // An answer in its card: the question in grey when it is not what the note asks now (an earlier one of the thread,
-  // canvas.js askedByNote) and the model, the answer (scrolling inside past 40% of the pane's height), then Continue in
-  // workspace, Copy, Delete (⌘Z brings it back) and Collapse. Collapsed it is one line, "Bart ›". `divided`: below
-  // something else of the card, with room between (a rule until 2026-10-16). In line with the note's words (6px in).
-  askSection(m, a, page, divided) {
-    const sec = document.createElement('div');
-    sec.dataset.ask = String(a.id || '');
-    sec.onclick = (ev) => this.askClick(ev, m, a, page);
-    const line = divided ? `${ANSWER_GAP};` : '';
-    if (a.collapsed) {
-      sec.style.cssText = `${line}flex:none;padding:2px 6px`;
-      sec.innerHTML = `<button type="button" data-act="expand" title="${esc(a.question || '')}" style="font-weight:500;color:#171717">Bart ›</button>`;
-      return sec;
-    }
-    // the model that wrote it (a.meta) is kept but not shown (MATH-70 build 3)
-    const lib = { libName: (id) => this.libName(id), citeSource: (address) => libraryName(this.props.library, address) }, asked = askedByNote(a.question, m.note) ? '' : String(a.question || '');
-    sec.style.cssText = `${line}flex:none;display:flex;flex-direction:column;${ANSWER_FONT};color:${ANSWER_INK}`;
-    sec.innerHTML = (asked ? `<div title="${esc(asked)}" style="flex:none;padding:0 6px 6px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:${QUESTION_INK}">${esc(asked)}</div>` : '')
-      + `<div data-ask-body="1" style="flex:none;max-height:${this.boxMaxHeight(page)}px;overflow:auto;padding:0 6px 2px;overflow-wrap:anywhere">${answerHtml(a.answer, lib)}</div>`
-      + '<div style="flex:none;display:flex;flex-wrap:wrap;gap:2px;padding:2px 0 4px">'
-      + (this.props.onContinueAsk ? '<button type="button" data-act="continue">Continue in project</button>' : '')
-      + (this.props.onCopyText ? '<button type="button" data-act="copy">Copy</button>' : '')
-      + '<button type="button" data-act="delete">Delete</button><button type="button" data-act="collapse">Collapse</button></div>';
-    return sec;
+  // Bart's exchange on a mark, folded (2026-11-11, Hudson: "similar to how bart chats fold up in main canvas … the same
+  // should happen for the note and then clicking should open a popup modal thing instead of showing inline with the
+  // pdf"): one line under the note, the collapsed conversation's pointer and what the last answer begins with, in blue and
+  // in the note's own type. While Bart works it says what he is doing as the app's grey wave (no spinner: "it should be a
+  // gradient for bart"); a run that failed says so. A click opens the thread (openThread).
+  threadLine(m, asks, runs, page) {
+    const ground = this.groundOn(page), style = styleOfMark(m, LEGACY_PDF);
+    const line = makeEl('div', `flex:none;display:flex;align-items:flex-start;gap:.3em;min-width:0;padding:0 6px 2px;${answerType(style, ground)};color:${ground === 'dark' ? THREAD_INK_DARK : THREAD_INK};cursor:pointer;pointer-events:auto`, { thread: m.id });
+    line.setAttribute('role', 'button');
+    line.tabIndex = 0;
+    const glyph = makeEl('span', 'flex:none;display:inline-flex;width:.72em;height:.72em;margin-top:.26em');
+    glyph.innerHTML = THREAD_ICON;
+    // two lines at most: in a narrow margin one line holds a word or two, which says nothing
+    line.append(glyph, makeEl('span', 'flex:1;min-width:0;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;overflow-wrap:anywhere', { threadTitle: '1' }));
+    this.fillThreadLine(line, asks, runs);
+    const open = (ev) => { ev.preventDefault(); ev.stopPropagation(); this.openThread(m.id, page); };
+    line.onmousedown = (ev) => { ev.stopPropagation(); if (ev.button === 0) ev.preventDefault(); }; // no drag of the card, no caret
+    line.onclick = open;
+    line.onkeydown = (ev) => { if (ev.key === 'Enter' || ev.key === ' ') open(ev); };
+    return line;
   }
-  // 40% of the pane's height (2026-10-08; screen px since 2026-10-16, later). The pane's size as last laid out (pdfW,
-  // pdfH): asking the page for it here laid the page out once a card.
-  boxMaxHeight(page) { return Math.round(Math.max(140, (this.pdfH || 600) * 0.4) / this.boxScale(page)); }
+  // What the folded line says now: what Bart is doing (waving), that he gave no answer, or the last answer's first words.
+  fillThreadLine(line, asks, runs) {
+    const title = line.querySelector('[data-thread-title]');
+    if (!title) return;
+    const run = runs.find((p) => p.error == null), failed = !run && runs.find((p) => p.error != null);
+    const words = run ? runningLabel(run) : failed && !asks.length ? 'Bart · No answer' : answerLead(asks.length ? asks[asks.length - 1].answer : '') || 'Bart';
+    setText(title, words);
+    const wave = run ? 'eb-wave' : '';
+    if (title.className !== wave) title.className = wave;
+    line.title = run ? '' : words;
+    line.dataset.threadState = run ? 'running' : failed && !asks.length ? 'failed' : 'answered';
+  }
   // The widest a card may be, to be seen whole in the pane (2026-10-08, Hudson: "the annotation text should fit to the
   // window of the stager"): the pane's width less REVEAL_PAD each side.
   paneFit(page) {
@@ -2138,10 +2181,24 @@ export default class PaperView extends React.Component {
     host.scrollTop += along(r.top, r.bottom, view.top, view.bottom);
   }
 
-  askClick(ev, m, a, page) {
+  /* ---------------------------------------------------------------- the thread (2026-11-11) */
+  // Bart's exchange on a mark, in a popup over the pane (state.thread: { markId, page }), never inline with the paper:
+  // the passage, the note, each answer in the note's own type with its sources, then what is being written now, and a
+  // field to go on asking. An answer's Continue in project, Copy and Delete show only while the pointer is on it
+  // (Hudson: "these things (except the sources) shouldn't … show unless i hover"). Escape, × or a press outside closes it.
+  openThread(markId, page) {
+    const active = document.activeElement, host = this.host.current;
+    if (host && active && active.tagName === 'TEXTAREA' && active.dataset.mark && host.contains(active)) active.blur();
+    this.closeMention();
+    this.setState({ thread: { markId, page } });
+  }
+  closeThread() { if (this.state.thread) this.setState({ thread: null }); }
+  // A click inside the thread: a citation's folded run, a link (the Stage opens it, never the app's window), a mentioned
+  // item, or one of an answer's or a run's buttons.
+  threadClick(ev, m, page) {
     if (openCitationRun(ev.target)) { ev.preventDefault(); ev.stopPropagation(); return; } // a folded run's "…"
     const link = ev.target.closest && ev.target.closest('a[href]');
-    if (link) { // never the app's window: the Stage opens it
+    if (link) {
       ev.preventDefault(); ev.stopPropagation();
       if (this.props.onOpenLink) this.props.onOpenLink(link.getAttribute('href'));
       return;
@@ -2152,7 +2209,13 @@ export default class PaperView extends React.Component {
     const act = ev.target.closest && ev.target.closest('[data-act]');
     if (!act) return;
     ev.preventDefault();
-    const what = act.dataset.act;
+    const what = act.dataset.act, askId = act.dataset.ask || '';
+    if (what === 'close') { this.closeThread(); return; }
+    if (what === 'stop') { if (this.props.onStopAsk) this.props.onStopAsk(askId); return; }
+    if (what === 'dismiss') { if (this.props.onDismissAsk) this.props.onDismissAsk(askId); return; }
+    if (what === 'log') { if (this.openLogs.has(askId)) this.openLogs.delete(askId); else this.openLogs.add(askId); if (this.state.thread) this.forceUpdate(); return; }
+    const a = (m.asks || []).find((x) => x && String(x.id || '') === askId);
+    if (!a) return;
     const say = (words, back) => { act.textContent = words; setTimeout(() => { if (act.isConnected) act.textContent = back; }, 1400); };
     if (what === 'copy') { if (this.props.onCopyText) this.props.onCopyText(a.answer || ''); say('Copied', 'Copy'); return; }
     if (what === 'continue') {
@@ -2160,95 +2223,96 @@ export default class PaperView extends React.Component {
       say('Added', 'Continue in project');
       return;
     }
+    if (what !== 'delete') return;
     // Deleted, an answer is no longer drawn but stays one of the exchange's turns (./canvas.js exchangeOf), and ⌘Z brings it back.
-    if (what === 'delete') { a.deleted = true; this.undos.push({ page, markId: m.id, askId: a.id }); }
-    else if (what === 'collapse') a.collapsed = true;
-    else if (what === 'expand') a.collapsed = false;
-    else return;
+    a.deleted = true;
+    this.undos.push({ page, markId: m.id, askId: a.id });
     this.renderMarks(page);
     this.scheduleSave();
+    if (!shownAsks(m).length && !this.runsOf(m.id)) this.closeThread(); else if (this.state.thread) this.forceUpdate();
   }
-
-  // An answer being written (`pendingAsks`), in its mark's card (under a divider when `divided`). Its header says what
-  // Bart is doing, with a spinner, and Stop; ▸ shows its steps; the answer comes in once it is writing. A failure says
-  // why, with × to close it. Made once; each change of what Bart is doing fills it in place (fillRun).
-  runBox(p, page, divided = false) {
-    const box = makeEl('div', `${divided ? `${ANSWER_GAP};` : ''}flex:none;display:flex;flex-direction:column;${ANSWER_FONT};color:${ANSWER_INK}`, { askRun: p.askId });
-    box.onmousedown = (ev) => ev.stopPropagation();
-    box.onclick = (ev) => this.runClick(ev, p.askId, page);
-    const steps = makeEl('div', 'display:none;flex:none;padding:0 0 4px', { runSteps: '1' });
-    steps.appendChild(makeEl('button', '', { act: 'log' }));
-    box.append(
-      makeEl('div', 'flex:none;display:flex;align-items:center;gap:8px;padding:0 0 4px 6px', { runHead: '1' }),
-      makeEl('div', `flex:none;padding:0 6px 6px;color:${QUESTION_INK};overflow:hidden;text-overflow:ellipsis;white-space:nowrap`, { runQuestion: '1' }),
-      makeEl('div', `display:none;flex:none;padding:0 6px 8px;color:${ERROR_INK};overflow-wrap:anywhere`, { runError: '1' }),
-      steps,
-      makeEl('div', 'display:none;flex:none;padding:0 6px 6px;font-size:13px;line-height:1.7;color:#8f8f8f', { runLog: '1' }),
-      makeEl('div', `display:none;flex:none;max-height:${this.boxMaxHeight(page)}px;overflow:auto;padding:0 6px 8px;color:${QUESTION_INK};overflow-wrap:anywhere`, { runBody: '1' }),
+  // Bart asked again from the thread's field: the question goes as one from the note does (askFrom), the note left as it is.
+  askMore(m, page, question) {
+    const q = String(question || '').trim();
+    if (!q || typeof this.props.onAsk !== 'function') return;
+    this.flushSave(this.props.onMarksChange);
+    const ask = { markId: m.id, page, quote: passageOf(this.marks, m), note: m.note == null ? '' : m.note, question: q, turns: turnsOf(m) };
+    const g = this.geo[page], at = g && g.pageH ? (Number(m.y) * g.pageW) / g.pageH : null;
+    void this.pageTextAround(page, m.text, at).then((pageText) => { if (typeof this.props.onAsk === 'function') this.props.onAsk({ ...ask, pageText }); });
+  }
+  renderThread() {
+    const open = this.state.thread, found = open && this.findMark(open.markId);
+    if (!found) return null;
+    const { m, page } = found, asks = shownAsks(m), runs = this.pendingOn(page).filter((p) => p.markId === m.id);
+    const style = styleOfMark(m, LEGACY_PDF), type = answerType(style, 'light'), soft = answerType(style, 'light', { soft: true });
+    const lib = { libName: (id) => this.libName(id), citeSource: (address) => libraryName(this.props.library, address) };
+    const quote = String(passageOf(this.marks, m) || m.text || '').replace(/\s+/g, ' ').trim();
+    const html = (inner) => ({ __html: inner });
+    return (
+      <div data-thread-shade="1" onMouseDown={(e) => { if (e.target === e.currentTarget) { e.preventDefault(); this.closeThread(); } }} style={{ position: 'absolute', inset: 0, zIndex: 8, background: 'rgba(23,23,23,.14)', display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 24, boxSizing: 'border-box' }}>
+        <div data-thread-card={m.id} role="dialog" aria-modal="true" aria-label="Bart" onClick={(e) => this.threadClick(e, m, page)} onKeyDown={(e) => { if (e.key === 'Escape') { e.stopPropagation(); this.closeThread(); } }}
+          style={{ position: 'relative', width: 'min(560px, 100%)', maxHeight: '100%', display: 'flex', flexDirection: 'column', boxSizing: 'border-box', background: CARD_GROUND, border: '1px solid #eaeaea', borderRadius: 12, boxShadow: '0 16px 48px rgba(0,0,0,.16)', animation: 'rise 160ms cubic-bezier(.25,.1,.25,1)' }}>
+          <button type="button" data-act="close" aria-label="Close" style={{ position: 'absolute', right: 8, top: 8, width: 26, height: 26, padding: 0, font: '400 16px/1 var(--font-sans)' }}>×</button>
+          <div data-thread-scroll="1" style={{ flex: 1, minHeight: 0, overflowY: 'auto', padding: '18px 20px 6px' }}>
+            {quote ? <div data-thread-quote="1" title={quote} style={{ margin: '0 28px 12px 0', paddingLeft: 10, borderLeft: `2px solid ${rgba(highlightPaint(style, 'light').rgb, 0.7)}`, font: '13px/1.5 var(--font-sans)', color: '#8f8f8f', display: '-webkit-box', WebkitLineClamp: 3, WebkitBoxOrient: 'vertical', overflow: 'hidden' }}>{quote}</div> : null}
+            {m.note != null && String(m.note).trim() ? <div data-thread-note="1" style={{ ...styleDecl(noteType(style, 'light')), margin: '0 28px 12px 0', whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }} dangerouslySetInnerHTML={html(noteHtml(m.note, { libName: (id) => this.libName(id), fileState: (id, rel) => this.fileState(id, rel), agents: this.asksFrom(m), agentPlain: true }))} /> : null}
+            {asks.map((a) => {
+              const asked = askedByNote(a.question, m.note) ? '' : String(a.question || '');
+              const sources = citationSources(String(a.answer || ''), lib);
+              return (
+                <div key={a.id} data-thread-ask={a.id} style={{ margin: '0 0 6px' }}>
+                  {asked ? <div style={{ ...styleDecl(soft), margin: '0 0 6px' }}>{asked}</div> : null}
+                  <div data-ask-body="1" style={{ ...styleDecl(type), overflowWrap: 'anywhere' }} dangerouslySetInnerHTML={html(answerParas(a.answer, lib).map((inside) => `<p>${inside}</p>`).join(''))} />
+                  {sources.length ? <div data-cite-sources="1" style={{ marginTop: 4, font: '12px/1.5 var(--font-sans)' }} dangerouslySetInnerHTML={html(citationSourcesHtml(sources))} /> : null}
+                  <div data-thread-acts="1" style={{ display: 'flex', flexWrap: 'wrap', gap: 2, margin: '2px 0 0 -6px' }}>
+                    {this.props.onContinueAsk ? <button type="button" data-act="continue" data-ask={a.id}>Continue in project</button> : null}
+                    {this.props.onCopyText ? <button type="button" data-act="copy" data-ask={a.id}>Copy</button> : null}
+                    <button type="button" data-act="delete" data-ask={a.id}>Delete</button>
+                  </div>
+                </div>
+              );
+            })}
+            {runs.map((p) => {
+              const failed = p.error != null, log = Array.isArray(p.log) ? p.log : [], shown = this.openLogs.has(p.askId);
+              const lines = !failed && p.activity === 'Writing' && Array.isArray(p.lines) ? p.lines : [];
+              const asked = askedByNote(p.question, m.note) ? '' : String(p.question || '');
+              return (
+                <div key={p.askId} data-ask-run={p.askId} style={{ margin: '0 0 10px' }}>
+                  {asked ? <div style={{ ...styleDecl(soft), margin: '0 0 6px' }}>{asked}</div> : null}
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 8, margin: '0 0 4px' }}>
+                    {failed
+                      ? <span style={{ flex: 1, minWidth: 0, font: '500 13px/1.4 var(--font-sans)', color: '#171717' }}>Bart · No answer</span>
+                      : <span style={{ flex: 1, minWidth: 0 }}><span data-run-label="1" className="eb-wave" style={{ display: 'inline-block', maxWidth: '100%', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', verticalAlign: 'top', font: '13px/1.4 var(--font-sans)' }}>{runningLabel(p)}</span></span>}
+                    {failed ? <button type="button" data-act="dismiss" data-ask={p.askId} aria-label="Close">×</button> : <button type="button" data-act="stop" data-ask={p.askId}>Stop</button>}
+                  </div>
+                  {failed ? <div style={{ margin: '0 0 6px', font: '13px/1.5 var(--font-sans)', color: ERROR_INK, overflowWrap: 'anywhere' }}>{p.error || 'The run failed.'}</div> : null}
+                  {log.length ? <button type="button" data-act="log" data-ask={p.askId} aria-expanded={shown} style={{ marginLeft: -6 }}>{`${shown ? '▾' : '▸'} ${log.length} ${log.length === 1 ? 'step' : 'steps'}`}</button> : null}
+                  {shown && log.length ? <div style={{ margin: '2px 0 6px', font: '13px/1.7 var(--font-sans)', color: '#8f8f8f' }}>{log.map((entry, i) => <div key={i} style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{entry}</div>)}</div> : null}
+                  {lines.length ? <div data-run-body="1" style={{ ...styleDecl(soft), overflowWrap: 'anywhere' }} dangerouslySetInnerHTML={html(answerParas(streamingText(lines.join('\n'))).map((inside) => `<p>${inside}</p>`).join(''))} /> : null}
+                </div>
+              );
+            })}
+          </div>
+          {typeof this.props.onAsk === 'function' && this.asksFrom(m) ? (
+            <div style={{ flex: 'none', padding: '6px 14px 14px' }}>
+              <textarea data-thread-field="1" rows={1} placeholder="Ask Bart" aria-label="Ask Bart" spellCheck={false}
+                onInput={(e) => { e.currentTarget.style.height = 'auto'; e.currentTarget.style.height = `${Math.min(160, e.currentTarget.scrollHeight)}px`; }}
+                onKeyDown={(e) => {
+                  e.stopPropagation();
+                  if (e.key === 'Escape') { this.closeThread(); return; }
+                  if (e.key !== 'Enter' || e.shiftKey || e.nativeEvent.isComposing) return;
+                  e.preventDefault();
+                  const field = e.currentTarget, q = field.value.trim();
+                  if (!q) return;
+                  field.value = ''; field.style.height = 'auto';
+                  this.askMore(m, page, q);
+                }}
+                style={{ ...styleDecl(type), display: 'block', width: '100%', boxSizing: 'border-box', margin: 0, padding: '7px 10px', border: '1px solid #eaeaea', borderRadius: 8, background: '#fafafa', resize: 'none', outline: 'none', overflow: 'auto' }} />
+            </div>
+          ) : null}
+        </div>
+      </div>
     );
-    this.fillRun(box, p);
-    return box;
-  }
-  fillRun(box, p) {
-    const part = (name) => box.querySelector(`[data-run-${name}]`);
-    const failed = p.error != null, log = Array.isArray(p.log) ? p.log : [], open = this.openLogs.has(p.askId);
-    const lines = !failed && p.activity === 'Writing' && Array.isArray(p.lines) ? p.lines : [];
-    // The header is made again only when the run fails (Stop goes, × comes); while it runs only its label changes.
-    const head = part('head'), mode = failed ? 'failed' : 'running';
-    if (head.dataset.mode !== mode) {
-      head.dataset.mode = mode;
-      if (failed) {
-        const close = makeEl('button', '', { act: 'dismiss' }, '×');
-        close.setAttribute('aria-label', 'Close');
-        head.replaceChildren(makeEl('span', `flex:1;min-width:0;font-weight:500;color:${ANSWER_INK}`, {}, 'Bart · No answer'), close);
-      } else {
-        head.replaceChildren(makeEl('span', SPINNER), makeEl('span', `flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:${LABEL_INK}`, { runLabel: '1' }), makeEl('button', '', { act: 'stop' }, 'Stop'));
-      }
-    }
-    const label = head.querySelector('[data-run-label]');
-    if (label) setText(label, runningLabel(p));
-    // Its question in grey only when it is not what the note asks now (canvas.js askedByNote).
-    const question = part('question'), m = ((this.marks || {})[p.page] || []).find((x) => x && x.id === p.markId);
-    const asked = askedByNote(p.question, m ? m.note : p.question) ? '' : String(p.question || '');
-    showEl(question, !!asked);
-    setText(question, asked);
-    if (question.title !== asked) question.title = asked;
-    const error = part('error');
-    showEl(error, failed);
-    if (failed) setText(error, p.error || 'The run failed.');
-    const steps = part('steps'), toggle = steps.firstElementChild;
-    showEl(steps, log.length > 0);
-    if (log.length) {
-      setText(toggle, `${open ? '▾' : '▸'} ${log.length} ${log.length === 1 ? 'step' : 'steps'}`);
-      if (toggle.getAttribute('aria-expanded') !== String(open)) toggle.setAttribute('aria-expanded', String(open));
-    }
-    const list = part('log');
-    showEl(list, open && log.length > 0);
-    syncKids(list, open ? log.map((entry) => esc(entry)) : [], () => makeEl('div', 'overflow:hidden;text-overflow:ellipsis;white-space:nowrap'));
-    const body = part('body'), atEnd = body.style.display === 'none' || body.scrollTop + body.clientHeight >= body.scrollHeight - 4;
-    showEl(body, lines.length > 0);
-    syncKids(body, answerParas(streamingText(lines.join('\n'))), () => makeEl('p')); // its citations once main has checked them
-    if (lines.length && atEnd) body.scrollTop = body.scrollHeight;
-  }
-  runClick(ev, askId, page) {
-    if (openCitationRun(ev.target)) { ev.preventDefault(); ev.stopPropagation(); return; } // a folded run's "…"
-    const link = ev.target.closest && ev.target.closest('a[href]');
-    if (link) { // never the app's window: the Stage opens it, as from an answer's box
-      ev.preventDefault(); ev.stopPropagation();
-      if (this.props.onOpenLink) this.props.onOpenLink(link.getAttribute('href'));
-      return;
-    }
-    const act = ev.target.closest && ev.target.closest('[data-act]');
-    if (!act) return;
-    ev.preventDefault();
-    const what = act.dataset.act;
-    if (what === 'stop' && this.props.onStopAsk) this.props.onStopAsk(askId);
-    else if (what === 'dismiss' && this.props.onDismissAsk) this.props.onDismissAsk(askId);
-    else if (what === 'log') {
-      if (this.openLogs.has(askId)) this.openLogs.delete(askId); else this.openLogs.add(askId);
-      const p = (this.props.pendingAsks || []).find((x) => x && x.askId === askId), box = this.find1(`[data-ask-run="${askId}"]`);
-      if (p && box) { this.fillRun(box, p); this.arrange(page); }
-    }
   }
 
   // How many answers are being written for mark `id`: each is a box under its others (deskNeed).
@@ -2257,12 +2321,13 @@ export default class PaperView extends React.Component {
   // The answers being written for this pdf on a page.
   pendingOn(page) { return (Array.isArray(this.props.pendingAsks) ? this.props.pendingAsks : []).filter((p) => p && p.page === page && p.askId); }
 
-  // What Bart is doing changed: a box that is already there is filled again and its page spaced; one that came or went
-  // draws its page again.
+  // What Bart is doing changed: a run that came or went draws its page again (its card's folded line comes or goes);
+  // one still running has its line say what he is doing now (fillThreadLine). The thread's popup is drawn by render,
+  // which a change of `pendingAsks` runs anyway.
   syncPending(before) {
     const now = Array.isArray(this.props.pendingAsks) ? this.props.pendingAsks : [];
     const pages = new Set([...before, ...now].filter(Boolean).map((p) => p.page));
-    const ids = (list, page) => list.filter((p) => p && p.page === page).map((p) => `${p.markId}/${p.askId}`).join(',');
+    const ids = (list, page) => list.filter((p) => p && p.page === page).map((p) => `${p.markId}/${p.askId}/${p.error != null ? 'x' : ''}`).join(',');
     const had = new Set(before.filter(Boolean).map((p) => p.askId));
     for (const page of pages) {
       if (ids(before, page) !== ids(now, page)) {
@@ -2270,10 +2335,11 @@ export default class PaperView extends React.Component {
         for (const p of now) if (p && p.page === page && p.askId && !had.has(p.askId)) this.revealCard(p.markId, true); // an ask just sent
         continue;
       }
+      const running = this.pendingOn(page);
       let filled = false;
-      for (const p of this.pendingOn(page)) {
-        const box = this.find1(`[data-ask-run="${p.askId}"]`);
-        if (box) { this.fillRun(box, p); filled = true; }
+      for (const markId of new Set(running.map((p) => p.markId))) {
+        const line = this.find1(`[data-thread="${markId}"]`), m = ((this.marks || {})[page] || []).find((x) => x && x.id === markId);
+        if (line && m) { this.fillThreadLine(line, shownAsks(m), running.filter((p) => p.markId === markId)); filled = true; }
       }
       if (filled) this.arrange(page);
     }
@@ -2288,6 +2354,7 @@ export default class PaperView extends React.Component {
     this.renderMarks(page);
     this.revealCard(markId, true);
     this.scheduleSave();
+    if (this.state.thread && this.state.thread.markId === markId) this.forceUpdate(); // the open thread shows it
     return true;
   }
 
@@ -2383,6 +2450,48 @@ export default class PaperView extends React.Component {
     this.scheduleSave();
   }
 
+  // Resizing a card (2026-11-11, Hudson: "expand the note by basically how i would resize an image in the main canvas"):
+  // its lower-right handle dragged, the card is as wide as the pointer is from its left edge (note px, FREE_MIN to the
+  // pane's width), its words wrapping to that and its height following them. It then keeps that width (`w`, `wide`: its
+  // own, not its margin's) and the place it had (`pos`): a note beside its highlight leaves the spacing, as one moved does.
+  startSize(ev, el, page) {
+    const model = this.drawn[page], b = model && model.boxes.find((x) => x.el === el), host = this.host.current;
+    if (!b || !host || this.drag || this.sizing) return false;
+    if (el.dataset.boxMark) this.focusMark(el.dataset.boxMark);
+    this.closeMention();
+    const r = el.getBoundingClientRect(), ns = this.boxScale(page) || 1;
+    this.sizing = { b, page, left: r.left, ns, grab: ev.clientX - r.right, moved: false };
+    host.dataset.sizing = '1'; el.dataset.sizing = '1';
+    window.addEventListener('mousemove', this.onSizeMove);
+    window.addEventListener('mouseup', this.onSizeUp);
+    return true;
+  }
+  sizeTo(e) {
+    const z = this.sizing;
+    if (!z) return;
+    const b = z.b, w = Math.round(clamp((e.clientX - z.grab - z.left) / z.ns, FREE_MIN, this.paneFit(z.page)));
+    if (!z.moved) {
+      z.moved = true;
+      // where it is now is where it stays: out of the spacing, its place kept as a moved card's is (endDrag)
+      if (!b.fixed) { const g = this.geom(z.page); b.pos = posOf(b.left, b.top, g.G, g.pageW || 1); this.detach(this.drawn[z.page], b); }
+    }
+    b.m.wide = true; b.m.w = w; b.want = w;
+    this.arrange(z.page);
+  }
+  endSize() {
+    const z = this.sizing, host = this.host.current;
+    window.removeEventListener('mousemove', this.onSizeMove);
+    window.removeEventListener('mouseup', this.onSizeUp);
+    this.sizing = null;
+    if (host) delete host.dataset.sizing;
+    if (!z) return;
+    delete z.b.el.dataset.sizing;
+    if (!z.moved) return;
+    if (!z.b.m.pos && z.b.pos) z.b.m.pos = z.b.pos;
+    this.renderMarks(z.page);
+    this.scheduleSave();
+  }
+
   viewRect() {
     const host = this.host.current, r = host.getBoundingClientRect();
     return { left: r.left + host.clientLeft, top: r.top + host.clientTop, right: r.left + host.clientLeft + host.clientWidth, bottom: r.top + host.clientTop + host.clientHeight };
@@ -2403,11 +2512,12 @@ export default class PaperView extends React.Component {
       const m = (list || []).find((x) => x && x.id === id); if (!m || !m.rects || !m.rects.length) continue;
       const hl = this.find1(`[data-hl="${page}"]`); if (!hl) continue;
       const u = this.desk(Number(page)).pageW; // the highlight layer's desk px (renderMarks)
+      const paint = highlightPaint(styleOfMark(m, LEGACY_PDF), this.groundOn(Number(page)));
       for (const b of bandRects(m.rects)) {
         const d = document.createElementNS(SVG, 'rect');
         d.dataset.focus = '1';
         d.setAttribute('x', b.x * u); d.setAttribute('y', b.y * u + b.h * u * 0.12); d.setAttribute('width', b.w * u); d.setAttribute('height', b.h * u * 0.76);
-        d.setAttribute('rx', 2); d.setAttribute('fill', 'rgba(0,112,243,.14)');
+        d.setAttribute('rx', 2); d.setAttribute('fill', rgba(paint.rgb, paint.focus));
         hl.appendChild(d);
       }
     }
@@ -2432,7 +2542,7 @@ export default class PaperView extends React.Component {
   inkNote(ta) {
     const ink = ta && ta.parentNode && ta.parentNode.querySelector ? ta.parentNode.querySelector('[data-note-ink]') : null;
     if (!ink) return;
-    const html = noteInkHtml(ta.value);
+    const html = noteInkHtml(ta.value, { agentPlain: true });
     if (ink.innerHTML !== html) ink.innerHTML = html;
     ink.scrollTop = ta.scrollTop || 0;
   }
@@ -2493,7 +2603,7 @@ export default class PaperView extends React.Component {
   noteView(m, page) {
     const view = document.createElement('div');
     view.dataset.noteView = m.id;
-    view.innerHTML = noteHtml(m.note, { libName: (id) => this.libName(id), fileState: (id, rel) => this.fileState(id, rel), agents: this.asksFrom(m) });
+    view.innerHTML = noteHtml(m.note, { libName: (id) => this.libName(id), fileState: (id, rel) => this.fileState(id, rel), agents: this.asksFrom(m), agentPlain: true });
     view.onmousedown = (ev) => {
       ev.stopPropagation(); // not a click on the page: no new note, the pending selection stays (as in a field)
       if (ev.button !== 0) return;
@@ -2540,7 +2650,6 @@ export default class PaperView extends React.Component {
     if (this.redrawing || !ta.isConnected) return;
     if (this.state.mention && this.state.mention.markId === m.id) this.closeMention();
     if (!ta.value.trim()) {
-      this.leaveSelCard(m.id);
       if (this.editing === m.id) this.editing = null;
       const list = this.marks[page] || [], at = list.indexOf(m);
       if (m.rects.length) m.note = null; else if (at >= 0) list.splice(at, 1);
@@ -2550,9 +2659,7 @@ export default class PaperView extends React.Component {
     }
     if (document.activeElement === ta) return;
     if (this.editing === m.id) this.editing = null;
-    const moved = this.leaveSelCard(m.id);
     if (this.showsNotes()) requestAnimationFrame(() => { if (this.editing !== m.id) this.renderMarks(page); });
-    else if (moved) this.renderMarks(page);
   }
 
   // The @ menu in a note (as in a follow-up field, DocEditor followMention): open while an `@word` stands before the caret.
@@ -2727,6 +2834,7 @@ export default class PaperView extends React.Component {
               <button type="button" data-removed-undo="1" style={TOAST_UNDO} onClick={() => this.undoRemoval(removed.batch)}>Undo</button>
             </div>
           ) : null}
+          {this.state.thread ? this.renderThread() : null}
           {this.state.mention && this.state.mention.anchor ? (
             <MentionMenu items={this.mentionList()} index={this.state.mentionIdx} anchor={this.state.mention.anchor} onPick={(r) => this.pickMention(r)} onHover={(i) => this.setState({ mentionIdx: i })} />
           ) : null}

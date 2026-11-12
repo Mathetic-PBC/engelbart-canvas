@@ -205,8 +205,8 @@ test('⌘Z and the toast\'s Undo bring the mark back with its answers and place;
   const m = highlight('m1', { note: '@bart why?', asks, pos: { x: 1.1, y: 0.3 } });
   const { view, saves } = viewer({ 2: [m] });
   const { body } = keyboard(view);
-  const act = { dataset: { act: 'delete' }, textContent: '', isConnected: true };
-  view.askClick({ target: { closest: (sel) => (sel === '[data-act]' ? act : null) }, preventDefault() {} }, m, asks[1], 2); // an answer deleted first
+  const act = { dataset: { act: 'delete', ask: 'a2' }, textContent: '', isConnected: true };
+  view.threadClick({ target: { closest: (sel) => (sel === '[data-act]' ? act : null) }, preventDefault() {}, stopPropagation() {} }, m, 2); // an answer deleted first (in the thread's popup, 2026-11-11)
   view.removeMark(2, m);
   assert.deepEqual(view.marks[2], []);
   view.onKeyCapture(keyEv(body, { key: 'z', metaKey: true }));

@@ -41,17 +41,38 @@
 // or <main>), whose end ends the last section; with no end in SECTION_MAX characters, the paragraph they are in.
 // Another passage, or none, takes its place; a new document has none.
 //
-// A selection's card (2026-10-18, David: "the annotation card should appear by itself just under the selection"): once a
-// selection settles (the pointer let go, or keys that changed it still for SELECTION_SETTLE_MS) with text in it, outside
-// any field, the page offers it to main (`engelbart-page:selection-card`): a token, its quote and the page's text around it
-// (as `selection` gives them), and where its last line and all of it are in the viewport. As the page scrolls or reflows
-// the same token comes again with only where it is (once a frame), and a press anywhere in the page, another selection
-// or none takes it back ({ token: null }). Main shows its card for it and, on Save, keeps the quote as a highlight and
-// tints it as the right-click menu's Highlight does (`add`, with the token for its nonce); Cancel keeps nothing
-// (`card-gone`). A selection wholly inside a highlight is that highlight: its own card opens (with its markId), and no
-// second mark is made for one passage. A plain click on a highlight's text or on its note's symbol opens its card too; a
-// highlight with a note or an answer has its symbol (`noted`), drawn in the boxes' html::after rule over the top right of
-// its first line, following it as the page scrolls or reflows; Remove in its card takes it off (`unmark`).
+// A selection's card (2026-10-18, David) and a highlight's note symbol are gone (2026-11-11, below).
+//
+// Notes in the page, as on a paper (Hudson, 2026-11-11: "the annotations on html pages and websites are terrible, so
+// please just make them like PDFs"). The page's DOM is no longer wholly untouched: ONE inert element, <engelbart-ink>, is
+// appended under <html> (ensureInk), absolutely placed at the document's origin, size 0, with a closed shadow root that
+// holds every note. A native view over the page (the card before this) cannot scroll with the page, and shows one card at
+// a time; a note in the document scrolls natively and every note shows at once. It is styled through a constructed
+// stylesheet (adoptedStyleSheets) and CSSOM alone, never a <style> element or a style attribute, so no page's style-src
+// refuses it; it is put back if a page's script takes it out. Its type is the mark's style (main's `look`: noteType per
+// font and ink, for a light and a dark ground, from shared/annotation-style.cjs), its handwriting Caveat given to the page
+// as bytes (`font`) and added with FontFace (no fetch, so no font-src applies).
+// - A settled selection is just a selection: no card. Enter keeps it as a highlight; a printable character keeps it with
+//   that character as its note, which opens where it will live with the caret in it; Esc lets it go (pageKey). Only for a
+//   selection outside any field, no ⌘ ⌃ ⌥ held, and only on a page whose ink is kept. A selection inside a highlight is
+//   that highlight. Keys typed in a note go no further into the page (its own shortcuts never see them).
+// - A note sits beside its passage (notePlace): in the free margin right of the text column that holds it, else the left
+//   one, else under the passage's last line (on the ground's own colour there, so the text it lies over does not show
+//   through); notes never overlap (spaceNotes). Moved by hand (`pos`, from its passage's first line) or resized (`w`),
+//   it stays so: both kept on the mark.
+// - Pointed at, a note shows a faint container, a move handle at its lower left and a resize handle at its lower right,
+//   each a 22px target in a container of its own. A press on its words that moves past PRESS_MOVE moves it; a click edits it.
+// - A note that starts with @bart asks on Enter (Shift+Enter is a new line), through main as the card asked
+//   (`engelbart-page:ask`). What Bart is doing is said under it in a moving grey wave (no spinner); each answer is one
+//   line in the note's own type, a chat glyph and its first words in blue; a click opens the exchange in main's popup
+//   (`engelbart-page:open`).
+// - The ground (groundBehind): the background of what is behind the passage, out to html (transparent ones passed over),
+//   the page's dark canvas when none has one; measured where it is drawn, never kept, and again when the page's colour
+//   scheme changes. Dark: white ink and the highlight's dark paint; light: black ink.
+// - A click on a highlight's text puts it in focus (its tint stronger); Backspace or Delete then removes it (⌘Z puts it
+//   back, main's), Enter or a character edits its note, Esc lets it go.
+// A guide's suggested sections (2026-11-11, `engelbart-page:sections`): every { find, to } tinted, lighter than the one a
+// link asked for, apart from it, found again after the page's text changes.
 //
 // Sandboxed, this can require only 'electron'. The finding is plain functions over text, exported below for the tests
 // when Node loads this file; in a page, `module` is no CommonJS module and the page part runs instead.
@@ -69,13 +90,37 @@ const CHANNELS = Object.freeze({
   boxResize: 'engelbart-page:box-resize', boxView: 'engelbart-page:box-view', frame: 'engelbart-page:frame', cursor: 'engelbart-page:cursor',
   // a guide's section (2026-10-15): the words it starts with, or '' to clear it
   section: 'engelbart-page:section',
-  // a selection's card (2026-10-18): a settled selection offered (or a highlight's card asked for: its markId), where it
-  // is now, or taken back; main says when it closed the card (cardGone, the offer's token), whether a highlight has a
-  // note (noted: { id, on }, for its symbol) and that one was removed (unmark: its id)
-  selectionCard: 'engelbart-page:selection-card', cardGone: 'engelbart-page:card-gone', noted: 'engelbart-page:noted', unmark: 'engelbart-page:unmark',
+  // a highlight removed (unmark: its id)
+  unmark: 'engelbart-page:unmark',
+  // notes in the page (2026-11-11). Page → main: look (invoked: { fileable, current, types }), font (invoked: Caveat's
+  // bytes), keep (invoked: { quote, note } → the mark kept, or null), patch ({ id, note?, pos?, w? }), ask ({ id, question,
+  // note, pageText }), remove (an id), open ({ id, askId }: the exchange's popup). Main → page: look ({ current }: the
+  // style new marks get now), mark (one highlight as kept now), running ([{ markId, askId, label, failed }]: what Bart is
+  // doing, for every mark), sections ([{ label, find, to }] or null).
+  look: 'engelbart-page:look', font: 'engelbart-page:font', keep: 'engelbart-page:keep', patch: 'engelbart-page:patch', ask: 'engelbart-page:ask',
+  remove: 'engelbart-page:remove', open: 'engelbart-page:open', mark: 'engelbart-page:mark', running: 'engelbart-page:running', sections: 'engelbart-page:sections',
 });
-const HIGHLIGHT = 'engelbart-web-mark'; // the ::highlight() name main's insertCSS styles
+const HIGHLIGHT = 'engelbart-web-mark'; // a mark from before styles: the ::highlight() name main's insertCSS styles as it always did
+// A mark with a style: `engelbart-web-<colour>-<kind>-<ground>`, `-focus` after it while it is in focus (main's MARK_CSS
+// has a rule for every one; paintName).
+const PAINT = 'engelbart-web';
 const SECTION = 'engelbart-web-section'; // a guide's section, styled by main's insertCSS as a pdf's (PaperView pdf-section)
+const SECTIONS = 'engelbart-web-sections'; // every section a guide suggested (2026-11-11), lighter, under the one asked for
+const MAX_SECTIONS = 100;
+// Notes (2026-11-11), in CSS pixels of the document.
+const NOTE_W = 240; // a note's width when it has none of its own
+const NOTE_MIN = 120; // the narrowest a note is, or is resized to
+const NOTE_MAX = 640;
+const NOTE_GAP = 20; // between the text column and a note in its margin
+const NOTE_EDGE = 16; // kept clear of the page's edge (a handle, half outside a note's corner, still shows whole)
+const NOTE_SPACE = 10; // between two notes one above the other
+const UNDER_GAP = 6; // a note under its passage, below its last line
+const COLUMN_SHARE = 0.85; // an element this share of the page wide, or wider, is the page, not the text's column
+const PRESS_MOVE = 4; // pixels a press on a note's words moves before it is a move, not a click (canvas.js PRESS_MOVE)
+const HANDLE = 22; // a handle's target, its own container
+const FONT_NAME = 'Engelbart Caveat'; // the notes' handwriting as this page knows it, apart from any Caveat of the page's own
+const NOTE_SAVE_MS = 300; // a note being typed is saved this long after the last key
+const LIGHT_CANVAS = [255, 255, 255], DARK_CANVAS = [18, 18, 18]; // Chromium's canvas with no background: light, dark scheme
 const SECTION_MAX = 30000; // characters a section runs to at most before it is taken to be its paragraph alone
 const SECTION_WAIT = 3000; // ms a section's words not in the page yet are watched for (text a script draws after load)
 const BLOCKS = 'p,li,blockquote,dd,dt,td,th,figcaption,pre,h1,h2,h3,h4,h5,h6';
@@ -103,7 +148,6 @@ const CURSORS = { nw: 'nwse-resize', se: 'nwse-resize', ne: 'nesw-resize', sw: '
 // frame, and main skips a report a newer one has overtaken; so it does not lag behind the pointer.
 const LIVE_RESIZE = true;
 const SCROLL_END_MS = 150; // the page has stopped scrolling when it has not scrolled for this long
-const SELECTION_SETTLE_MS = 450; // a selection changed by keys is offered once it has not changed for this long
 const VISIBILITY = Object.freeze({ opacityProperty: true, visibilityProperty: true, contentVisibilityAuto: true });
 
 /**
@@ -389,28 +433,8 @@ function resizeRect(start, handle, dx, dy, bounds, min = MIN_BOX) {
   return { x: l, y: t, w: r - l, h: b - t };
 }
 
-/**
- * A selection's client rects ([{ left, top, width, height }], the viewport's) → { line, rect }, each { x, y, w, h }: its
- * last line (the boxes level with the lowest one) and all of it; null when it has no box with any size.
- */
-function selectionBoxes(rects) {
-  const boxes = (rects || []).filter((r) => r && r.width > 0.5 && r.height > 0.5 && [r.left, r.top, r.width, r.height].every(Number.isFinite));
-  if (!boxes.length) return null;
-  const low = boxes.reduce((a, b) => (b.top + b.height > a.top + a.height ? b : a));
-  const span = (list) => {
-    const x = Math.min(...list.map((b) => b.left)), y = Math.min(...list.map((b) => b.top));
-    const round = (n) => Math.round(n * 10) / 10;
-    return { x: round(x), y: round(y), w: round(Math.max(...list.map((b) => b.left + b.width)) - x), h: round(Math.max(...list.map((b) => b.top + b.height)) - y) };
-  };
-  return { line: span(boxes.filter((b) => b.top < low.top + low.height && b.top + b.height > low.top)), rect: span(boxes) };
-}
-
-// A highlight's card from the highlight itself (2026-10-18, David): a click on its tinted text or on its note's symbol
-// opens it, and a selection wholly inside one opens that one's card rather than offering a new highlight (selecting
-// highlighted text again had saved the same passage a second and third time).
-const CHIP = 15; // a note's symbol, CSS pixels across: a blue disc at the top right of its highlight's first line
-const CHIP_SLOP = 3; // pixels about the symbol a click still finds it within
-const MAX_CHIPS = 500;
+// A highlight from the highlight itself (2026-10-18, David): a selection wholly inside one is that one (selecting highlighted
+// text again had saved the same passage a second and third time), and a click on its tinted text finds it.
 const CLICK_SLOP = 4; // pixels a press may move and still be a click, not a drag
 const START_TO_START = 0, END_TO_END = 2; // Range's compareBoundaryPoints how (Range is not there in node)
 
@@ -450,13 +474,176 @@ function holdingHighlight(painted, range) {
   }
   return best;
 }
-/** Where a highlight's note symbol goes, from its Range's client rects (`rects`, the viewport's): over the top right corner
- *  of its first line, a little out from it → { x, y, size } (its top left, CSS pixels), or null for a highlight with no box. */
-function symbolPlace(rects, size = CHIP) {
-  const first = (rects || []).map(boxOf).find((b) => b && b.width > 0.5 && b.height > 0.5);
-  if (!first) return null;
-  const round = (n) => Math.round(n * 10) / 10;
-  return { x: round(first.left + first.width - size * 0.35), y: round(first.top - size * 0.6), size };
+
+// ------------------------------------------------------------------------------------------- notes in the page (2026-11-11)
+
+/**
+ * A passage's client rects (boxOf's either shape) → { first, last, left, right } ({ left, top, width, height } each, and
+ * the leftmost and rightmost edge of them all), or null when none has a size: its first line (the boxes level with the
+ * highest) and its last (level with the lowest).
+ */
+function lineBoxes(rects) {
+  const boxes = (rects || []).map(boxOf).filter((b) => b && b.width > 0.5 && b.height > 0.5);
+  if (!boxes.length) return null;
+  const span = (list) => {
+    const left = Math.min(...list.map((b) => b.left)), top = Math.min(...list.map((b) => b.top));
+    return { left, top, width: Math.max(...list.map((b) => b.left + b.width)) - left, height: Math.max(...list.map((b) => b.top + b.height)) - top };
+  };
+  const high = boxes.reduce((a, b) => (b.top < a.top ? b : a)), low = boxes.reduce((a, b) => (b.top + b.height > a.top + a.height ? b : a));
+  const level = (line) => (b) => b.top < line.top + line.height && b.top + b.height > line.top;
+  return { first: span(boxes.filter(level(high))), last: span(boxes.filter(level(low))), left: Math.min(...boxes.map((b) => b.left)), right: Math.max(...boxes.map((b) => b.left + b.width)) };
+}
+
+/** 'rgb(…)', 'rgba(…)', '#rgb', '#rrggbb' or 'transparent' → [r, g, b, a]; null for anything else. The page can require
+ *  nothing, so this is shared/annotation-style.cjs parseColor's twin (test/web-notes.test.cjs holds the two equal). */
+function colorOf(value) {
+  const text = String(value || '').trim().toLowerCase();
+  if (text === 'transparent') return [0, 0, 0, 0];
+  const hex = text.match(/^#([0-9a-f]{3}|[0-9a-f]{6})$/);
+  if (hex) {
+    const h = hex[1].length === 3 ? [...hex[1]].map((c) => c + c).join('') : hex[1];
+    return [parseInt(h.slice(0, 2), 16), parseInt(h.slice(2, 4), 16), parseInt(h.slice(4, 6), 16), 1];
+  }
+  const m = text.match(/^rgba?\(\s*([\d.]+)[\s,]+([\d.]+)[\s,]+([\d.]+)(?:[\s,/]+([\d.]+%?))?\s*\)$/);
+  if (!m) return null;
+  const a = m[4] == null ? 1 : m[4].endsWith('%') ? Number(m[4].slice(0, -1)) / 100 : Number(m[4]);
+  return [Number(m[1]), Number(m[2]), Number(m[3]), Number.isFinite(a) ? a : 1];
+}
+/** 'dark' or 'light' for [r, g, b]: annotation-style.cjs groundOf's twin (relative luminance under 0.4 is dark). */
+function groundOfRgb(rgb) {
+  if (!Array.isArray(rgb) || rgb.length < 3) return 'light';
+  const lin = (v) => { const c = Math.max(0, Math.min(255, Number(v) || 0)) / 255; return c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4; };
+  return 0.2126 * lin(rgb[0]) + 0.7152 * lin(rgb[1]) + 0.0722 * lin(rgb[2]) < 0.4 ? 'dark' : 'light';
+}
+/**
+ * The ground behind something (2026-11-11): `backgrounds`, the computed background-color of it and of each element around
+ * it out to html, innermost first. The first at least half opaque is the ground (a fainter one is a tint over what is
+ * under it, passed over); with none, the page's canvas, dark when `dark` (its colour scheme is). → { ground: 'dark' |
+ * 'light', rgb }.
+ */
+function groundBehind(backgrounds, { dark = false } = {}) {
+  for (const value of backgrounds || []) {
+    const c = colorOf(value);
+    if (c && c[3] >= 0.5) return { ground: groundOfRgb(c), rgb: c.slice(0, 3) };
+  }
+  return dark ? { ground: 'dark', rgb: DARK_CANVAS } : { ground: 'light', rgb: LIGHT_CANVAS };
+}
+
+/**
+ * Which element around a passage is its text's column: of `chain` ([{ width }], its block and each element around it out
+ * to body, innermost first), the outermost before the first that is COLUMN_SHARE of the page's width or wider (that one
+ * is the page); the block itself when it is that wide. → its index in `chain`.
+ */
+function columnIndex(chain, page) {
+  let at = 0;
+  for (let i = 1; i < (chain || []).length; i += 1) {
+    const w = chain[i] && chain[i].width;
+    if (!(w > 0)) continue;
+    if (w >= page * COLUMN_SHARE) break;
+    at = i;
+  }
+  return at;
+}
+
+const clampTo = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
+
+/**
+ * Where a note goes, in document pixels: `first` and `last`, its passage's first and last lines ({ left, top, width,
+ * height }); `column`, the left and right of the text column that holds it; `page`, the document's width; `w`, the
+ * note's own width (or null); `pos`, where it was moved to, { x, y } from its passage's first line (or null).
+ * In the free margin right of the column when there is NOTE_MIN of it, else the left one, else under the passage's last
+ * line, never over the passage. → { side: 'moved' | 'right' | 'left' | 'under', x, y, w }.
+ */
+function notePlace({ first, last, column, page, w = null, pos = null }) {
+  const want = clampTo(Number.isFinite(w) ? w : NOTE_W, NOTE_MIN, NOTE_MAX);
+  // moved by hand: where it was put, but never out past the page's sides (a narrower window, a reflow), which would also
+  // give the page a sideways scroll it does not have
+  if (pos && Number.isFinite(pos.x) && Number.isFinite(pos.y)) {
+    const width = Math.min(want, Math.max(NOTE_MIN, page - 2 * NOTE_EDGE));
+    return { side: 'moved', x: clampTo(first.left + pos.x, NOTE_EDGE, Math.max(NOTE_EDGE, page - NOTE_EDGE - width)), y: first.top + pos.y, w: width };
+  }
+  const right = page - NOTE_EDGE - (column.right + NOTE_GAP);
+  if (right >= NOTE_MIN) return { side: 'right', x: column.right + NOTE_GAP, y: first.top, w: Math.min(want, right) };
+  const left = column.left - NOTE_GAP - NOTE_EDGE;
+  if (left >= NOTE_MIN) { const width = Math.min(want, left); return { side: 'left', x: column.left - NOTE_GAP - width, y: first.top, w: width }; }
+  const x = clampTo(Math.min(first.left, last.left, column.left), NOTE_EDGE, Math.max(NOTE_EDGE, page - NOTE_EDGE - NOTE_MIN));
+  return { side: 'under', x, y: last.top + last.height + UNDER_GAP, w: clampTo(want, NOTE_MIN, Math.max(NOTE_MIN, page - NOTE_EDGE - x)) };
+}
+
+/**
+ * Notes spaced so none overlaps another (canvas.js spaceBoxes' rule, one box a note): `notes` [{ id, x, w, want, h, fixed
+ * }]. A fixed one (moved by hand) stays at `want` and the rest keep clear of it; the rest, in the order they want to be,
+ * each as high as it can be at or below `want`, `gap` clear of every note placed before it that it shares any x with,
+ * and of every box in `keepOff` ([{ x, w, top, h }]: the highlights' passages, which a note under its own passage must
+ * not cover; a note in a margin shares no x with them). → Map id → its top.
+ */
+function spaceNotes(notes, gap = NOTE_SPACE, keepOff = []) {
+  const placed = (keepOff || []).map((r) => ({ x: r.x, w: r.w, top: r.top, h: r.h })), out = new Map();
+  for (const n of notes || []) if (n.fixed) { placed.push({ x: n.x, w: n.w, top: n.want, h: n.h }); out.set(n.id, n.want); }
+  const order = (notes || []).map((n, i) => ({ n, i })).filter(({ n }) => !n.fixed).sort((a, b) => a.n.want - b.n.want || a.i - b.i);
+  for (const { n } of order) {
+    let top = n.want;
+    for (let guard = 0; guard < 1000; guard += 1) {
+      let push = null;
+      for (const r of placed) {
+        if (r.x >= n.x + n.w || n.x >= r.x + r.w) continue; // no x in common
+        if (top + n.h + gap <= r.top || r.top + r.h + gap <= top) continue; // far enough apart
+        const below = r.top + r.h + gap;
+        if (push == null || below > push) push = below;
+      }
+      if (push == null || push <= top) break;
+      top = push;
+    }
+    out.set(n.id, top);
+    placed.push({ x: n.x, w: n.w, top, h: n.h });
+  }
+  return out;
+}
+
+/**
+ * What a key in the page does (2026-11-11), before the page sees it: `k` { key, meta, ctrl, alt, composing }; `at` {
+ * selection (a settled selection with text, outside any field, on a page whose ink is kept), focused (a highlight in
+ * focus), field (a field has the keyboard: the page's or a note's) }. With a selection: Enter 'keep's it as a highlight,
+ * a printable character ('type') keeps it with that character as its note, Esc 'drop's it. With a highlight in focus:
+ * Backspace or Delete 'remove's it, Esc lets it go ('blur'), Enter 'edit's its note, a character 'type's into it. A
+ * space is never the first character (it scrolls the page). → that, or null: the key is the page's.
+ */
+function pageKey(k, at) {
+  if (!k || !at || at.field || k.composing || k.meta || k.ctrl || k.alt) return null;
+  const key = String(k.key || '');
+  const printable = [...key].length === 1 && key.trim() !== '';
+  if (at.selection) {
+    if (key === 'Enter') return 'keep';
+    if (key === 'Escape') return 'drop';
+    return printable ? 'type' : null;
+  }
+  if (at.focused) {
+    if (key === 'Backspace' || key === 'Delete') return 'remove';
+    if (key === 'Escape') return 'blur';
+    if (key === 'Enter') return 'edit';
+    return printable ? 'type' : null;
+  }
+  return null;
+}
+
+/** A note's words split for drawing: a leading @bart (the document's blue label) and the rest. → { label, rest }. */
+function noteParts(note) {
+  const text = String(note == null ? '' : note);
+  const m = text.match(/^(\s*)(@bart)(?=\s|$)/i);
+  return m ? { label: m[2], rest: text.slice(m[0].length) } : { label: '', rest: text };
+}
+/** What a note asks Bart: the words after a leading @bart, or null (views.cjs bartQuestion, pdf/canvas.js noteQuestion). */
+function noteQuestion(note) {
+  const m = String(note == null ? '' : note).match(/^\s*@bart(?=\s|$)([\s\S]*)$/i);
+  const question = m ? m[1].trim() : '';
+  return question || null;
+}
+
+/** The ::highlight() name a mark is painted under: one from before styles HIGHLIGHT as ever; else its colour, kind and
+ *  ground's (main's MARK_CSS); `-focus` while in focus. */
+function paintName(style, ground, focus = false) {
+  const base = style && style.highlight && style.highlightStyle ? `${PAINT}-${style.highlight}-${style.highlightStyle}-${ground === 'dark' ? 'dark' : 'light'}` : HIGHLIGHT;
+  return focus ? `${base}-focus` : base;
 }
 
 const inRect = (x, y, r) => x >= r.left && x <= r.left + r.width && y >= r.top && y <= r.top + r.height;
@@ -489,17 +676,35 @@ function shows(rect, box, viewport, probe, { part = false } = {}) {
 function runInPage() {
   const { ipcRenderer } = require('electron');
   const painted = new Map(); // mark id → Range
-  const quotes = new Map(); // mark id → its quote, for the page's text around it when its card asks @bart
-  const noted = new Set(); // the ids of highlights with a note or an answer: each has its symbol
+  const quotes = new Map(); // mark id → its quote, for the page's text around it when its note asks @bart
+  // mark id → what the page draws of a highlight (2026-11-11): { style (null: one from before styles), note, asks
+  // ([{ id, title }]), pos, w, ground (its passage's, 'light' | 'dark') }
+  const info = new Map();
+  let focusId = null; // the highlight in focus (a click on its text): Backspace removes it
   let waiting = []; // marks not found yet: tried again once the page has loaded
   let pending = null; // { nonce, range }: the selection main asked for, until it says it was saved
 
   const registry = () => (typeof CSS !== 'undefined' && CSS.highlights && typeof Highlight === 'function' ? CSS.highlights : null);
+  // Each highlight under its paint's name (paintName: its colour, kind and ground, or HIGHLIGHT for one from before
+  // styles), the one in focus under that name's -focus, over the rest; a name no highlight has any more is taken out.
+  const names = new Set();
   function paint() {
     const h = registry();
     if (!h) return;
-    if (painted.size) h.set(HIGHLIGHT, new Highlight(...painted.values()));
-    else h.delete(HIGHLIGHT);
+    const groups = new Map();
+    for (const [id, range] of painted) {
+      const m = info.get(id), name = paintName(m && m.style, m && m.ground, id === focusId);
+      if (!groups.has(name)) groups.set(name, []);
+      groups.get(name).push(range);
+    }
+    for (const name of names) if (!groups.has(name)) h.delete(name);
+    names.clear();
+    for (const [name, ranges] of groups) {
+      const tint = new Highlight(...ranges);
+      if (name.endsWith('-focus')) tint.priority = 1;
+      h.set(name, tint);
+      names.add(name);
+    }
   }
 
   function textNodes() {
@@ -525,10 +730,9 @@ function runInPage() {
     for (const m of marks) {
       if (!m || !m.quote || m.box) continue; // a box is no passage (boxes, below)
       const at = anchor(map.text, m.quote), range = at && domRange(rangeOf(map, at.start, at.end));
-      if (range) { painted.set(m.id, range); quotes.set(m.id, m.quote); } else missed.push(m);
-      if (m.noted) noted.add(m.id);
+      if (range) { painted.set(m.id, range); quotes.set(m.id, m.quote); learn(m); } else missed.push(m);
     }
-    paint();
+    reground();
     return missed;
   }
 
@@ -574,21 +778,28 @@ function runInPage() {
     if (el && typeof el.checkVisibility === 'function' && !el.checkVisibility({ visibilityProperty: true, checkVisibilityCSS: true })) return false;
     return [...range.getClientRects()].some((r) => r.width > 0 || r.height > 0);
   };
-  function showSection(words) {
-    const h = registry();
-    if (!h) return false;
-    h.delete(SECTION);
-    if (!words) return false;
-    const map = textMap(textNodes());
-    let range = null, start = -1;
+  /**
+   * A section's tint (2026-10-15; 2026-11-11 for a guide's list too): the first drawn place `words` are in the page, run
+   * to just before `to` (the words the next section starts with: a guide's, within SECTION_MAX characters after it), else
+   * to just before the next heading at the level of the one above it or higher, inside what holds both (else the page's
+   * article or main), else its paragraph. → { tint (a Range), range (the start words'), from (their element) }, or null.
+   */
+  function sectionOf(map, words, to = '') {
+    let range = null, start = -1, startEnd = -1;
     for (const one of matchWords(map.text, words)) {
       const r = domRange(rangeOf(map, one.start, one.end));
-      if (r && drawn(r)) { range = r; start = one.start; break; }
+      if (r && drawn(r)) { range = r; start = one.start; startEnd = one.end; break; }
     }
-    if (!range) return false;
+    if (!range) return null;
+    const from = range.startContainer.parentElement;
+    const tint = document.createRange();
+    tint.setStart(range.startContainer, range.startOffset);
+    // a guide's `to`: the next section's words, after these (sectionSpans' rule, ../../renderer/model/find.js)
+    const next = to ? matchWords(map.text, to).find((one) => one.start >= startEnd && one.start - start <= SECTION_MAX) : null;
+    const stopAt = next && rangeOf(map, next.start, next.end);
+    if (stopAt) { tint.setEnd(stopAt.startNode, stopAt.startOffset); return { tint, range, from }; }
     // The section stays inside what holds both its words and the heading above them (an article's body), else inside the
     // page's article or main: a sidebar, the tags or the footer are no part of it, even inside the same <article>.
-    const from = range.startContainer.parentElement;
     const offsetOf = (node) => { const seg = map.segs.find((one) => node.contains(one.node)); return seg ? seg.start : -1; };
     const headingsIn = (root) => [...root.querySelectorAll('h1,h2,h3,h4,h5,h6')].map((el) => ({ el, at: offsetOf(el), level: Number(el.tagName[1]) })).filter((one) => one.at >= 0).sort((a, b) => a.at - b.at);
     const above = [...headingsIn(document)].reverse().find((one) => one.at <= start);
@@ -596,8 +807,6 @@ function runInPage() {
     while (holder && !holder.contains(above.el)) holder = holder.parentElement;
     if (!holder || holder === document.body || holder === document.documentElement) holder = (from && from.closest(ARTICLE)) || null;
     const headings = headingsIn(holder || document), end = sectionEnd(headings, start);
-    const tint = document.createRange();
-    tint.setStart(range.startContainer, range.startOffset);
     const stop = end >= 0 && headings.find((one) => one.at === end);
     const inside = holder ? map.segs.filter((one) => holder.contains(one.node)) : [];
     const last = inside[inside.length - 1], holderEnd = last ? last.start + last.map.length : -1;
@@ -607,12 +816,43 @@ function runInPage() {
       const block = from && from.closest(BLOCKS);
       if (block) tint.setEndAfter(block.lastChild || block); else tint.setEnd(range.endContainer, range.endOffset);
     }
-    const shown = new Highlight(tint);
+    return { tint, range, from };
+  }
+  function showSection(words) {
+    const h = registry();
+    if (!h) return false;
+    h.delete(SECTION);
+    if (!words) return false;
+    const got = sectionOf(textMap(textNodes()), words);
+    if (!got) return false;
+    const shown = new Highlight(got.tint);
     shown.priority = -1; // under find's matches (⌘F's), as a pdf's section is
     h.set(SECTION, shown);
-    scrollToWords(range, from);
+    scrollToWords(got.range, got.from);
     return true;
   }
+  // Every section a guide suggested for the page (2026-11-11): tinted together, lighter and under the one a link asked for
+  // (SECTION), and found again when the page's text changes (a range whose words left the document); nothing scrolls.
+  let sectionList = [], sectionTints = [];
+  function showSections() {
+    const h = registry();
+    if (!h) return;
+    sectionTints = [];
+    if (sectionList.length) {
+      const map = textMap(textNodes());
+      for (const one of sectionList) { let got = null; try { got = sectionOf(map, one.find, one.to); } catch { got = null; } if (got) sectionTints.push(got.tint); }
+    }
+    if (!sectionTints.length) { h.delete(SECTIONS); return; }
+    const shown = new Highlight(...sectionTints);
+    shown.priority = -2;
+    h.set(SECTIONS, shown);
+  }
+  const sectionsGone = () => sectionList.length > 0 && (sectionTints.length < sectionList.length || sectionTints.some((r) => !r.startContainer.isConnected || !r.endContainer.isConnected));
+  ipcRenderer.on(CHANNELS.sections, (_event, list) => {
+    sectionList = (Array.isArray(list) ? list : []).slice(0, MAX_SECTIONS).filter((one) => one && typeof one.find === 'string' && one.find.trim())
+      .map((one) => ({ find: one.find.slice(0, MAX_EXACT), to: typeof one.to === 'string' ? one.to.slice(0, MAX_EXACT) : '' }));
+    try { showSections(); } catch { /* the page's own tints stay */ }
+  });
   // The section's start words a little below the top of each box that scrolls around them, the innermost first, then the
   // page: the date or heading above them in view too. The words' own place, not their block's (2026-10-16, David: an old
   // page, cs.brown.edu's, holds its whole text loose in one table cell, its "block", whose top is the page's), and at once
@@ -666,35 +906,26 @@ function runInPage() {
     if (nonce) ipcRenderer.send(CHANNELS.section, { nonce, shown: !!shown });
     if (!shown && text.trim()) watchFor(text);
   });
+  // A highlight kept by the right-click menu's Highlight (its nonce) or put back by ⌘Z (none: found by its quote).
   ipcRenderer.on(CHANNELS.add, (_event, value) => {
     const { nonce, mark } = value || {};
     if (!mark || typeof mark.id !== 'string') return;
-    const mine = offered && offered.token === nonce;
-    const range = pending && pending.nonce === nonce ? pending.range : mine ? offered.range : null;
+    const range = pending && pending.nonce === nonce ? pending.range : null;
     if (pending && pending.nonce === nonce) pending = null;
-    if (mark.noted) noted.add(mark.id); else noted.delete(mark.id);
-    if (range) { painted.set(mark.id, range); if (mark.quote) quotes.set(mark.id, mark.quote); paint(); } else place([mark]);
-    if (mine) offered.markId = mark.id;
-    // saved and its card closed: the selection let go of, so the passage shows as a highlight (its card's offer gone first,
-    // so letting go of it closes nothing)
-    if (mine && value.clear) {
-      offered = null;
-      const selection = document.getSelection();
-      if (selection && !selection.isCollapsed) selection.removeAllRanges();
-    }
-    schedule();
+    if (range) { painted.set(mark.id, range); if (mark.quote) quotes.set(mark.id, mark.quote); learn(mark); reground(); } else place([mark]);
+    drawNotes();
   });
-  ipcRenderer.on(CHANNELS.noted, (_event, value) => {
-    if (!value || typeof value.id !== 'string') return;
-    if (value.on === true) noted.add(value.id); else noted.delete(value.id);
-    schedule();
+  // a highlight as kept now (2026-11-11): its note saved elsewhere (the popup), an answer landed, one deleted
+  ipcRenderer.on(CHANNELS.mark, (_event, mark) => {
+    if (!mark || typeof mark.id !== 'string' || !painted.has(mark.id)) return;
+    learn(mark);
+    drawNotes();
   });
   ipcRenderer.on(CHANNELS.unmark, (_event, id) => {
     if (typeof id !== 'string') return;
-    painted.delete(id); quotes.delete(id); noted.delete(id);
-    if (offered && offered.markId === id) offered = null;
+    forget(id);
     paint();
-    schedule();
+    drawNotes();
   });
 
   /* ------------------------------------------------------------------------------------------- boxes (MATH-70) */
@@ -757,14 +988,13 @@ function runInPage() {
       if (r) rects.push({ id, x: r.x - at.x, y: r.y - at.y, w: r.w, h: r.h }); else missing.push(id);
     }
     if (picked && !boxes.has(picked)) picked = null;
-    const chips = noteChips();
-    lastChips = chips;
+    // the notes follow the page as it reflows (2026-11-11), and a guide's sections are found again if its text changed
+    try { placeNotes(); } catch { /* the page's own layout stays */ }
+    try { if (sectionsGone()) showSections(); } catch { /* as it was */ }
     const html = document.documentElement;
     const size = html ? { width: html.scrollWidth, height: html.scrollHeight } : null;
     const round = (n) => Math.round(n * 10) / 10;
     const report = { rects: rects.map((r) => ({ id: r.id, x: round(r.x), y: round(r.y), w: round(r.w), h: round(r.h) })), selected: picked, size, missing };
-    // the notes' symbols, drawn in the boxes' rule (2026-10-18)
-    if (chips.length) report.notes = chips.map((c) => ({ id: c.id, x: round(c.x - at.x), y: round(c.y - at.y), size: c.size }));
     // the box being resized and where the pointer is in the viewport: main draws its size beside it
     if (drag && drag.pointer) report.resizing = { id: drag.id, x: round(drag.pointer.x), y: round(drag.pointer.y), viewport: viewportSize() };
     lastRects = report.rects.map((r) => ({ ...r, x: r.x + at.x, y: r.y + at.y }));
@@ -775,35 +1005,6 @@ function runInPage() {
     ipcRenderer.send(CHANNELS.boxes, report);
   }
   function schedule() { if (!measuring) measuring = setTimeout(measure, 50); }
-  /** Each noted highlight's symbol where its first line is now (symbolPlace), in the document; none for one that does not
-   *  show, or that a box scrolling inside the page has scrolled out of its view. */
-  let lastChips = [];
-  function noteChips() {
-    const out = [];
-    for (const id of noted) {
-      const range = painted.get(id);
-      if (!range) continue;
-      let at = null;
-      try { at = symbolPlace([...range.getClientRects()]); } catch { at = null; }
-      if (!at || !unclipped(range, at)) continue;
-      out.push({ id, x: at.x + window.scrollX, y: at.y + window.scrollY, size: at.size });
-      if (out.length >= MAX_CHIPS) break;
-    }
-    return out;
-  }
-  // whether the symbol's corner shows inside every box around the highlight that clips what it holds (the page's own
-  // scrolling aside: the symbol scrolls with the document)
-  function unclipped(range, at) {
-    const x = at.x + at.size * 0.35, y = at.y + at.size * 0.6; // the line's corner
-    const page = document.scrollingElement || document.documentElement;
-    for (let el = range.startContainer && (range.startContainer.nodeType === 1 ? range.startContainer : range.startContainer.parentElement); el && el !== page && el !== document.body && el !== document.documentElement; el = el.parentElement) {
-      const style = getComputedStyle(el);
-      if (style.overflowX === 'visible' && style.overflowY === 'visible') continue;
-      const r = el.getBoundingClientRect();
-      if (x < r.left - 1 || x > r.right + 1 || y < r.top - 1 || y > r.bottom + 1) return false;
-    }
-    return true;
-  }
   function setBoxes(marks) {
     for (const held of boxes.values()) if (held.el && resized) resized.unobserve(held.el);
     boxes.clear();
@@ -978,7 +1179,7 @@ function runInPage() {
   // scrolling moves no box in the document (the rule scrolls with it), but moves the selected one in the viewport.
   window.addEventListener('resize', schedule);
   document.addEventListener('scroll', (event) => {
-    if (!boxes.size && !noted.size) return;
+    if (!boxes.size && !ink.els.size && !sectionList.length) return;
     if (event.target !== document) { schedule(); return; }
     if (!picked) return;
     scrolling = true;
@@ -995,6 +1196,7 @@ function runInPage() {
   let editing = false;
   const isField = (el) => {
     if (!el) return false;
+    if (ink.host && el === ink.host) return !!ink.editing; // a note being typed in (2026-11-11)
     if (el.isContentEditable) return true;
     const tag = String(el.tagName || '').toLowerCase();
     if (tag === 'textarea' || tag === 'select' || tag === 'iframe') return true;
@@ -1007,127 +1209,599 @@ function runInPage() {
   window.addEventListener('focusin', focusChanged, true);
   window.addEventListener('focusout', focusChanged, true);
 
-  // A selection's card (2026-10-18): the settled selection offered to main, followed as the page moves, taken back. A
-  // highlight's own card is offered the same way, with its id (markId): for a selection wholly inside it, a click on its
-  // text (not a link's), or on its note's symbol. `offered.range` is where the card goes: the highlight's, for its card.
-  let offered = null, offerSeq = 0, settleTimer = 0, offerFrame = 0, pointerDown = false, down = null;
-  const fieldNode = (node) => { const el = node && (node.nodeType === 1 ? node : node.parentElement); return !!(el && el.closest && el.closest('input,textarea,select,[contenteditable]:not([contenteditable="false"])')); };
-  function withdraw() {
-    clearTimeout(settleTimer); settleTimer = 0;
-    if (!offered) return;
-    offered = null;
-    ipcRenderer.send(CHANNELS.selectionCard, { token: null });
+  /* ------------------------------------------------------------------------------- notes in the page (2026-11-11) */
+  // The one element this adds to the page (see the head of this file), its closed shadow root and every note in it.
+  // `types`: main's note type for each font and ink ([on a light ground, on a dark one]); `current`: the style a new mark
+  // gets now; `fileable`: whether this page's ink is kept at all (no keys are taken on a page whose is not); `editing`:
+  // { id, field } while a note is typed in; `press`: a press on a note, { id, kind: 'press' | 'move' | 'size', … }.
+  const ink = { host: null, root: null, layer: null, els: new Map(), types: null, current: null, fileable: false, font: null, editing: null, press: null, seq: 0, timers: new Map(), sent: new Map() };
+  const running = new Map(); // mark id → [{ askId, label, failed }]: what Bart is doing on it (main's `running`)
+  let pointerDown = false, down = null;
+  const isTemp = (id) => String(id).startsWith('new-'); // a highlight being kept, until main answers with its id
+  const elementOf = (node) => (node ? (node.nodeType === 1 ? node : node.parentElement) : null);
+
+  /** A mark as main gives it, into `info`: a note being typed keeps what is typed. */
+  function learn(m) {
+    const was = info.get(m.id);
+    const typing = ink.editing && ink.editing.id === m.id;
+    const note = typeof m.note === 'string' ? m.note : '';
+    if (!typing) ink.sent.set(m.id, note);
+    const style = m.style && typeof m.style === 'object' && ['font', 'ink', 'highlight', 'highlightStyle'].every((k) => typeof m.style[k] === 'string') ? m.style : null;
+    info.set(m.id, {
+      style,
+      note: typing && was ? was.note : note,
+      asks: Array.isArray(m.asks) ? m.asks.filter((a) => a && typeof a.id === 'string').map((a) => ({ id: a.id, title: String(a.title || '') })) : [],
+      pos: m.pos && Number.isFinite(m.pos.x) && Number.isFinite(m.pos.y) ? { x: m.pos.x, y: m.pos.y } : null,
+      w: Number.isFinite(m.w) ? m.w : null,
+      ground: was ? was.ground : 'light',
+    });
   }
-  function offerView() {
-    if (offerFrame) { cancelAnimationFrame(offerFrame); offerFrame = 0; }
-    if (!offered) return null;
-    let at = null;
-    try { at = selectionBoxes([...offered.range.getClientRects()]); } catch { at = null; }
-    return { token: offered.token, line: at ? at.line : null, rect: at ? at.rect : null, viewport: viewportSize() };
+  /** Highlight `id` gone from the page: its tint, its note, its focus. */
+  function forget(id) {
+    painted.delete(id); quotes.delete(id); info.delete(id); running.delete(id);
+    if (focusId === id) focusId = null;
+    if (ink.editing && ink.editing.id === id) ink.editing = null;
+    clearTimeout(ink.timers.get(id)); ink.timers.delete(id);
+    const held = ink.els.get(id);
+    if (held) { held.el.remove(); ink.els.delete(id); }
   }
-  const followSoon = () => { if (offered && !offerFrame) offerFrame = requestAnimationFrame(() => { offerFrame = 0; const view = offerView(); if (view) ipcRenderer.send(CHANNELS.selectionCard, view); }); };
-  /** The page's text around highlight `id`, as a selection's comes with it, for an @bart asked from its card. */
+
+  // The ground (groundBehind): what is behind an element, out to html; with nothing there, the canvas, which is dark when
+  // the page asks for a dark scheme only, or for either while the system's is dark.
+  function darkCanvas() {
+    const html = document.documentElement;
+    if (!html) return false;
+    const meta = document.querySelector('meta[name="color-scheme"]');
+    const scheme = `${getComputedStyle(html).colorScheme || ''} ${meta ? meta.getAttribute('content') || '' : ''}`;
+    if (!/\bdark\b/.test(scheme)) return false;
+    return !/\blight\b/.test(scheme) || (typeof matchMedia === 'function' && matchMedia('(prefers-color-scheme: dark)').matches);
+  }
+  function groundAt(el, dark) {
+    const list = [];
+    for (let at = el; at && at.nodeType === 1; at = at.parentElement) list.push(getComputedStyle(at).backgroundColor);
+    return groundBehind(list, { dark });
+  }
+  /** Every highlight's ground measured again, its tint painted for it, its note placed again. */
+  function reground() {
+    const dark = darkCanvas();
+    for (const [id, range] of painted) { const m = info.get(id); if (m) m.ground = groundAt(elementOf(range.startContainer), dark).ground; }
+    paint();
+    schedule();
+  }
+  // A page that changes its scheme (the system's turned dark, a theme switch setting a class on html or body): measured again.
+  function watchScheme() {
+    let timer = 0;
+    const again = () => { clearTimeout(timer); timer = setTimeout(() => { try { reground(); } catch { /* as it was */ } }, 80); };
+    try { matchMedia('(prefers-color-scheme: dark)').addEventListener('change', again); } catch { /* none */ }
+    if (typeof MutationObserver !== 'function') return;
+    const watcher = new MutationObserver(again);
+    for (const el of [document.documentElement, document.body]) if (el) watcher.observe(el, { attributes: true, attributeFilter: ['class', 'style', 'data-theme', 'data-color-mode', 'data-color-scheme', 'data-mode', 'theme'] });
+  }
+
+  // The notes' own look, in the shadow root alone. A note has no box: a container (1px edge, small corners, a faint tint
+  // that suits its ground) only while pointed at, typed in or its highlight in focus (then a 1.5px edge, the selected
+  // state); its handles each a HANDLE target in a container of their own.
+  const INK_CSS = `
+.layer{position:absolute;left:0;top:0;width:0;height:0;--font-sans:-apple-system,BlinkMacSystemFont,'Helvetica Neue',Helvetica,Arial,sans-serif}
+.note{position:absolute;box-sizing:border-box;margin:0;padding:2px 6px 4px;border-radius:6px;pointer-events:auto;text-align:left;text-transform:none;text-indent:0;white-space:normal;cursor:text;user-select:none;-webkit-user-select:none;
+  --edge:rgba(0,0,0,.14);--tint:rgba(0,0,0,.025);--chip:#fff;--icon:#4d4d4d;--select:#000;--blue:#0070f3;--wave-lo:#a8a8a8;--wave-hi:#171717}
+.note.dark{--edge:rgba(255,255,255,.24);--tint:rgba(255,255,255,.05);--chip:#262626;--icon:#d4d4d4;--select:#fff;--blue:#3291ff;--wave-lo:#6b6b6b;--wave-hi:#f2f2f2}
+.note.under{background:var(--paper);box-shadow:0 0 0 1px var(--edge),0 2px 6px rgba(0,0,0,.08)}
+.note:hover,.note.editing,.note.moving{box-shadow:0 0 0 1px var(--edge);background:var(--tint)}
+.note.under:hover,.note.under.editing,.note.under.moving{background:linear-gradient(var(--tint),var(--tint)),var(--paper)}
+.note.active{box-shadow:0 0 0 1.5px var(--select)}
+.words{white-space:pre-wrap;overflow-wrap:break-word}
+.words:empty{display:none}
+.bart{color:var(--blue)}
+.field{all:unset;display:block;box-sizing:border-box;width:100%;margin:0;padding:0;resize:none;overflow:hidden;white-space:pre-wrap;overflow-wrap:break-word;font:inherit;letter-spacing:inherit;color:inherit;caret-color:currentColor;cursor:text;user-select:text;-webkit-user-select:text}
+.fold{display:flex;align-items:center;gap:.3em;min-width:0;color:var(--blue);white-space:nowrap;cursor:pointer}
+.fold .t{min-width:0;overflow:hidden;text-overflow:ellipsis}
+.fold svg{flex:none;width:.62em;height:.62em}
+.fold:hover .t{text-decoration:underline;text-decoration-thickness:1px;text-underline-offset:.15em}
+.fold.run,.fold.failed{color:inherit}
+.fold.failed .t{color:#c4372d}
+.wave{color:transparent;background-image:linear-gradient(90deg,var(--wave-lo) 0%,var(--wave-lo) 38%,var(--wave-hi) 50%,var(--wave-lo) 62%,var(--wave-lo) 100%);background-size:260% 100%;background-repeat:no-repeat;-webkit-background-clip:text;background-clip:text;animation:eb-wave 2s cubic-bezier(.45,.05,.55,.95) infinite}
+@keyframes eb-wave{from{background-position:100% 0}to{background-position:0 0}}
+@media(prefers-reduced-motion:reduce){.wave{animation:none;background-position:50% 0}}
+.grip{position:absolute;bottom:-${HANDLE / 2}px;width:${HANDLE}px;height:${HANDLE}px;box-sizing:border-box;display:none;align-items:center;justify-content:center;border-radius:6px;border:1px solid var(--edge);background:var(--chip);color:var(--icon);box-shadow:0 1px 3px rgba(0,0,0,.1)}
+.grip svg{width:12px;height:12px;pointer-events:none}
+.note:hover .grip,.note.editing .grip,.note.moving .grip,.note.active .grip{display:flex}
+.grip:hover{color:var(--select)}
+.move{left:-${HANDLE / 2}px;cursor:grab}
+.size{right:-${HANDLE / 2}px;cursor:nwse-resize}
+.note.moving,.note.moving *{cursor:grabbing}
+.note.sizing,.note.sizing *{cursor:nwse-resize}
+`;
+  // !important on every part: the page's own rules for `html > *` cannot move or show it.
+  const HOST_LOOK = 'all:initial;display:block;position:absolute;left:0;top:0;width:0;height:0;margin:0;padding:0;border:0;overflow:visible;z-index:2147483646;pointer-events:none;transform:none;contain:none;visibility:visible;opacity:1;filter:none'.split(';').map((p) => `${p} !important`).join(';');
+  const SVG_NS = 'http://www.w3.org/2000/svg';
+  const GLYPH = {
+    // the collapsed conversation's pointer (renderer/ui/SidebarIcons.jsx AGENTS_PATH, 24 px drawn at two thirds): the
+    // document's folded chat and a pdf's folded line show the same one
+    chat: 'M2.69 3.13a.33.33 0 0 1 .43-.43l10.67 4.33a.33.33 0 0 1-.04.63l-4.09 1.05a1.33 1.33 0 0 0-.95.96l-1.05 4.08a.33.33 0 0 1-.63.05z',
+    move: 'M8 1.8v12.4M1.8 8h12.4M8 1.8 6.2 3.6M8 1.8l1.8 1.8M8 14.2l-1.8-1.8M8 14.2l1.8-1.8M1.8 8l1.8-1.8M1.8 8l1.8 1.8M14.2 8l-1.8-1.8M14.2 8l-1.8 1.8',
+    size: 'M4.5 11.5l7-7M4.5 11.5V7.8M4.5 11.5h3.7M11.5 4.5H7.8M11.5 4.5v3.7',
+  };
+  function glyph(name, width = 1.5) {
+    const svg = document.createElementNS(SVG_NS, 'svg');
+    for (const [k, v] of [['viewBox', '0 0 16 16'], ['fill', 'none'], ['stroke', 'currentColor'], ['stroke-width', String(width)], ['stroke-linecap', 'round'], ['stroke-linejoin', 'round'], ['aria-hidden', 'true']]) svg.setAttribute(k, v);
+    const path = document.createElementNS(SVG_NS, 'path');
+    path.setAttribute('d', GLYPH[name]);
+    svg.append(path);
+    return svg;
+  }
+  const make = (tag, cls, text) => { const el = document.createElement(tag); if (cls) el.className = cls; if (text != null) el.textContent = text; return el; };
+
+  /** The element the notes are in, made the first time a note is drawn and put back if the page took it out. */
+  function ensureInk() {
+    const html = document.documentElement;
+    if (!html) return false;
+    if (!ink.host) {
+      const host = document.createElement('engelbart-ink');
+      host.style.cssText = HOST_LOOK; // CSSOM, which no style-src refuses
+      const root = host.attachShadow({ mode: 'closed' });
+      try { const sheet = new CSSStyleSheet(); sheet.replaceSync(INK_CSS); root.adoptedStyleSheets = [sheet]; } catch { /* no constructed sheets: unstyled */ }
+      const layer = make('div', 'layer');
+      root.append(layer);
+      Object.assign(ink, { host, root, layer });
+      if (typeof MutationObserver === 'function') new MutationObserver(() => { if (ink.els.size && !ink.host.isConnected && document.documentElement) { document.documentElement.appendChild(ink.host); schedule(); } }).observe(html, { childList: true });
+    }
+    if (!ink.host.isConnected) html.appendChild(ink.host);
+    return true;
+  }
+
+  /** Main's look ({ fileable, current, types }, or a part of it). */
+  function takeLook(value) {
+    if (!value || typeof value !== 'object') return;
+    if (value.types && typeof value.types === 'object') ink.types = value.types;
+    if ('current' in value) ink.current = value.current && typeof value.current === 'object' ? value.current : null;
+    if ('fileable' in value) ink.fileable = value.fileable === true;
+  }
+  /** A note's type for its mark's style on a ground (main's noteType); one from before styles is Caveat in the ink. */
+  function typeOf(style, ground) {
+    const key = style ? `${style.font}-${style.ink}` : 'hand-auto', pair = ink.types && ink.types[key];
+    const got = Array.isArray(pair) ? pair[ground === 'dark' ? 1 : 0] : '';
+    return typeof got === 'string' && got ? got : `font:500 24px/1.2 '${FONT_NAME}','Caveat',cursive;letter-spacing:.2px;color:${ground === 'dark' ? '#f2f2f2' : '#1f2633'}`;
+  }
+  /** Caveat for the notes, once a note is drawn: its bytes from main, added to the page's fonts (FontFace: no fetch, so
+   *  no font-src of the page's applies). The notes are placed again once it is in. */
+  function loadFont() {
+    if (ink.font) return;
+    ink.font = 'loading';
+    ipcRenderer.invoke(CHANNELS.font).then(async (faces) => {
+      for (const one of Array.isArray(faces) ? faces : []) {
+        try {
+          const bytes = one.bytes;
+          const face = new FontFace(FONT_NAME, bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength), { weight: '500', style: 'normal', ...(one.range ? { unicodeRange: one.range } : {}) });
+          await face.load();
+          document.fonts.add(face);
+        } catch { /* that part of it: the fallback's letters */ }
+      }
+      ink.font = 'loaded';
+      fitField();
+      placeNotes();
+    }, () => { ink.font = null; });
+  }
+
+  /** Whether highlight `id` has a note to show: words, answers, Bart at work, or it is being typed in. */
+  const hasNote = (id) => { const m = info.get(id); return !!m && ((ink.editing && ink.editing.id === id) || m.note.trim() !== '' || m.asks.length > 0 || (running.get(id) || []).length > 0); };
+  function noteNode(id) {
+    let held = ink.els.get(id);
+    if (held) return held;
+    const el = make('div', 'note'), words = make('div', 'words'), asks = make('div', 'asks');
+    const move = make('span', 'grip move'), size = make('span', 'grip size');
+    move.append(glyph('move', 1.3)); size.append(glyph('size', 1.4));
+    move.title = 'Move'; size.title = 'Resize';
+    el.dataset.id = id;
+    el.append(words, asks, move, size);
+    ink.layer.append(el);
+    held = { el, words, asks, look: '', place: null };
+    ink.els.set(id, held);
+    return held;
+  }
+  /** A note's words (a leading @bart in blue) or its field, and a line a answer: the chat glyph and its first words; what
+   *  Bart is doing in the wave. */
+  function fill(id, held) {
+    const m = info.get(id);
+    if (ink.editing && ink.editing.id === id) { if (ink.editing.field.parentNode !== held.words) held.words.replaceChildren(ink.editing.field); }
+    else {
+      const parts = noteParts(m.note), nodes = [];
+      if (parts.label) nodes.push(make('span', 'bart', parts.label));
+      if (parts.rest) nodes.push(document.createTextNode(parts.rest));
+      held.words.replaceChildren(...nodes);
+    }
+    const lines = [];
+    for (const a of m.asks) {
+      const line = make('div', 'fold');
+      line.dataset.ask = a.id;
+      line.title = a.title || 'Bart';
+      line.append(glyph('chat', 1.6), make('span', 't', a.title || 'Bart'));
+      lines.push(line);
+    }
+    for (const r of running.get(id) || []) {
+      const line = make('div', r.failed ? 'fold failed' : 'fold run');
+      line.dataset.run = r.askId;
+      line.append(make('span', r.failed ? 't' : 't wave', r.label));
+      lines.push(line);
+    }
+    held.asks.replaceChildren(...lines);
+    held.el.classList.toggle('editing', !!(ink.editing && ink.editing.id === id));
+    held.el.classList.toggle('active', id === focusId);
+  }
+  /** Every note drawn as its mark has it now, and placed. */
+  function drawNotes() {
+    const ids = [...painted.keys()].filter(hasNote);
+    if (!ids.length && !ink.host) return;
+    if (!ensureInk()) return;
+    for (const [id, held] of ink.els) if (!ids.includes(id)) { held.el.remove(); ink.els.delete(id); }
+    for (const id of ids) fill(id, noteNode(id));
+    if (ids.length) loadFont();
+    placeNotes();
+  }
+
+  /** The text column a passage is in (columnIndex), in the document: { left, right, el }. */
+  function columnOf(range, page) {
+    const el = elementOf(range.startContainer);
+    const block = (el && el.closest && el.closest(BLOCKS)) || el;
+    const chain = [];
+    for (let at = block; at && at !== document.body && at !== document.documentElement; at = at.parentElement) chain.push(at);
+    if (!chain.length) return { left: 0, right: page, el: null };
+    const rects = chain.map((one) => one.getBoundingClientRect());
+    const i = columnIndex(rects, page);
+    return { left: rects[i].left + window.scrollX, right: rects[i].right + window.scrollX, el: chain[i] };
+  }
+  /** Each note where it goes (notePlace) and clear of the others (spaceNotes), in its ground's ink. */
+  function placeNotes() {
+    if (!ink.layer || !ink.els.size) return;
+    const html = document.documentElement, page = html.clientWidth, at = origin(), dark = darkCanvas();
+    const sx = window.scrollX, sy = window.scrollY, plan = [];
+    for (const [id, held] of ink.els) {
+      const m = info.get(id), range = painted.get(id);
+      let lines = null;
+      try { lines = range && range.startContainer.isConnected ? lineBoxes([...range.getClientRects()]) : null; } catch { lines = null; }
+      if (!m || !lines) { held.el.style.display = 'none'; held.place = null; continue; }
+      const doc = (b) => ({ left: b.left + sx, top: b.top + sy, width: b.width, height: b.height });
+      const first = doc(lines.first), last = doc(lines.last), col = columnOf(range, page);
+      const column = { left: Math.min(col.left, lines.left + sx), right: Math.max(col.right, lines.right + sx) };
+      const p = notePlace({ first, last, column, page, w: m.w, pos: m.pos });
+      // in a margin, the ground of what holds the column; under the passage, the passage's own
+      const behind = p.side === 'right' || p.side === 'left' ? (col.el && col.el.parentElement) || html : elementOf(range.startContainer);
+      plan.push({ id, held, m, p, first, g: groundAt(behind, dark) });
+    }
+    // widths and type first, then every height read at once, then the tops
+    for (const { id, held, m, p, g } of plan) {
+      const look = typeOf(m.style, g.ground), key = `${look}|${g.rgb.join(',')}`;
+      if (held.look !== key) { held.el.style.cssText = look; held.el.style.setProperty('--paper', `rgb(${g.rgb.join(',')})`); held.look = key; }
+      held.el.classList.toggle('dark', g.ground === 'dark');
+      held.el.classList.toggle('under', p.side === 'under');
+      held.el.classList.toggle('active', id === focusId);
+      held.el.style.display = '';
+      held.el.style.left = `${Math.round(p.x - at.x)}px`;
+      held.el.style.width = `${Math.round(p.w)}px`;
+    }
+    fitField();
+    for (const one of plan) one.h = one.held.el.offsetHeight;
+    // a note under its passage keeps off every highlighted passage, its own and the others' near it
+    const passages = [];
+    if (plan.some((one) => one.p.side === 'under')) {
+      for (const range of painted.values()) {
+        let rects = [];
+        try { rects = [...range.getClientRects()]; } catch { rects = []; }
+        for (const r of rects) if (r.width > 0.5 && r.height > 0.5) passages.push({ x: r.left + sx, w: r.width, top: r.top + sy, h: r.height });
+      }
+    }
+    const tops = spaceNotes(plan.map((one) => ({ id: one.id, x: one.p.x, w: one.p.w, want: one.p.y, h: one.h, fixed: one.p.side === 'moved' })), NOTE_SPACE, passages);
+    for (const one of plan) {
+      const top = tops.get(one.id);
+      one.held.el.style.top = `${Math.round(top - at.y)}px`;
+      one.held.place = { x: one.p.x, y: top, w: one.p.w, side: one.p.side, first: one.first };
+    }
+  }
+  let placeFrame = 0;
+  const placeSoon = () => { if (!placeFrame) placeFrame = requestAnimationFrame(() => { placeFrame = 0; placeNotes(); }); };
+
+  /* typing a note */
+  function fitField() {
+    const field = ink.editing && ink.editing.field;
+    if (!field || !field.isConnected) return;
+    field.style.height = '0px';
+    field.style.height = `${field.scrollHeight}px`;
+  }
+  /** Highlight `id`'s note typed in, `append` put at its end, the caret after it. */
+  function editNote(id, append = '') {
+    const m = info.get(id);
+    if (!m || !ensureInk()) return;
+    if (ink.editing && ink.editing.id !== id) endEdit();
+    if (!ink.editing) {
+      const field = make('textarea', 'field');
+      field.rows = 1;
+      field.spellcheck = false;
+      field.value = m.note || '';
+      ink.editing = { id, field };
+    }
+    const { field } = ink.editing;
+    if (append) { field.value += append; m.note = field.value; saveSoon(id); }
+    drawNotes();
+    try { field.focus({ preventScroll: true }); const n = field.value.length; field.setSelectionRange(n, n); } catch { /* gone */ }
+    focusChanged();
+  }
+  /** The note being typed in left: kept as it is, and drawn. */
+  function endEdit() {
+    const e = ink.editing;
+    if (!e) return;
+    ink.editing = null;
+    const m = info.get(e.id);
+    if (m) { m.note = e.field.value; flushNote(e.id); }
+    try { e.field.blur(); } catch { /* gone */ }
+    drawNotes();
+    focusChanged();
+  }
+  function saveSoon(id) {
+    clearTimeout(ink.timers.get(id));
+    ink.timers.set(id, setTimeout(() => flushNote(id), NOTE_SAVE_MS));
+  }
+  function flushNote(id) {
+    clearTimeout(ink.timers.get(id));
+    ink.timers.delete(id);
+    const m = info.get(id);
+    if (!m || isTemp(id) || ink.sent.get(id) === m.note) return;
+    ink.sent.set(id, m.note);
+    ipcRenderer.send(CHANNELS.patch, { id, note: m.note });
+  }
+  /** The page's text around highlight `id`, as a selection's comes with it, for an @bart asked from its note. */
   function pageTextOf(id) {
     const quote = quotes.get(id);
     if (!quote) return '';
     const map = textMap(textNodes()), at = anchor(map.text, quote);
     return at ? textAround(map.text, at.start, at.end) : '';
   }
-  /** Highlight `id`'s card, under the highlight, its note in it (main reads it from the page's ink). */
-  function openMark(id) {
-    const range = painted.get(id);
-    if (!range) return;
-    clearTimeout(settleTimer); settleTimer = 0;
-    const selection = document.getSelection();
-    offered = { token: `s${(offerSeq += 1)}`, range, text: selection && !selection.isCollapsed ? selection.toString() : '', markId: id };
+  /** @bart from highlight `id`'s note (Enter): main saves the note and asks (views.cjs, as the card asked). */
+  function askFrom(id) {
+    const m = info.get(id), question = m && noteQuestion(m.note);
+    if (!question) return;
+    if (isTemp(id)) { m.askAfter = true; return; } // asked once main has kept it
     let pageText = '';
     try { pageText = pageTextOf(id); } catch { pageText = ''; }
-    ipcRenderer.send(CHANNELS.selectionCard, { ...offerView(), markId: id, pageText });
+    clearTimeout(ink.timers.get(id)); ink.timers.delete(id);
+    ink.sent.set(id, m.note);
+    ipcRenderer.send(CHANNELS.ask, { id, question, note: m.note, pageText });
   }
-  function offer() {
-    clearTimeout(settleTimer); settleTimer = 0;
+
+  /* keeping a selection */
+  /** The selection kept as a highlight in the style of the moment, `note` its first words (the note opened, typed in);
+   *  tinted at once, and named by main once it has kept it. */
+  function keepSelection(got, note) {
+    const id = `new-${(ink.seq += 1)}`;
+    painted.set(id, got.range); quotes.set(id, got.quote);
+    info.set(id, { style: ink.current, note, asks: [], pos: null, w: null, ground: 'light' });
     const selection = document.getSelection();
-    if (!selection || selection.isCollapsed || !selection.rangeCount || editing || isField(document.activeElement) || fieldNode(selection.anchorNode) || fieldNode(selection.focusNode)) { withdraw(); return; }
-    let got = null;
-    try { got = selected(); } catch { got = null; }
-    if (!got || !got.range) { withdraw(); return; }
-    // the same passage again (a click's second selectionchange, a page setting it anew): the card it has stays
-    const same = offered && offered.range.compareBoundaryPoints(Range.START_TO_START, got.range) === 0 && offered.range.compareBoundaryPoints(Range.END_TO_END, got.range) === 0;
-    if (same) { followSoon(); return; }
-    // inside a highlight already kept: that highlight's card, never a second mark for it
-    const held = holdingHighlight(painted, got.range);
-    if (held) { if (offered && offered.markId === held) followSoon(); else openMark(held); return; }
-    offered = { token: `s${(offerSeq += 1)}`, range: got.range, text: selection.toString() };
-    const view = offerView();
-    ipcRenderer.send(CHANNELS.selectionCard, { ...view, quote: got.quote, pageText: got.pageText });
+    if (selection) selection.removeAllRanges();
+    reground();
+    if (note) editNote(id); else focusHighlight(id);
+    ipcRenderer.invoke(CHANNELS.keep, { quote: got.quote, note }).then((mark) => mark, () => null).then((mark) => {
+      if (!painted.has(id)) return;
+      if (!mark || typeof mark.id !== 'string') { forget(id); paint(); drawNotes(); return; }
+      rekey(id, mark, note);
+    });
   }
-  /** The note symbol at (x, y) in the viewport, as last drawn: its highlight's id, or null. */
-  const chipAt = (x, y) => {
-    for (const c of lastChips) if (inRects([{ x: c.x - window.scrollX, y: c.y - window.scrollY, w: c.size, h: c.size }], x, y, CHIP_SLOP)) return c.id;
-    return null;
-  };
-  /** A click's end: on a highlight's text (no selection made, no link) its card; otherwise the selection, if any, offered. */
+  /** A highlight being kept named by main (`mark`, as kept: the same passage kept before is that one, its note first). */
+  function rekey(temp, mark, sent) {
+    const range = painted.get(temp), was = info.get(temp), held = ink.els.get(temp);
+    const twin = painted.has(mark.id);
+    const field = ink.editing && ink.editing.id === temp ? ink.editing.field : null;
+    painted.delete(temp); quotes.delete(temp); info.delete(temp); ink.els.delete(temp);
+    clearTimeout(ink.timers.get(temp)); ink.timers.delete(temp);
+    if (!twin) painted.set(mark.id, range);
+    if (mark.quote) quotes.set(mark.id, mark.quote);
+    if (held) { if (twin) held.el.remove(); else { held.el.dataset.id = mark.id; ink.els.set(mark.id, held); } }
+    if (focusId === temp) focusId = mark.id;
+    if (field) ink.editing = null; // learn() takes main's note as kept
+    learn(mark);
+    const now = info.get(mark.id), kept = now.note, typed = field ? field.value : was.note;
+    now.ground = was.ground;
+    // what was typed is the note; under a note the same passage had before, after it
+    now.note = kept && kept !== sent ? `${kept}\n${typed}`.trim() : typed;
+    if (field) { ink.editing = { id: mark.id, field }; if (field.value !== now.note) field.value = now.note; }
+    paint();
+    drawNotes();
+    flushNote(mark.id);
+    if (was.askAfter) askFrom(mark.id);
+  }
+  function focusHighlight(id) {
+    if (focusId === id) return;
+    focusId = id;
+    paint();
+    for (const [one, held] of ink.els) held.el.classList.toggle('active', one === id);
+  }
+  function removeHighlight(id) {
+    if (!id || isTemp(id)) return;
+    ipcRenderer.send(CHANNELS.remove, id); // ⌘Z (main's) puts it back
+    forget(id);
+    paint();
+    drawNotes();
+  }
+
+  /* the page's events, before the page's own (registered first: this runs before any script of the page's) */
+  const fieldNode = (node) => { const el = elementOf(node); return !!(el && el.closest && el.closest('input,textarea,select,[contenteditable]:not([contenteditable="false"])')); };
+  const onInk = (event) => !!ink.host && event.target === ink.host; // in the notes (the shadow root's events reach the page as its host's)
+  const inkAt = (event) => { const el = ink.root && typeof ink.root.elementFromPoint === 'function' ? ink.root.elementFromPoint(event.clientX, event.clientY) : null; return el && el.closest ? el : null; };
+  /** A settled selection with text, outside any field and the notes, on a page whose ink is kept. */
+  function settledSelection() {
+    if (!ink.fileable || pointerDown) return false;
+    const selection = document.getSelection();
+    if (!selection || selection.isCollapsed || !selection.rangeCount) return false;
+    if (ink.host && (selection.anchorNode === ink.host || selection.focusNode === ink.host)) return false;
+    return !fieldNode(selection.anchorNode) && !fieldNode(selection.focusNode) && String(selection).trim() !== '';
+  }
+  function onKey(event) {
+    if (onInk(event)) {
+      // a key in a note: the note's alone, the page's shortcuts never see it (its default, the typing, still happens)
+      event.stopImmediatePropagation();
+      const e = ink.editing;
+      if (event.type !== 'keydown' || !e || event.isComposing) return;
+      if (event.key === 'Escape') { event.preventDefault(); endEdit(); return; }
+      if (event.key === 'Enter' && !event.shiftKey && !event.metaKey && !event.ctrlKey && !event.altKey && /^\s*@bart(?=\s|$)/i.test(e.field.value)) {
+        event.preventDefault();
+        const m = info.get(e.id);
+        if (!m || !noteQuestion(e.field.value)) return;
+        m.note = e.field.value;
+        const id = e.id;
+        endEdit();
+        askFrom(id);
+      }
+      return;
+    }
+    if (event.type !== 'keydown') return;
+    const action = pageKey({ key: event.key, meta: event.metaKey, ctrl: event.ctrlKey, alt: event.altKey, composing: event.isComposing },
+      { selection: settledSelection(), focused: !!focusId && painted.has(focusId), field: editing || isField(document.activeElement) });
+    if (!action) return;
+    if (action === 'keep' || (action === 'type' && settledSelection())) {
+      let got = null;
+      try { got = selected(); } catch { got = null; }
+      if (!got || !got.range) return; // not this page's text: the key is the page's
+      event.preventDefault(); event.stopImmediatePropagation();
+      const held = holdingHighlight(painted, got.range); // inside a highlight kept already: that one, never a second
+      if (held) { document.getSelection().removeAllRanges(); if (action === 'type') editNote(held, event.key); else focusHighlight(held); return; }
+      keepSelection(got, action === 'type' ? event.key : '');
+      return;
+    }
+    event.preventDefault(); event.stopImmediatePropagation();
+    if (action === 'drop') { const selection = document.getSelection(); if (selection) selection.removeAllRanges(); }
+    else if (action === 'remove') removeHighlight(focusId);
+    else if (action === 'blur') focusHighlight(null);
+    else if (action === 'edit') editNote(focusId);
+    else if (action === 'type') editNote(focusId, event.key);
+  }
+  function onInput(event) {
+    if (!onInk(event)) return;
+    event.stopImmediatePropagation();
+    const e = ink.editing;
+    if (event.type !== 'input' || !e) return;
+    const m = info.get(e.id);
+    if (m) { m.note = e.field.value; saveSoon(e.id); }
+    fitField();
+    placeSoon();
+  }
+  /** Where a note is now from its passage's first line (a `pos`). */
+  const offsetOf = (held) => (held && held.place ? { x: Math.round(held.place.x - held.place.first.left), y: Math.round(held.place.y - held.place.first.top) } : { x: 0, y: 0 });
+  function onDown(event) {
+    if (event.type === 'mousedown') { pointerDown = event.button === 0; down = event.button === 0 ? { x: event.clientX, y: event.clientY } : null; }
+    if (!onInk(event)) {
+      // a press anywhere else: the note being typed is left (kept), the highlight in focus let go (a click on one puts it
+      // back, on the press's end)
+      if (event.type === 'mousedown' && event.button === 0) { if (ink.editing) endEdit(); if (focusId) focusHighlight(null); }
+      return;
+    }
+    event.stopImmediatePropagation();
+    if (event.type !== 'mousedown') return;
+    pointerDown = false;
+    if (event.button !== 0) return;
+    const el = inkAt(event), note = el && el.closest('.note'), id = note && note.dataset.id, held = id && ink.els.get(id);
+    if (!held || isTemp(id)) return;
+    if (el.closest('.field')) return; // the caret goes where it was pressed
+    event.preventDefault(); // no selection starts in the page from a note
+    if (ink.editing && ink.editing.id !== id) endEdit();
+    const fold = el.closest('[data-ask],[data-run]');
+    const kind = el.closest('.grip.move') ? 'move' : el.closest('.grip.size') ? 'size' : 'press';
+    ink.press = { id, kind, from: { x: event.clientX, y: event.clientY }, start: offsetOf(held), w: held.place ? held.place.w : NOTE_W, fold: fold ? { ask: fold.dataset.ask || null, run: fold.dataset.run || null } : null };
+    if (kind === 'size') info.get(id).pos = ink.press.start; // resized, it stays where it is and grows to the right
+    if (kind !== 'press') held.el.classList.add(kind === 'move' ? 'moving' : 'sizing');
+  }
+  function onMove(event) {
+    const p = ink.press;
+    if (!p) return;
+    event.stopImmediatePropagation();
+    event.preventDefault();
+    const dx = event.clientX - p.from.x, dy = event.clientY - p.from.y, m = info.get(p.id), held = ink.els.get(p.id);
+    if (!m || !held) return;
+    if (p.kind === 'press') {
+      if (Math.abs(dx) <= PRESS_MOVE && Math.abs(dy) <= PRESS_MOVE) return;
+      p.kind = 'move'; // a press on the words that moves is a move
+      held.el.classList.add('moving');
+    }
+    if (p.kind === 'move') m.pos = { x: Math.round(p.start.x + dx), y: Math.round(p.start.y + dy) };
+    else m.w = Math.round(clampTo(p.w + dx, NOTE_MIN, NOTE_MAX));
+    placeSoon();
+  }
+  function onUp(event) {
+    const p = ink.press;
+    if (p || onInk(event)) event.stopImmediatePropagation();
+    if (event.type === 'mouseup' && event.button === 0) pointerDown = false;
+    if (!p || event.type !== 'mouseup' || event.button !== 0) return;
+    ink.press = null;
+    const held = ink.els.get(p.id), m = info.get(p.id);
+    if (held) held.el.classList.remove('moving', 'sizing');
+    if (!m) return;
+    if (p.kind === 'press') {
+      // a click: on an answer's line its exchange (main's popup), else the note is typed in
+      if (p.fold) ipcRenderer.send(CHANNELS.open, { id: p.id, askId: p.fold.ask || p.fold.run });
+      else editNote(p.id);
+      return;
+    }
+    ipcRenderer.send(CHANNELS.patch, p.kind === 'move' ? { id: p.id, pos: m.pos } : { id: p.id, w: m.w, pos: m.pos });
+    placeNotes();
+  }
+  for (const name of ['keydown', 'keyup', 'keypress']) window.addEventListener(name, onKey, true);
+  for (const name of ['beforeinput', 'input', 'compositionstart', 'compositionupdate', 'compositionend', 'paste', 'copy', 'cut', 'select', 'selectstart']) window.addEventListener(name, onInput, true);
+  for (const name of ['mousedown', 'pointerdown', 'touchstart', 'dblclick', 'auxclick', 'contextmenu']) window.addEventListener(name, onDown, true);
+  window.addEventListener('mousemove', onMove, true);
+  for (const name of ['mouseup', 'pointerup', 'click']) window.addEventListener(name, onUp, true);
+  ipcRenderer.on(CHANNELS.look, (_event, value) => takeLook(value));
+  // what Bart is doing on each mark ([{ markId, askId, label, failed }]): its note says so, in the wave
+  ipcRenderer.on(CHANNELS.running, (_event, list) => takeRunning(list));
+  function takeRunning(list) {
+    const was = new Set(running.keys());
+    running.clear();
+    for (const r of Array.isArray(list) ? list.slice(0, 500) : []) {
+      if (!r || typeof r.markId !== 'string' || typeof r.askId !== 'string') continue;
+      if (!running.has(r.markId)) running.set(r.markId, []);
+      running.get(r.markId).push({ askId: r.askId, label: String(r.label || 'Bart · Thinking').slice(0, 200), failed: r.failed === true });
+    }
+    if (running.size || was.size) drawNotes();
+  }
+
+  /** A click's end (2026-11-11): on a highlight's tinted text (no selection made, no link or control) that highlight is in
+   *  focus, for Backspace to remove or a key to write its note. */
   function clicked(event, from) {
     const selection = document.getSelection();
     const plain = from && event.button === 0 && event.detail <= 1 && !event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey && Math.abs(event.clientX - from.x) <= CLICK_SLOP && Math.abs(event.clientY - from.y) <= CLICK_SLOP;
-    const target = event.target && event.target.nodeType === 1 ? event.target : event.target && event.target.parentElement;
-    if (plain && (!selection || selection.isCollapsed) && painted.size && !(target && target.closest && target.closest('a[href],button,input,textarea,select,label,summary'))) {
-      let id = null;
-      try { id = highlightAt([...painted].map(([one, range]) => ({ id: one, rects: [...range.getClientRects()] })), event.clientX, event.clientY); } catch { id = null; }
-      if (id) { openMark(id); return; }
-    }
-    offer();
+    const target = elementOf(event.target);
+    if (!plain || (selection && !selection.isCollapsed) || !painted.size || (target && target.closest && target.closest('a[href],button,input,textarea,select,label,summary'))) return;
+    let id = null;
+    try { id = highlightAt([...painted].map(([one, range]) => ({ id: one, rects: [...range.getClientRects()] })), event.clientX, event.clientY); } catch { id = null; }
+    if (id) focusHighlight(id);
   }
-  window.addEventListener('mousedown', (event) => {
-    pointerDown = event.button === 0;
-    down = event.button === 0 ? { x: event.clientX, y: event.clientY } : null;
-    // a note's symbol: its highlight's card, and the press goes no further into the page (a link under it stays put). A
-    // box's edge or handle never comes here (its press is stopped), so what `swallow` says now is a press before this one's.
-    swallow = false;
-    const chip = event.button === 0 && lastChips.length ? chipAt(event.clientX, event.clientY) : null;
-    withdraw();
-    if (!chip) return;
-    stop(event);
-    swallow = true;
-    pointerDown = false;
-    openMark(chip);
-  }, true);
   window.addEventListener('mouseup', (event) => {
     if (event.button !== 0) return;
-    pointerDown = false;
-    if (swallow || drag) return; // a box's edge or handle, or a symbol: no selection was made
+    if (swallow || drag) return; // a box's edge or handle: no selection was made
     const from = down;
     down = null;
     setTimeout(() => clicked(event, from), 0); // the selection as the press left it (a double or triple click's too)
   }, true);
-  document.addEventListener('selectionchange', () => {
-    if (pointerDown) return;
-    const selection = document.getSelection();
-    // nothing selected: a selection's card goes (a highlight's opened by a click has no selection to lose)
-    if (!selection || selection.isCollapsed) { if (!offered || offered.text) withdraw(); return; }
-    // changed by keys (⇧ and an arrow, ⌘A): the card for what it was goes now, the new one once it settles
-    if (offered && selection.toString() !== offered.text) withdraw();
-    clearTimeout(settleTimer);
-    settleTimer = setTimeout(offer, SELECTION_SETTLE_MS);
+  window.addEventListener('blur', () => {
+    pointerDown = false;
+    const p = ink.press;
+    if (p) { ink.press = null; const held = ink.els.get(p.id); if (held) held.el.classList.remove('moving', 'sizing'); }
   });
-  // main closed the card (Cancel, Esc, Save): the passage is not offered any more, so selecting it again opens one again
-  ipcRenderer.on(CHANNELS.cardGone, (_event, token) => { if (offered && offered.token === token) offered = null; });
-  document.addEventListener('scroll', followSoon, { capture: true, passive: true });
-  window.addEventListener('resize', followSoon);
-  window.addEventListener('blur', () => { pointerDown = false; });
-  window.addEventListener('pagehide', withdraw);
+  // leaving the page: what was typed is kept
+  window.addEventListener('pagehide', () => { endEdit(); for (const id of [...ink.timers.keys()]) flushNote(id); });
 
-  const load = () => ipcRenderer.invoke(CHANNELS.marks).then((marks) => {
+  // the page's marks, and how notes look here (2026-11-11: main's `look`, asked alongside)
+  const load = () => Promise.all([ipcRenderer.invoke(CHANNELS.marks), ipcRenderer.invoke(CHANNELS.look).catch(() => null)]).then(([marks, look]) => {
+    takeLook(look);
+    if (look && Array.isArray(look.running) && look.running.length) takeRunning(look.running); // asked before this page loaded
     const list = Array.isArray(marks) ? marks : [];
     waiting = place(list);
     watchRoot();
     setBoxes(list);
     focusChanged();
+    drawNotes();
+    watchScheme();
   }, () => {});
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', load, { once: true }); else void load();
   // text a page writes after its document has loaded: what was not found is looked for once more
-  window.addEventListener('load', () => { setTimeout(() => { if (waiting.length) waiting = place(waiting); for (const held of boxes.values()) if (!held.el) held.how = 'none'; schedule(); }, 0); }, { once: true });
+  window.addEventListener('load', () => { setTimeout(() => { if (waiting.length) { waiting = place(waiting); drawNotes(); } for (const held of boxes.values()) if (!held.el) held.how = 'none'; schedule(); }, 0); }, { once: true });
 }
 
 if (typeof window !== 'undefined' && typeof document !== 'undefined' && typeof require === 'function') runInPage();
-else if (typeof module === 'object' && module && module.exports) module.exports = { CHANNELS, HIGHLIGHT, SECTION, SECTION_MAX, SECTION_WAIT, findWords, matchWords, sectionEnd, CONTEXT, MAX_EXACT, MAX_AFFIX, PAGE_TEXT, BOX_TEXT, EDGE, HANDLES, HANDLE_HIT, MIN_BOX, CURSORS, EDGE_CURSOR, LIVE_RESIZE, VISIBILITY, SELECTION_SETTLE_MS, selectionBoxes, CHIP, CHIP_SLOP, MAX_CHIPS, CLICK_SLOP, inRects, highlightAt, holdingHighlight, symbolPlace, textMap, rangeOf, snapWords, quoteOf, textAround, anchor, alike, chooseAnchor, fractionsOf, placeIn, sameElement, refind, boxAt, handleAt, cursorFor, resizeRect, shows };
+else if (typeof module === 'object' && module && module.exports) module.exports = { CHANNELS, HIGHLIGHT, PAINT, SECTION, SECTIONS, MAX_SECTIONS, SECTION_MAX, SECTION_WAIT, findWords, matchWords, sectionEnd, CONTEXT, MAX_EXACT, MAX_AFFIX, PAGE_TEXT, BOX_TEXT, EDGE, HANDLES, HANDLE_HIT, MIN_BOX, CURSORS, EDGE_CURSOR, LIVE_RESIZE, VISIBILITY, CLICK_SLOP, inRects, highlightAt, holdingHighlight, textMap, rangeOf, snapWords, quoteOf, textAround, anchor, alike, chooseAnchor, fractionsOf, placeIn, sameElement, refind, boxAt, handleAt, cursorFor, resizeRect, shows, NOTE_W, NOTE_MIN, NOTE_MAX, NOTE_GAP, NOTE_EDGE, NOTE_SPACE, UNDER_GAP, COLUMN_SHARE, PRESS_MOVE, HANDLE, FONT_NAME, lineBoxes, colorOf, groundOfRgb, groundBehind, columnIndex, notePlace, spaceNotes, pageKey, noteParts, noteQuestion, paintName };

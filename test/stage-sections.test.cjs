@@ -789,3 +789,125 @@ test.describe('the Stage\'s tab strip with many tabs', () => {
     assert.equal(named(again, 'setStage').pop()[2].active, 0, 'C in front');
   });
 });
+
+/* ------------------------------------------------- Stage: every guide's sections, and the sliders menu (2026-11-11) */
+
+// A source's sections are main's (every @discover guide's: main/store/guide-sections.cjs), whatever opened it; shown, a
+// pdf's viewer is given them all and a page is sent them; × in the Sections menu hides them for the source, and the
+// sliders button in the address field shows them again and picks the style of the source's new annotations.
+test.describe('the Stage: every guide\'s sections and the annotation menu', () => {
+  test.afterEach(() => {
+    for (const name of ['window', 'requestAnimationFrame', 'ResizeObserver', 'MutationObserver']) delete globalThis[name];
+    globalThis.document = { baseURI: 'file:///app/index.html' };
+  });
+  const ACADEMIC = { font: 'serif', ink: 'auto', highlight: 'yellow', highlightStyle: 'flat' };
+  const LIGHT = { font: 'sans', ink: 'grey', highlight: 'yellow', highlightStyle: 'underline' };
+  const WHERE = { rowId: null, url: `file://${PAPER}` };
+  const twice = async (s) => { await s.settle(); await s.settle(); }; // opened, then main's answers for what it shows
+  const sliders = (s) => findAll(s.tree, (p) => p['data-annotation-button'] != null)[0] || null;
+  const openMenu = (s) => { sliders(s).props.onClick({ currentTarget: { getBoundingClientRect: () => ({ right: 600, bottom: 80 }) } }); s.rerender(); return s.one('AnnotationMenu'); };
+  /** A Stage whose main has `sections` for every source and keeps settings as main would (one source here). */
+  const withMain = (sections, more = {}) => {
+    const asked = [], kept = { style: ACADEMIC, own: true, sectionsHidden: false };
+    const api = {
+      guideSections: async (projectId, where) => { asked.push([projectId, where]); return sections; },
+      annotationSettings: async () => ({ ...kept }),
+      setSectionsHidden: async (where, hidden) => { asked.push(['hidden', where, hidden]); kept.sectionsHidden = hidden; return { ...kept }; },
+      setAnnotationStyle: async (where, style) => { asked.push(['style', where, style]); Object.assign(kept, { style, own: true }); return { ...kept }; },
+      ...more,
+    };
+    return { api, asked, kept };
+  };
+
+  test('a pdf opened with no link: the viewer is given every guide\'s sections and the source\'s style; the Sections menu lists them, none in front', async () => {
+    const main = withMain(SECTIONS);
+    const s = stage({ api: main.api });
+    s.open(PAPER);
+    await twice(s); // opened, then main's answers for what it shows
+    assert.deepEqual(main.asked, [['p1', WHERE]], 'asked for the pdf, by its address, from this project');
+    const view = s.paper();
+    assert.deepEqual([view.props.sections, view.props.annotationStyle], [SECTIONS, ACADEMIC]);
+    const menu = s.one('SectionsMenu');
+    assert.deepEqual([menu.props.sections, menu.props.active], [SECTIONS, -1]);
+    menu.props.onPick(1);
+    s.rerender();
+    assert.deepEqual(s.asked, [['showSection', SECTIONS[1].find, SECTIONS[1].to]]);
+  });
+
+  test('× hides them for the source (main keeps it); the sliders menu shows them again, its switch and its counts as main says', async () => {
+    const main = withMain(SECTIONS);
+    const s = stage({ api: main.api });
+    s.open(link(SECTIONS[0].find, SECTIONS[0].to), { sections: [SECTIONS[0]] });
+    await twice(s);
+    s.paper().props.onTarget(SECTIONS[0].find, { matches: 1, active: 1 });
+    s.rerender();
+    assert.deepEqual([s.one('SectionsMenu').props.sections, s.one('SectionsMenu').props.active], [SECTIONS, 0], 'main\'s with the clicked one, in front');
+    s.one('SectionsMenu').props.onClose();
+    await twice(s);
+    assert.deepEqual(main.asked.slice(1), [['hidden', WHERE, true]]);
+    assert.deepEqual(s.asked, [['clearSection']], 'the tint goes');
+    assert.equal(s.one('SectionsMenu'), null);
+    assert.equal(s.paper().props.sections, null, 'the viewer tints none');
+    const menu = openMenu(s);
+    assert.ok(menu, 'the sliders button opens its menu');
+    assert.deepEqual([menu.props.sections, menu.props.settings.sectionsHidden, menu.props.at], [2, true, { x: 600, y: 80 }]);
+    menu.props.onSections(true);
+    await twice(s);
+    assert.deepEqual(main.asked.slice(-1), [['hidden', WHERE, false]]);
+    assert.deepEqual(s.asked.slice(-1), [['showSection', SECTIONS[0].find, SECTIONS[0].to]], 'the one in front is shown again');
+    assert.deepEqual(s.paper().props.sections, SECTIONS);
+    assert.ok(s.one('SectionsMenu'));
+    s.one('AnnotationMenu').props.onStyle(LIGHT);
+    await twice(s);
+    assert.deepEqual(main.asked.slice(-1), [['style', WHERE, LIGHT]]);
+    assert.deepEqual(s.paper().props.annotationStyle, LIGHT, 'the viewer stamps it on marks made from now on');
+    s.one('AnnotationMenu').props.onClose();
+    s.rerender();
+    assert.equal(s.one('AnnotationMenu'), null);
+  });
+
+  test('a change from another window lands on the tab holding the source; a document changed reads the sections again', async () => {
+    let sections = [SECTIONS[0]];
+    const main = withMain(null, { guideSections: async () => sections });
+    const s = stage({ api: main.api });
+    s.open(PAPER);
+    await twice(s); // opened, then main's answers for what it shows
+    assert.deepEqual(s.paper().props.sections, [SECTIONS[0]]);
+    Object.assign(main.kept, { style: LIGHT, sectionsHidden: true }); // another window changed it in main
+    s.on.onAnnotationSettings({ where: { url: `file://${PAPER}` }, settings: { style: LIGHT, own: true, sectionsHidden: true } });
+    await twice(s);
+    assert.deepEqual([s.paper().props.annotationStyle, s.paper().props.sections], [LIGHT, null]);
+    s.on.onAnnotationSettings({ where: { url: 'https://elsewhere.org/a.pdf' }, settings: { style: ACADEMIC, own: true, sectionsHidden: false } });
+    s.rerender();
+    assert.deepEqual(s.paper().props.annotationStyle, LIGHT, 'another source\'s: nothing');
+    sections = SECTIONS;
+    main.kept.sectionsHidden = false;
+    s.on.onAnnotationSettings({ where: WHERE, settings: { ...main.kept } });
+    s.on.onDocChanged({ projectId: 'p1', key: 'ws:w1', text: '', revision: 2 });
+    await new Promise((resolve) => setTimeout(resolve, 700));
+    await twice(s);
+    assert.deepEqual(s.paper().props.sections, SECTIONS, 'read again once the documents were still');
+  });
+
+  test('a page is sent its sections once loaded, [] when hidden; no sliders button on a blank tab or while the address is typed', async () => {
+    globalThis.ResizeObserver = class { observe() {} disconnect() {} };
+    globalThis.MutationObserver = class { observe() {} disconnect() {} };
+    const slot = { getBoundingClientRect: () => ({ left: 0, top: 0, right: 800, bottom: 600, width: 800, height: 600 }), parentElement: null };
+    const PAGE_SECTION = { label: 'Learning', find: WORDS, to: '' };
+    const sent = [];
+    const main = withMain([PAGE_SECTION], { browserSections: async (...args) => { sent.push(args); return true; } });
+    const s = stage({ nodes: { 'data-browser-slot': slot }, api: main.api });
+    assert.equal(sliders(s), null, 'a blank tab');
+    s.open(ESSAY);
+    await twice(s);
+    const id = opened(s);
+    assert.deepEqual(sent, [], 'nothing before it has loaded');
+    loaded(s, id);
+    await twice(s);
+    assert.deepEqual(sent, [[id, [PAGE_SECTION]]]);
+    assert.deepEqual(main.asked[0], ['p1', { rowId: null, url: ESSAY }]);
+    openMenu(s).props.onSections(false);
+    await twice(s);
+    assert.deepEqual(sent.slice(-1), [[id, []]], 'hidden: none tinted');
+  });
+});

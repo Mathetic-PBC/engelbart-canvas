@@ -14,8 +14,8 @@ import { hasTag, isNote } from '../model/kind.js';
 import { nextUntitled } from '../model/names.js';
 import { OPEN_IN_BROWSER } from '../model/address.js';
 import { adoptSession, dropSession, SHOW_TERMINAL } from '../terminal/sessions.js';
-import { letGoNotes, mentionRows, mentionedIds, pickedChanges, ZOTERO_ROW } from '../model/rail.js';
-import { useBodies } from '../workspace/useBodies.js';
+import { letGoNotes, mentionRows, mentionedIds, pickedChanges, contentHolds, ZOTERO_ROW } from '../model/rail.js';
+import { useAskedSearch } from '../workspace/useContentSearch.js';
 import { useFolderFiles } from '../workspace/useFolderFiles.js';
 import { useZoteroStatus, useZoteroFinding, useZoteroWaiting } from '../workspace/useZoteroStatus.js';
 import { zoteroChipAction } from '../model/zotero.js';
@@ -1562,11 +1562,16 @@ export default function Workspace({ tree, library, initialWorkspaceId, initialTa
   // What the project's things say, asked for while the menu is open (MATH-29): a pdf, a note or a workspace is found by a
   // phrase inside it too.
   const [mentionOpen, setMentionOpen] = React.useState(false);
-  const mentionBodies = useBodies(project.id, mentionOpen);
-  const mentionItems = React.useCallback(
-    (query) => mentionRows({ query, library: findable, page: pageKnown ? openPage : null, pageRow: pageKnown ? pageKnown.row : null, workspaces: mentionSpaces, hereId: topic ? topic.id : null, bodies: mentionBodies, zotero: zoteroOn, here: railIds }),
-    [findable, openPage, pageKnown, mentionSpaces, topic, mentionBodies, zoteroOn, railIds],
-  );
+  // Since 2026-11-11 the main process's search (store/search.cjs) for what is typed after the @: the whole library's things,
+  // by their names with a typo, their notes and their text, whichever project holds them.
+  const [mentionBodies, askMention] = useAskedSearch(project.id, mentionOpen);
+  // `mentionItems.holds(query)`: whether the search's answer keeps the menu open past a space (model/rail.js contentHolds),
+  // carried on the function so every editor that is given the list has it.
+  const mentionItems = React.useMemo(() => {
+    const rows = (query) => { askMention(query); return mentionRows({ query, library: findable, page: pageKnown ? openPage : null, pageRow: pageKnown ? pageKnown.row : null, workspaces: mentionSpaces, hereId: topic ? topic.id : null, bodies: mentionBodies, zotero: zoteroOn, here: railIds }); };
+    rows.holds = (query) => contentHolds(mentionBodies, query);
+    return rows;
+  }, [findable, openPage, pageKnown, mentionSpaces, topic, mentionBodies, askMention, zoteroOn, railIds]);
   // A mentioned workspace's peek (workspace/WorkspacePeek.jsx): the tree, state.json's agents and recent edits, and its
   // document as open here (unsaved words included) or as saved.
   const peekRef = React.useRef(null);

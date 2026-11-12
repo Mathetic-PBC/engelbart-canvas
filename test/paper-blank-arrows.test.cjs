@@ -35,7 +35,7 @@ const { default: PaperView } = loadView();
 
 /* ------------------------------------------------------------------------------------------------ a fake DOM */
 
-const cardHeight = (el) => 44 + el.children.filter((c) => c.dataset.ask != null).length * 120;
+const cardHeight = (el) => 44 + el.children.filter((c) => c.dataset.thread != null).length * 24; // its note, and a folded exchange's line (2026-11-11)
 const camel = (name) => name.replace(/-([a-z])/g, (_, c) => c.toUpperCase());
 function styleOf() {
   const style = { setProperty(k, v) { style[k] = v; } };
@@ -324,7 +324,8 @@ test('a highlight\'s note starting with @bart shows the label, both shown and in
   assert.equal(ta.style.color, 'transparent', 'the field\'s own text is transparent');
   assert.equal(ta.style.caretColor, '#1f2633', 'its caret is not');
   assert.equal(ink.style.pointerEvents, 'none');
-  assert.match(ink.innerHTML, /^<span data-agent="bart"[\s\S]*<\/span><\/span> why\?$/);
+  // in the note's own type since 2026-11-11 (no label drawn over it): one span, blue
+  assert.match(ink.innerHTML, /^<span data-agent="bart" style="color:#0070f3">@bart<\/span> why\?$/);
   ta.value = '@bart why? see @[P](lib:x)'; ta.oninput();
   assert.match(ink.innerHTML, / why\? see @\[P\]\(lib:x\)$/, 'kept as typed while typing');
   ta.value = 'no agent'; ta.oninput();

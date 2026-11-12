@@ -4997,14 +4997,23 @@ export default class DocEditor extends React.Component {
         return { found: f, browse: b };
       }
     }
-    return { found: mentionAt(text, caret, (query) => this.namesHold(query)), browse: null };
+    // its @ at the start of the line or after a space: an address (`me@host wrote …`) is not a search of what things say
+    return { found: mentionAt(text, caret, (query) => this.namesHold(query, /(?:^|\s)$/.test(text.slice(0, Math.max(0, caret - query.length - 1))))), browse: null };
   }
   // Whether a name the @ menu offers holds `query`, spaces and all (doc.js mentionAt): a library row's or a workspace's,
   // never an agent's, so `@Bart why` is still a question.
-  namesHold(query) {
+  // Since 2026-11-11 also what the search found in what is known about a thing or in the person's notes on it
+  // (`mentionItems.holds`, model/rail.js contentHolds: `@irene hou`, `@beyond the desk`), when the @ stands free (`free`)
+  // and its first word is no agent's name.
+  namesHold(query, free = false) {
     const q = String(query || '').toLowerCase();
     const rows = this.props.mentionItems ? this.props.mentionItems(q) : this.props.mentionable || [];
-    return rows.some((r) => r && r.kind !== 'verb' && r.type !== 'chat' && String(r.name || '').toLowerCase().includes(q));
+    if (rows.some((r) => r && r.kind !== 'verb' && r.type !== 'chat' && String(r.name || '').toLowerCase().includes(q))) return true;
+    const holds = free && this.props.mentionItems && this.props.mentionItems.holds;
+    if (typeof holds !== 'function') return false;
+    const first = q.trim().split(/\s+/)[0] || '';
+    const agent = this.props.mentionItems(first).some((r) => r && (r.kind === 'verb' || r.type === 'chat') && String(r.name || '').toLowerCase() === first);
+    return !agent && holds(q) && rows.some((r) => r && r.kind !== 'verb' && r.type !== 'chat');
   }
   // The keyboard's row for a menu just read: in a folder its first entry, else the top.
   mentionStart(m, browse) { return browse ? firstPick(folderRows({ browse, listing: browse.listing, query: (m.query || '').toLowerCase() })) : 0; }

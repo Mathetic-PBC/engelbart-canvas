@@ -6,6 +6,7 @@ const BOX = require('./boxes.cjs');
 const LAYER = require('./box-layer-preload.cjs');
 const CARD = require('./box-card-preload.cjs');
 const SEL = require('../../shared/selection-card.cjs');
+const STYLE = require('../../shared/annotation-style.cjs');
 const { assertTrustedRenderer } = require('../ipc-validation.cjs');
 const OVERLEAF = require('../overleaf/editor.cjs');
 
@@ -72,6 +73,17 @@ const OVERLEAF = require('../overleaf/editor.cjs');
 // the open file read live from one (readOverleaf): a script run in the page's main world with executeJavaScript, which
 // reads CodeMirror's state (the preload's isolated world cannot see the page's objects, and the DOM holds only the lines
 // in view). Within OVERLEAF.READ_TIMEOUT_MS or not at all; nothing is kept here.
+// Web annotations like a pdf's (Hudson, 2026-11-11; page-preload.cjs says how the page draws them): no card on a
+// selection (the selection's card of 2026-10-18 is gone, and the highlight's note symbol); every note is drawn in the page
+// itself, beside its passage. Main keeps what the page asks it to (`keep`, `patch`, `remove`), stamps a new mark with the
+// style its source's new marks get (`pageMarks.style`, store/annotation-settings.cjs; a mark keeps it for good, one from
+// before has none and is drawn as it always was), computes how a style looks (MARK_CSS, pageTypes, from
+// shared/annotation-style.cjs: one source of truth) and gives the page Caveat's bytes (caveatFaces). @bart from a note goes
+// to the Stage as a box's card's did (`browser:box-ask`), and what runs comes back (setBoxAsks) for the page to show in
+// its wave. A click on an answer's line opens the card view as a popup over the page (`card` in mode 'thread'): the
+// whole exchange, in the note's type; Escape or a click outside closes it. `styleChanged` (annotationSettingsChanged)
+// gives every open page the style its next marks get. A guide's suggested sections (`sections`, browser:sections) are
+// tinted on the page, again after it navigates within its document or reloads.
 
 const fs = require('node:fs');
 const os = require('node:os');
@@ -106,8 +118,76 @@ const PAGE_PRELOAD_ID = 'engelbart-page';
 // A web highlight (2026-10-18, David's picture): a soft yellow with a thin yellow line under each of its lines (until then
 // the PDF's blue). An author sheet: Chromium leaves ::highlight() out of a user one (cssOrigin 'user' paints nothing,
 // checked 2026-10-06 on Electron 44). !important, so a page's own rule for the name wins only with !important of its own.
+// Since 2026-11-11 that is a mark from before styles (no `style`); one in focus (a click on it) is a little stronger.
 const MARK_LOOK = 'background-color:rgba(255,214,0,.22);text-decoration-line:underline;text-decoration-style:solid;text-decoration-color:rgba(240,190,0,.9);text-decoration-thickness:2px;text-underline-offset:3px';
-const MARK_CSS = `::highlight(${PAGE.HIGHLIGHT}){${MARK_LOOK.split(';').map((p) => `${p} !important`).join(';')}}::highlight(${PAGE.SECTION}){background-color:rgba(255,196,0,.13) !important}`; // a guide's section as a pdf's (PaperView)
+const important = (decls) => decls.split(';').filter(Boolean).map((p) => `${p} !important`).join(';');
+/**
+ * A styled highlight's paint (2026-11-11, STYLE.highlightPaint) on `ground`, as declarations: a band (`fill`), and for an
+ * underline its line. A 'marker' is a flat band here: a CSS Custom Highlight paints only a background and text
+ * decorations, never the pdf's hand-drawn zigzag. `focus`: the band stronger by the paint's focus alpha.
+ */
+function paintCss(style, ground, focus = false) {
+  const p = STYLE.highlightPaint(style, ground), parts = [];
+  const fill = focus ? Math.min(0.85, Math.round((p.fill + p.focus) * 100) / 100) : p.fill;
+  if (fill > 0) parts.push(`background-color:${STYLE.rgba(p.rgb, fill)}`);
+  if (p.kind === 'underline') parts.push(`text-decoration-line:underline;text-decoration-style:solid;text-decoration-color:${STYLE.rgba(p.rgb, p.line)};text-decoration-thickness:2px;text-underline-offset:3px`);
+  return important(parts.join(';'));
+}
+// One rule for every colour, kind, ground and focus there is (5 × 3 × 2 × 2): the page picks the name (PAGE.paintName).
+const STYLED_CSS = STYLE.HIGHLIGHTS.flatMap((h) => STYLE.HIGHLIGHT_STYLES.flatMap((k) => ['light', 'dark'].flatMap((ground) => [false, true].map((focus) => {
+  const style = { highlight: h.id, highlightStyle: k.id };
+  return `::highlight(${PAGE.paintName(style, ground, focus)}){${paintCss(style, ground, focus)}}`;
+})))).join('');
+const MARK_CSS = `::highlight(${PAGE.HIGHLIGHT}){${important(MARK_LOOK)}}::highlight(${PAGE.HIGHLIGHT}-focus){${important(MARK_LOOK.replace('.22)', '.4)'))}}`
+  + `::highlight(${PAGE.SECTION}){background-color:rgba(255,196,0,.13) !important}` // a guide's section as a pdf's (PaperView)
+  + `::highlight(${PAGE.SECTIONS}){background-color:rgba(255,196,0,.07) !important}` // every section a guide suggested, lighter
+  + STYLED_CSS;
+/** A note's type for every font and ink (STYLE.noteType), [on a light ground, on a dark one], keyed `<font>-<ink>`, with
+ *  Caveat under the name the page knows it by (caveatFaces). */
+const PAGE_TYPES = Object.freeze(Object.fromEntries(STYLE.FONTS.flatMap((f) => STYLE.INKS.map((i) => [`${f.id}-${i.id}`, ['light', 'dark'].map((ground) => STYLE.noteType({ font: f.id, ink: i.id }, ground).replace("'Caveat'", `'${PAGE.FONT_NAME}','Caveat'`))]))));
+// Caveat for notes in a page (2026-11-11): its latin and latin-ext faces, from the build's assets (a package has no
+// @fontsource in node_modules) or else the checkout's node_modules, with the unicode ranges @fontsource gives them.
+const CAVEAT = [
+  ['caveat-latin-500-normal', 'U+0000-00FF,U+0131,U+0152-0153,U+02BB-02BC,U+02C6,U+02DA,U+02DC,U+0304,U+0308,U+0329,U+2000-206F,U+20AC,U+2122,U+2191,U+2193,U+2212,U+2215,U+FEFF,U+FFFD'],
+  ['caveat-latin-ext-500-normal', 'U+0100-02BA,U+02BD-02C5,U+02C7-02CC,U+02CE-02D7,U+02DD-02FF,U+0304,U+0308,U+0329,U+1D00-1DBF,U+1E00-1E9F,U+1EF2-1EFF,U+2020,U+20A0-20AB,U+20AD-20C0,U+2113,U+2C60-2C7F,U+A720-A7FF'],
+];
+let caveat = null;
+/** [{ bytes (Uint8Array), range }]: Caveat's faces, read once. */
+function caveatFaces(assets = path.join(__dirname, '../../../dist/assets')) {
+  if (caveat) return caveat;
+  const out = [];
+  let files = [];
+  try { files = fs.readdirSync(assets); } catch { files = []; }
+  for (const [name, range] of CAVEAT) {
+    const built = files.find((f) => f.startsWith(`${name}-`) && f.endsWith('.woff2'));
+    let file = built ? path.join(assets, built) : null;
+    if (!file) { try { file = require.resolve(`@fontsource/caveat/files/${name}.woff2`); } catch { file = null; } }
+    if (!file) continue;
+    try { const buf = fs.readFileSync(file); out.push({ bytes: new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength), range }); } catch { /* that face: the fallback's letters */ }
+  }
+  caveat = out;
+  return out;
+}
+const NOTE_MAX = 20000; // a note's characters, at most
+const TITLE_MAX = 90; // an answer's line in its note: about this many characters, cut at a word
+/** An answer's line in its note (2026-11-11): its first words (links as their words, citations and marks left out), else
+ *  its question. */
+function askTitle(ask) {
+  const plain = (text) => String(text || '').replace(/[ \t]?\[[^\]\n]*\]\([^)\n]*[#&]cite=[^)\n]*\)/g, '').replace(/\[([^\]\n]+)\]\([^)\n]+\)/g, '$1').replace(/[*_`~]+/g, '').replace(/^\s*(?:#{1,6}|[-•]|\d+\.)\s+/gm, '');
+  const line = (text) => plain(text).split('\n').map((one) => one.replace(/\s+/g, ' ').trim()).find(Boolean) || '';
+  const first = line(ask && ask.answer) || line(ask && ask.question) || 'Bart';
+  if (first.length <= TITLE_MAX) return first;
+  const cut = first.lastIndexOf(' ', TITLE_MAX);
+  return `${first.slice(0, cut > 40 ? cut : TITLE_MAX)}…`;
+}
+/** What Bart is doing, as a run's line says it (pdf/canvas.js runningLabel's words). */
+function runningLabel(run) {
+  if (!run) return 'Bart · Thinking';
+  if (run.error != null) return 'Bart · No answer';
+  if (run.activity) return `Bart · ${run.activity}`;
+  if (run.movedUp && run.name) return `Bart · Moving up to ${[run.name, run.effort].filter(Boolean).join(' ')}`;
+  return 'Bart · Thinking';
+}
 const QUOTE_TIMEOUT_MS = 2000;
 const SELECTION_TIMEOUT_MS = 300; // an @bart turn does not wait on a page that does not answer
 const MAX_PAGE_TEXT = 2 * PAGE.PAGE_TEXT + 2 * PAGE.MAX_EXACT; // the most page text main takes with a selection
@@ -123,10 +203,13 @@ const BOX_CARD_URL = 'engelbart://app/box-card.html';
 const CARD_W = 336; // the card's widest, in the app's CSS pixels: BoxCard's ASK_W (320) and its shadow's room; it says how
 // wide it is (only as wide as its note when it has no answers, 2026-10-07), and is never wider than this
 const CARD_MIN_H = 64; // its height until it says how tall it is
-// A selection's or a highlight's card (2026-10-18): SEL_CARD_W wide and its shadow's room each side (selection-card.cjs),
-// and about as tall as an empty one until it says how tall it is
-const SEL_VIEW_W = SEL.SEL_CARD_W + 2 * SEL.CARD_SHADE.side;
-const SEL_VIEW_H = 96 + SEL.CARD_SHADE.top + SEL.CARD_SHADE.bottom;
+// A note's exchange with Bart in a popup over the page (2026-11-11, mode 'thread'): THREAD_W wide (BoxCard's THREAD_W) with
+// its shadow's room about it (selection-card.cjs CARD_SHADE), centred over the page, as tall as it says, never taller
+// than the page; its answers scroll inside past that.
+const THREAD_W = 560;
+const THREAD_VIEW_W = THREAD_W + 2 * SEL.CARD_SHADE.side;
+const THREAD_MIN_H = 160;
+const THREAD_SETTLE_MS = 400; // the popup's own opening can blur it once: a blur this soon after does not close it
 /** What a note asks Bart: the words after a leading @bart, or null for a note that asks nothing (pdf/canvas.js noteQuestion). */
 function bartQuestion(note) {
   const m = String(note == null ? '' : note).match(/^\s*@bart(?=\s|$)([\s\S]*)$/i);
@@ -283,33 +366,9 @@ function selectionInput(value) {
 }
 
 /**
- * A selection's card as a page's preload says it (2026-10-18): { token: null } (taken back), or { token, line, rect,
- * viewport }, where its last line and all of it are in the viewport ({ x, y, w, h } or null), with { quote (quoteInput's),
- * pageText } when it is newly offered, or { markId, pageText } for a highlight's own card; null for anything else.
- */
-function selectionCardInput(value) {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
-  if (value.token === null) return { token: null };
-  if (typeof value.token !== 'string' || !/^[\w-]{1,32}$/.test(value.token)) return null;
-  const ok = (n) => typeof n === 'number' && Number.isFinite(n) && Math.abs(n) <= 1e6;
-  const rect = (r) => (r && typeof r === 'object' && [r.x, r.y, r.w, r.h].every(ok) && r.w >= 0 && r.h >= 0 ? { x: r.x, y: r.y, w: r.w, h: r.h } : null);
-  const v = value.viewport;
-  if (!v || typeof v !== 'object' || !ok(v.width) || !ok(v.height)) return null;
-  const out = { token: value.token, line: rect(value.line), rect: rect(value.rect), viewport: { width: v.width, height: v.height } };
-  // a highlight's own card (2026-10-18): its id, and the page's text around it for @bart
-  if (value.markId !== undefined) {
-    if (typeof value.markId !== 'string' || !value.markId || value.markId.length > 64) return null;
-    return { ...out, markId: value.markId, pageText: typeof value.pageText === 'string' ? value.pageText.slice(0, MAX_PAGE_TEXT) : '' };
-  }
-  if (value.quote === undefined) return out;
-  const quote = quoteInput(value.quote);
-  if (!quote) return null;
-  return { ...out, quote, pageText: typeof value.pageText === 'string' ? value.pageText.slice(0, MAX_PAGE_TEXT) : '' };
-}
-
-/**
- * A page's web marks as its preload is given them: [{ id, quote }] for a highlight (noted: true with a note or an answer,
- * for its symbol), [{ id, box }] for a box (MATH-70), only the well-formed, at most MAX_PAGE_MARKS.
+ * A page's web marks as its preload is given them: [{ id, box }] for a box (MATH-70), and for a highlight (2026-11-11, its
+ * note drawn in the page) { id, quote, style?, note?, asks? ([{ id, title }]: each answer's line), pos?, w? }; only the
+ * well-formed, at most MAX_PAGE_MARKS.
  */
 function marksForPage(list) {
   const out = [];
@@ -317,16 +376,58 @@ function marksForPage(list) {
     if (out.length >= MAX_PAGE_MARKS) break;
     if (!m || typeof m.id !== 'string' || m.id.length > 64) continue;
     if (BOX.isBox(m)) { const box = BOX.boxInput(m.box); if (box) out.push({ id: m.id, box }); continue; }
-    if (!m.quote) continue;
-    const quote = quoteInput({ exact: m.quote.exact, prefix: String(m.quote.prefix || '').slice(-PAGE.MAX_AFFIX), suffix: String(m.quote.suffix || '').slice(0, PAGE.MAX_AFFIX) });
-    if (quote) out.push(isNoted(m) ? { id: m.id, quote, noted: true } : { id: m.id, quote });
+    const one = forPage(m);
+    if (one) out.push(one);
   }
   return out;
 }
 
-/** Whether a web highlight has a note or an answer (2026-10-18): its symbol shows. Its words stay in main. */
-function isNoted(m) {
-  return !!m && ((typeof m.note === 'string' && m.note.trim() !== '') || (Array.isArray(m.asks) && m.asks.some((a) => a && !a.deleted && String(a.answer || '').trim())));
+/** A web highlight as its page is given it (marksForPage), or null for one with no quote that holds. */
+function forPage(m) {
+  if (!m || typeof m.id !== 'string' || m.id.length > 64 || !m.quote) return null;
+  const quote = quoteInput({ exact: m.quote.exact, prefix: String(m.quote.prefix || '').slice(-PAGE.MAX_AFFIX), suffix: String(m.quote.suffix || '').slice(0, PAGE.MAX_AFFIX) });
+  if (!quote) return null;
+  const out = { id: m.id, quote };
+  const style = STYLE.cleanStyle(m.style);
+  if (style) out.style = style;
+  if (typeof m.note === 'string' && m.note.trim()) out.note = m.note.slice(0, NOTE_MAX);
+  const asks = cardAsks(m.asks).filter((a) => a.answer.trim()).map((a) => ({ id: a.id, title: askTitle(a) }));
+  if (asks.length) out.asks = asks;
+  const pos = posInput(m.pos);
+  if (pos) out.pos = pos;
+  const w = widthInput(m.w);
+  if (w) out.w = w;
+  return out;
+}
+const finiteIn = (n, max) => typeof n === 'number' && Number.isFinite(n) && Math.abs(n) <= max;
+/** A note's place moved by hand, { x, y } from its passage's first line (CSS px), or null. */
+const posInput = (v) => (v && typeof v === 'object' && finiteIn(v.x, 1e5) && finiteIn(v.y, 1e5) ? { x: Math.round(v.x), y: Math.round(v.y) } : null);
+/** A note's width (CSS px, 60–2000), or null. */
+const widthInput = (v) => (finiteIn(v, 2000) && v >= 60 ? Math.round(v) : null);
+
+/**
+ * A change a page asks for to one of its highlights (2026-11-11): { id, note?, pos? (posInput's, or null for its own
+ * place), w? } → { id, patch }, or null for anything else.
+ */
+function patchInput(value) {
+  if (!value || typeof value !== 'object' || typeof value.id !== 'string' || !/^[\w-]{1,64}$/.test(value.id)) return null;
+  const patch = {};
+  if ('note' in value) { if (typeof value.note !== 'string' || value.note.length > NOTE_MAX) return null; patch.note = value.note; }
+  if ('pos' in value) { const pos = posInput(value.pos); if (!pos && value.pos !== null) return null; patch.pos = pos; }
+  if ('w' in value) { const w = widthInput(value.w); if (!w) return null; patch.w = w; }
+  return Object.keys(patch).length ? { id: value.id, patch } : null;
+}
+
+/** A guide's sections for a page (2026-11-11): [{ label, find, to }], at most PAGE.MAX_SECTIONS; null or [] for none. */
+function sectionsInput(list) {
+  if (list == null) return [];
+  if (!Array.isArray(list) || list.length > PAGE.MAX_SECTIONS) throw new TypeError(`Sections must be a list of at most ${PAGE.MAX_SECTIONS}`);
+  return list.map((one) => {
+    if (!one || typeof one !== 'object' || typeof one.find !== 'string' || !one.find.trim() || one.find.length > FIND_MAX) throw new TypeError('A section needs the words it starts with');
+    const to = one.to == null ? '' : one.to;
+    if (typeof to !== 'string' || to.length > FIND_MAX) throw new TypeError('A section\'s end must be a bounded string');
+    return { label: typeof one.label === 'string' ? one.label.slice(0, 300) : '', find: one.find, to };
+  });
 }
 
 /** What a page's preload says of a box drawn on it: { box (boxInput's), text (at most TEXT_MAX) }, or null. */
@@ -436,6 +537,11 @@ function joinSession(browsing, member) {
     browsing.webRequest.onHeadersReceived({ urls: ['http://*/*', 'https://*/*'], types: ['mainFrame'] }, (details, callback) => {
       const owner = details.resourceType === 'mainFrame' && details.webContents ? ownerOf(details.webContents) : null;
       const headers = owner && owner.tabOf(details.webContents) ? pdfAsDownload(details.responseHeaders) : null;
+      // Cloudflare's check in place of the page (2026-11-11, Hudson: "this always just spins and never works"): it says so
+      // itself, `cf-mitigated: challenge` (developers.cloudflare.com, "Detect a Challenge Page response"). The tab's state
+      // carries it (`challenge`) for the Stage to offer the page in the person's own browser; the next answer without
+      // the header takes it back. Nothing about the request or the check is changed here.
+      if (owner && owner.challenged) owner.challenged(details.webContents, headerValue(details.responseHeaders, 'cf-mitigated').trim().toLowerCase() === 'challenge');
       callback(headers ? { responseHeaders: headers } : {});
     });
     browsing.on('will-download', (_event, item, contents) => { const owner = ownerOf(contents); if (owner) owner.receivePdf(item, contents); });
@@ -447,7 +553,7 @@ function joinSession(browsing, member) {
   return shared;
 }
 
-function createBrowserViews({ electron, getWindow, send, appName, fileRoot, onLayerChange = () => {}, pdfDir = path.join(os.tmpdir(), 'engelbart-pdf'), partition = PARTITION, pageMarks = null, newId = randomUUID }) {
+function createBrowserViews({ electron, getWindow, send, appName, fileRoot, onLayerChange = () => {}, pdfDir = path.join(os.tmpdir(), 'engelbart-pdf'), partition = PARTITION, pageMarks = null, pageText = null, newId = randomUUID }) {
   const { WebContentsView, session, Menu, clipboard, dialog, shell, screen = null } = electron;
   const entries = new Map(); // tab id -> { view, error, requested, pending, seq, found }
   const popups = new Set(); // child windows opened by pages
@@ -477,6 +583,12 @@ function createBrowserViews({ electron, getWindow, send, appName, fileRoot, onLa
     tabOf: (contents) => tabOf(contents),
     receivePdf: (item, contents) => receivePdf(item, contents),
     ask: (message, detail, yes) => ask(message, detail, yes),
+    challenged: (contents, on) => {
+      const id = tabOf(contents), entry = id ? entries.get(id) : null;
+      if (!entry || !!entry.challenge === !!on) return;
+      entry.challenge = !!on;
+      emit(id);
+    },
   };
   function configureSession() {
     if (configured) return;
@@ -494,6 +606,28 @@ function createBrowserViews({ electron, getWindow, send, appName, fileRoot, onLa
   function tabOf(contents) {
     for (const [id, entry] of entries) if (entry.view.webContents === contents) return id;
     return null;
+  }
+
+  // What a loaded page says, for search (2026-11-11, context/page-texts.cjs keepRenderedText): a page the library holds
+  // by its address is read in the background with a plain request, which a page built by its scripts, or behind a
+  // sign-in, answers with nothing. Once a tab's http(s) page has stopped loading and stayed put for READ_AFTER_MS,
+  // `pageText(url, read)` is offered its words as drawn (`read`, asked for only if the library holds the page): never
+  // an error page's, a check's, or more than MAX_READ_CHARS.
+  const READ_AFTER_MS = 2500, MAX_READ_CHARS = 500000;
+  function readSoon(id, entry) {
+    if (typeof pageText !== 'function') return;
+    clearTimeout(entry.readTimer);
+    entry.readTimer = setTimeout(() => {
+      entry.readTimer = null;
+      const contents = entry.view.webContents;
+      if (entries.get(id) !== entry || contents.isDestroyed() || contents.isLoading() || entry.error || entry.challenge) return;
+      const url = contents.getURL();
+      if (!/^https?:\/\//i.test(url) || entry.readUrl === url) return;
+      entry.readUrl = url;
+      const read = () => contents.executeJavaScript(`document.body ? String(document.body.innerText || '').slice(0, ${MAX_READ_CHARS}) : ''`, true).then((text) => (typeof text === 'string' && !contents.isDestroyed() && contents.getURL() === url ? text : ''), () => '');
+      Promise.resolve().then(() => pageText(url, read)).catch(() => {});
+    }, READ_AFTER_MS);
+    if (typeof entry.readTimer.unref === 'function') entry.readTimer.unref();
   }
 
   /** A tab's download that is a pdf goes to a temporary file and then to the viewer. Any other download is Electron's to ask about. */
@@ -568,6 +702,7 @@ function createBrowserViews({ electron, getWindow, send, appName, fileRoot, onLa
       canGoForward: contents.navigationHistory.canGoForward(),
       error: entry.error,
       drawn: entry.drawn, // a page has arrived in this tab at least once (the Stage's "Waking…" waits for the first)
+      challenge: !!entry.challenge, // the site answered with Cloudflare's check, not the page (joinSession)
     });
   }
 
@@ -626,10 +761,11 @@ function createBrowserViews({ electron, getWindow, send, appName, fileRoot, onLa
     });
     // the page went elsewhere meanwhile: its selection is not this page's
     if (!quote || entries.get(id) !== entry || contents.isDestroyed() || contents.getURL() !== url) return false;
-    const mark = { id: newId(), quote, note: null, at: new Date().toISOString() };
+    const style = await styleFor(url); // the style of the moment (2026-11-11), kept by the mark for good
+    const mark = { id: newId(), quote, note: null, at: new Date().toISOString(), ...(style ? { style } : {}) };
     let saved = false;
     try { saved = await pageMarks.add(url, mark); } catch { saved = false; }
-    if (saved && !contents.isDestroyed()) contents.send(PAGE.CHANNELS.add, { nonce, mark: { id: mark.id, quote } });
+    if (saved && !contents.isDestroyed()) contents.send(PAGE.CHANNELS.add, { nonce, mark: forPage(mark) });
     return !!saved;
   }
 
@@ -753,34 +889,47 @@ function createBrowserViews({ electron, getWindow, send, appName, fileRoot, onLa
       if (waiting && fromTab(event, id, entry)) waiting();
     });
     contents.ipc.on(PAGE.CHANNELS.cursor, (event, value) => { if (fromTab(event, id, entry)) setCursor(entry, contents, CURSOR_VALUES.has(value) ? value : ''); });
-    // a selection's card (2026-10-18): a settled selection offered, where it is now, or taken back
-    contents.ipc.on(PAGE.CHANNELS.selectionCard, (event, value) => {
-      if (!fromTab(event, id, entry)) return;
-      const got = selectionCardInput(value);
-      if (!got) return;
-      if (!got.token) { dropOffer(id, entry); return; }
-      if (got.quote || got.markId) {
-        // a page whose ink is not kept, a field with the keyboard, a box being drawn or selected: no card
-        if (!pageMarks || entry.editing || !fileablePage(contents.getURL()) || layer.tab === id || selectedBox(entry)) { dropOffer(id, entry); return; }
-        if (card.tab === id && card.mode === 'selection') hideCard(); // the last selection's card, typed in or not
-        entry.offer = got;
-      } else if (entry.offer && entry.offer.token === got.token) entry.offer = { ...entry.offer, line: got.line, rect: got.rect, viewport: got.viewport };
-      else return;
-      if (entry.view.getVisible()) placeCard(id);
+    // notes in the page (2026-11-11): how they look here, Caveat, a selection kept, a note changed, asked, a highlight
+    // removed, an answer's exchange opened
+    contents.ipc.handle(PAGE.CHANNELS.look, async (event, ...args) => {
+      if (!fromTab(event, id, entry)) throw new Error('Not a page in the Stage');
+      if (args.length) throw new TypeError('look takes nothing');
+      const url = contents.getURL(), fileable = !!pageMarks && fileablePage(url);
+      return { fileable, current: fileable ? await styleFor(url) : null, types: PAGE_TYPES, running: lastRunning };
     });
+    contents.ipc.handle(PAGE.CHANNELS.font, async (event, ...args) => {
+      if (!fromTab(event, id, entry)) throw new Error('Not a page in the Stage');
+      if (args.length) throw new TypeError('font takes nothing');
+      return caveatFaces();
+    });
+    contents.ipc.handle(PAGE.CHANNELS.keep, async (event, value) => {
+      if (!fromTab(event, id, entry)) throw new Error('Not a page in the Stage');
+      return keepFromPage(id, entry, value);
+    });
+    contents.ipc.on(PAGE.CHANNELS.patch, (event, value) => { if (fromTab(event, id, entry)) patchFromPage(id, entry, value); });
+    contents.ipc.on(PAGE.CHANNELS.ask, (event, value) => { if (fromTab(event, id, entry)) void askFromPage(id, entry, value); });
+    contents.ipc.on(PAGE.CHANNELS.remove, (event, markId) => { if (fromTab(event, id, entry) && typeof markId === 'string' && /^[\w-]{1,64}$/.test(markId)) void removeHighlight(id, markId); });
+    contents.ipc.on(PAGE.CHANNELS.open, (event, value) => { if (fromTab(event, id, entry)) openThread(id, value); });
     // the page's tints are styled anew with each document (insertCSS lasts until the page goes)
-    contents.on('dom-ready', () => { if (!contents.isDestroyed()) contents.insertCSS(MARK_CSS).catch(() => {}); });
+    contents.on('dom-ready', () => {
+      if (contents.isDestroyed()) return;
+      contents.insertCSS(MARK_CSS).catch(() => {});
+      // a guide's sections (2026-11-11) stay with the document they were given for, and come again when it is reloaded
+      if (entry.sections && sameDocument(entry.sections.url, contents.getURL())) contents.send(PAGE.CHANNELS.sections, entry.sections.list);
+      else entry.sections = null;
+    });
     // a new document has none of the boxes' rule, nothing selected and no field with the keyboard yet
     // (the keys of the rules inserted before are kept and taken out at the next drawing: a page given back from the
     // back-forward cache still has them; for a new one, removing them does nothing)
     contents.on('did-navigate', () => {
-      entry.boxes = null; entry.boxCss = null; entry.editing = false; entry.boxView = { id: null }; entry.boxHide = null; entry.offer = null;
+      entry.boxes = null; entry.boxCss = null; entry.editing = false; entry.boxView = { id: null }; entry.boxHide = null; entry.runningSent = '';
       setCursor(entry, contents, '');
       if (layer.tab === id) endBox(false);
       if (card.tab === id) hideCard();
     });
     // the same document at another address (a page that changes its own address): its boxes are that address's
     contents.on('did-navigate-in-page', (_event, url, isMainFrame) => {
+      if (isMainFrame && entry.sections) contents.send(PAGE.CHANNELS.sections, entry.sections.list); // the page's text may have changed
       if (!isMainFrame || !pageMarks || !fileablePage(url)) return;
       Promise.resolve(pageMarks.list(url)).then((list) => {
         if (!contents.isDestroyed() && contents.getURL() === url) contents.send(PAGE.CHANNELS.boxSet, marksForPage(list).filter((m) => m.box));
@@ -937,8 +1086,8 @@ function createBrowserViews({ electron, getWindow, send, appName, fileRoot, onLa
       cropOf(contents, rect),
     ]);
     if (!got || entries.get(id) !== entry || contents.isDestroyed() || contents.getURL() !== url) return false;
-    const markId = newId();
-    const mark = { id: markId, box: got.box, crop: crop ? BOX.cropName(markId) : null, text: got.text, note: null, at: new Date().toISOString() };
+    const markId = newId(), style = await styleFor(url);
+    const mark = { id: markId, box: got.box, crop: crop ? BOX.cropName(markId) : null, text: got.text, note: null, at: new Date().toISOString(), ...(style ? { style } : {}) };
     let saved = false;
     try { saved = await pageMarks.add(url, mark, { crop }); } catch { saved = false; }
     if (saved && !contents.isDestroyed()) contents.send(PAGE.CHANNELS.boxAdd, { id: mark.id, box: mark.box, select: true }); // a box just drawn is selected
@@ -1000,10 +1149,10 @@ function createBrowserViews({ electron, getWindow, send, appName, fileRoot, onLa
   /* --------------------------------------------------------------------------------- the selected box's card */
 
   // One per window, made the first time a box is selected: { view, ready, tab, markId, height, running, note }.
-  // A selection's card (2026-10-18) is this view too, in mode 'selection' (else 'box'): `offer`, the selection's token,
-  // `markId` null until it is saved (a highlight's own card: its mark's from the start); `last`, the mark it was for
-  // before, whose note may still come; `shown`, the last state sent to it.
-  const card = { view: null, ready: false, tab: null, markId: null, mode: null, offer: null, pageText: '', last: null, height: 0, width: 0, sizes: new Map(), running: [], note: null, saving: Promise.resolve(), queued: null, shown: null };
+  // A note's exchange (2026-11-11) is this view too, in mode 'thread' (else 'box'): a popup centred over the page, opened
+  // by a click on an answer's line in a note (openThread), closed by Escape or a click anywhere else (its view losing the
+  // keyboard). `last`, the mark it was for before, whose note may still come; `focusAsk`, the answer it was opened on.
+  const card = { view: null, ready: false, tab: null, markId: null, mode: null, last: null, height: 0, width: 0, sizes: new Map(), running: [], note: null, saving: Promise.resolve(), queued: null, focusAsk: null, openedAt: 0, pageSent: '' };
   /** Messages from the card's own page alone (box-card.html, its main frame). */
   function fromCard(event) {
     try { assertTrustedRenderer(event, BOX_CARD_URL); } catch { return false; }
@@ -1016,45 +1165,42 @@ function createBrowserViews({ electron, getWindow, send, appName, fileRoot, onLa
     view.setVisible(false);
     const contents = view.webContents;
     contents.on('focus', () => send('browser:focused', { id: card.tab })); // the Stage's, as its page is (attach)
+    // a click anywhere else closes the popup (2026-11-11): the page, the app, another window
+    // (not the blur of a popup being opened on another note: the page it gave the keyboard to for a moment)
+    contents.on('blur', () => { if (card.mode === 'thread' && card.view && card.view.getVisible() && Date.now() - card.openedAt > THREAD_SETTLE_MS) closeThread(false); });
     contents.on('did-finish-load', () => { card.ready = true; if (card.queued) { contents.send(CARD.CHANNELS.state, card.queued); card.queued = null; } });
     contents.on('will-navigate', (event) => event.preventDefault());
     contents.setWindowOpenHandler(() => ({ action: 'deny' }));
-    // Esc in the card gives the keyboard back to the page, the box still selected; a selection's or a highlight's card it
-    // closes, what was typed in it unsaved
+    // Esc in the card gives the keyboard back to the page, the box still selected; the popup it closes
     contents.on('before-input-event', (event, input) => {
       if (input.type !== 'keyDown' || input.key !== 'Escape') return;
       const entry = card.tab ? entries.get(card.tab) : null;
       if (!entry || entry.view.webContents.isDestroyed()) return;
       event.preventDefault();
-      if (card.mode === 'selection') closeOffer(card.tab, entry);
+      if (card.mode === 'thread') { closeThread(true); return; }
       entry.view.webContents.focus();
     });
     if (contents.ipc) {
       contents.ipc.on(CARD.CHANNELS.ready, (event) => { if (fromCard(event)) void refreshCard(); });
-      contents.ipc.on(CARD.CHANNELS.note, (event, text) => { if (fromCard(event) && typeof text === 'string' && text.length <= 20000) saveCardNote(text); });
-      // a selection's or a highlight's card (2026-10-18): Save keeps the note (and asks one that starts with @bart), Cancel
-      // closes it with nothing saved
-      contents.ipc.on(CARD.CHANNELS.save, (event, text) => {
-        if (!fromCard(event) || typeof text !== 'string' || text.length > 20000 || card.mode !== 'selection') return;
-        void saveSelectionCard(text);
-      });
-      contents.ipc.on(CARD.CHANNELS.cancel, (event) => {
-        if (!fromCard(event) || card.mode !== 'selection') return;
-        const entry = card.tab ? entries.get(card.tab) : null;
-        if (entry) closeOffer(card.tab, entry);
-      });
+      contents.ipc.on(CARD.CHANNELS.note, (event, text) => { if (fromCard(event) && typeof text === 'string' && text.length <= NOTE_MAX) saveCardNote(text); });
       contents.ipc.on(CARD.CHANNELS.ask, (event, question) => { if (fromCard(event) && typeof question === 'string' && question.trim() && question.length <= 8000) void cardAsk(question.trim()); });
       contents.ipc.on(CARD.CHANNELS.stop, (event, askId) => { if (fromCard(event) && typeof askId === 'string' && askId.length <= 64) send('browser:box-stop', { askId }); });
       contents.ipc.on(CARD.CHANNELS.remove, (event) => {
-        if (!fromCard(event) || !card.tab || !card.markId) return;
-        if (card.mode === 'selection') void removeHighlight(card.tab, card.markId); else void removeBox(card.tab, card.markId);
+        if (!fromCard(event) || !card.tab || !card.markId || card.mode !== 'box') return;
+        void removeBox(card.tab, card.markId);
       });
+      // an answer in the popup (2026-11-11): Copy, Continue in project, Delete; and the popup closed (its ×)
+      contents.ipc.on(CARD.CHANNELS.copy, (event, text) => { if (fromCard(event) && typeof text === 'string' && text.length <= 200000 && clipboard && typeof clipboard.writeText === 'function') clipboard.writeText(text); });
+      contents.ipc.on(CARD.CHANNELS.continue, (event, askId) => { if (fromCard(event) && typeof askId === 'string' && askId.length <= 64) void continueAsk(askId); });
+      contents.ipc.on(CARD.CHANNELS.deleteAsk, (event, askId) => { if (fromCard(event) && typeof askId === 'string' && askId.length <= 64) void deleteAsk(askId); });
+      contents.ipc.on(CARD.CHANNELS.close, (event) => { if (fromCard(event) && card.mode === 'thread') closeThread(true); });
       contents.ipc.on(CARD.CHANNELS.size, (event, value) => {
         const height = value && typeof value === 'object' ? Number(value.height) : NaN;
         const width = value && typeof value === 'object' ? Number(value.width) : NaN;
         if (!fromCard(event) || !Number.isFinite(height)) return;
         card.height = Math.max(CARD_MIN_H, Math.min(CARD_MAX_H, Math.ceil(height)));
-        card.width = Number.isFinite(width) && width > 0 ? Math.min(card.mode === 'selection' ? SEL_VIEW_W : CARD_W, Math.ceil(width)) : 0;
+        // the popup is as wide as main says (its `width`), never as wide as it last was: that would only ever narrow it
+        card.width = card.mode === 'thread' ? 0 : Number.isFinite(width) && width > 0 ? Math.min(CARD_W, Math.ceil(width)) : 0;
         // kept a box (the last 200), so the card is placed at its own size the next time that box is selected, not first
         // at the widest and then moved (2026-10-07)
         if (card.markId && card.mode === 'box') { card.sizes.delete(card.markId); card.sizes.set(card.markId, { height: card.height, width: card.width }); }
@@ -1068,26 +1214,42 @@ function createBrowserViews({ electron, getWindow, send, appName, fileRoot, onLa
   }
   function sendCard(state) {
     if (!card.view || card.view.webContents.isDestroyed()) return;
-    if (state && state.typed === undefined) card.shown = state;
     if (card.ready) card.view.webContents.send(CARD.CHANNELS.state, state); else card.queued = state;
   }
-  /** The card given its mark as it is kept now ({ id, note, asks }) and what the Stage has running from it. */
+  /** How a mark's words look in the card, on its white (2026-11-11: the answers in the note's own type). */
+  function cardType(m) {
+    const style = STYLE.styleOfMark(m, STYLE.LEGACY_WEB);
+    return { note: STYLE.noteType(style, 'light'), answer: STYLE.answerType(style, 'light'), soft: STYLE.answerType(style, 'light', { soft: true }) };
+  }
+  /**
+   * The card given its mark as it is kept now ({ id, note, asks }, and for the popup its passage) and what the Stage has
+   * running from it; for the popup, its page given the mark too (its note drawn as it is now).
+   */
   async function refreshCard() {
-    const { tab, markId } = card;
+    const { tab, markId, mode } = card;
     const entry = tab ? entries.get(tab) : null;
     if (!entry || !markId || !pageMarks) return;
     let list = [];
     try { list = await pageMarks.list(entry.view.webContents.getURL()); } catch { list = []; }
-    if (card.tab !== tab || card.markId !== markId) return;
+    if (card.tab !== tab || card.markId !== markId || card.mode !== mode) return;
     const m = (Array.isArray(list) ? list : []).find((x) => x && x.id === markId);
-    sendCard({ mode: card.mode, offer: card.offer, mark: m ? { id: m.id, note: typeof m.note === 'string' ? m.note : '', asks: cardAsks(m.asks) } : { id: markId, note: '', asks: [] }, running: card.running.filter((p) => p.markId === markId) });
-    // a highlight's symbol shows once it has a note or an answer (an answer comes in while its card is open)
-    const contents = entry.view.webContents;
-    if (m && card.mode === 'selection' && !BOX.isBox(m) && !contents.isDestroyed()) contents.send(PAGE.CHANNELS.noted, { id: m.id, on: isNoted(m) });
+    const mark = m ? { id: m.id, note: typeof m.note === 'string' ? m.note : '', asks: cardAsks(m.asks) } : { id: markId, note: '', asks: [] };
+    const running = card.running.filter((p) => p.markId === markId);
+    if (mode === 'thread') {
+      if (!m) { closeThread(true); return; } // removed meanwhile
+      const win = getWindow(), appZoom = (win && win.webContents && win.webContents.getZoomFactor && win.webContents.getZoomFactor()) || 1;
+      const page = entry.view.getBounds();
+      const width = Math.max(240, Math.min(THREAD_W, Math.floor(page.width / appZoom) - 2 * SEL.CARD_SHADE.side));
+      sendCard({ mode, mark: { ...mark, quote: m.quote ? String(m.quote.exact || '') : '' }, running, type: cardType(m), focusAsk: card.focusAsk, width, maxHeight: Math.max(120, Math.floor(page.height / appZoom)) });
+      const contents = entry.view.webContents, one = forPage(m), text = JSON.stringify(one);
+      if (one && !contents.isDestroyed() && card.pageSent !== text) { card.pageSent = text; contents.send(PAGE.CHANNELS.mark, one); }
+      return;
+    }
+    sendCard({ mode, mark, running, type: cardType(m) });
   }
   /**
-   * The card's note saved on its mark, one save after another. A note that comes once the card has gone (or has gone on
-   * to a selection with no mark yet) is the mark's it was showing (`card.last`): what was typed there last is kept.
+   * The card's note saved on its mark, one save after another. A note that comes once the card has gone is the mark's it
+   * was showing (`card.last`): what was typed there last is kept.
    */
   function saveCardNote(text) {
     const at = card.markId ? { tab: card.tab, markId: card.markId, url: null } : card.last;
@@ -1102,114 +1264,193 @@ function createBrowserViews({ electron, getWindow, send, appName, fileRoot, onLa
     const entry = card.tab && card.markId ? entries.get(card.tab) : null;
     card.last = entry && !entry.view.webContents.isDestroyed() ? { tab: card.tab, markId: card.markId, url: entry.view.webContents.getURL() } : card.last;
   }
-  /**
-   * Tab `id`'s offered selection kept as a highlight with `text` for its note (2026-10-18, on Save): as the right-click
-   * menu's Highlight keeps it (its quote, then the page told to tint it, the offer's token for its nonce). The same passage
-   * kept already (its quote word for word) is that mark, its note this one: never two marks for one passage. The card
-   * shows the mark from now on; `clear`: it is closing, and the page lets go of the selection. → the mark's id, or null.
-   */
-  async function keepSelection(id, entry, text, { clear = false } = {}) {
-    const offer = entry.offer, contents = entry.view.webContents;
-    if (!offer || !offer.quote || !pageMarks || card.tab !== id || card.mode !== 'selection' || card.offer !== offer.token || card.markId || contents.isDestroyed()) return null;
-    const url = contents.getURL();
-    if (!fileablePage(url)) return null;
-    const mark = { id: newId(), quote: offer.quote, note: text || null, at: new Date().toISOString() };
-    card.markId = mark.id; // a second Save meanwhile keeps nothing more
-    card.note = text ? { markId: mark.id, text } : null;
-    card.pageText = offer.pageText || '';
-    const filed = card.saving.then(async () => {
-      let list = [];
-      try { list = await pageMarks.list(url); } catch { list = []; }
-      const twin = (Array.isArray(list) ? list : []).find((m) => m && !BOX.isBox(m) && sameQuote(m.quote, mark.quote));
-      if (twin) return pageMarks.update && (await pageMarks.update(url, twin.id, { note: mark.note })) ? twin.id : null;
-      return (await pageMarks.add(url, mark)) ? mark.id : null;
-    }).catch(() => null);
-    card.saving = filed.then(() => null);
-    const kept = await filed;
-    const still = card.tab === id && card.markId === mark.id;
-    if (!kept) { if (still) { card.markId = null; card.note = null; } return null; }
-    if (still) { card.markId = kept; if (card.note) card.note.markId = kept; }
-    if (!contents.isDestroyed() && contents.getURL() === url) contents.send(PAGE.CHANNELS.add, { nonce: offer.token, mark: { id: kept, quote: mark.quote, noted: !!(text && text.trim()) }, ...(clear ? { clear: true } : {}) });
-    if (still && !clear) void refreshCard();
-    return kept;
-  }
   /** Whether two quotes are the same passage, as the page is given them (marksForPage's affixes). */
   function sameQuote(a, b) {
     if (!a || !b || typeof a.exact !== 'string' || a.exact !== b.exact) return false;
     return String(a.prefix || '').slice(-PAGE.MAX_AFFIX) === String(b.prefix || '').slice(-PAGE.MAX_AFFIX) && String(a.suffix || '').slice(0, PAGE.MAX_AFFIX) === String(b.suffix || '').slice(0, PAGE.MAX_AFFIX);
   }
-  /**
-   * Save in a selection's or a highlight's card (2026-10-18): the note kept on its highlight (a new selection's highlight
-   * kept with it), then the card closes; a note that starts with @bart is asked, as Enter asked it before, and the card
-   * stays for the answer. A new selection's card with nothing in it keeps nothing.
-   */
-  async function saveSelectionCard(text) {
-    const id = card.tab, entry = id ? entries.get(id) : null, offer = entry && entry.offer;
-    if (!entry || !offer || card.offer !== offer.token || entry.view.webContents.isDestroyed()) return;
-    const question = bartQuestion(text);
-    let markId = card.markId;
-    if (!markId) {
-      if (!text.trim()) return;
-      markId = await keepSelection(id, entry, text, { clear: !question });
-      if (!markId) return;
-    } else {
-      card.note = { markId, text };
-      saveHighlightNote(entry, markId, text);
-    }
-    if (card.tab !== id || card.markId !== markId) return;
-    if (question) { void cardAsk(question); return; }
-    closeOffer(id, entry);
+
+  /* ----------------------------------------------------------------------- notes in the page (2026-11-11) */
+
+  /** The style a page's new marks get (its source's: store/annotation-settings.cjs, through `pageMarks.style`), or null. */
+  async function styleFor(url) {
+    if (!pageMarks || typeof pageMarks.style !== 'function') return null;
+    try { return STYLE.cleanStyle(await pageMarks.style(url)); } catch { return null; }
   }
-  /** A kept highlight's note saved, one save after another, and its page told whether its symbol shows. */
-  function saveHighlightNote(entry, markId, text) {
-    const contents = entry.view.webContents, url = contents.getURL();
-    if (!pageMarks || !pageMarks.update) return;
-    card.saving = card.saving.then(() => pageMarks.update(url, markId, { note: text })).then((m) => {
-      if (m && !contents.isDestroyed() && contents.getURL() === url) contents.send(PAGE.CHANNELS.noted, { id: markId, on: isNoted(m) });
+  /**
+   * A selection tab `id`'s page keeps (Enter, or the first character of its note): { quote, note } kept as a highlight in
+   * the style of the moment, after whatever the page saved before it. The same passage kept already (its quote word for
+   * word) is that mark: never two marks for one passage. → the mark as the page is given it (forPage), or null.
+   */
+  async function keepFromPage(id, entry, value) {
+    const contents = entry.view.webContents;
+    const quote = value && typeof value === 'object' ? quoteInput(value.quote) : null;
+    if (!quote || !pageMarks || contents.isDestroyed()) return null;
+    const note = typeof value.note === 'string' && value.note.length <= NOTE_MAX ? value.note : '';
+    const url = contents.getURL();
+    if (!fileablePage(url)) return null;
+    const style = await styleFor(url);
+    const filed = entry.saving.then(async () => {
+      let list = [];
+      try { list = await pageMarks.list(url); } catch { list = []; }
+      const twin = (Array.isArray(list) ? list : []).find((m) => m && !BOX.isBox(m) && sameQuote(m.quote, quote));
+      if (twin) return twin;
+      const mark = { id: newId(), quote, note: note || null, at: new Date().toISOString(), ...(style ? { style } : {}) };
+      return (await pageMarks.add(url, mark)) ? mark : null;
+    }).catch(() => null);
+    entry.saving = filed.then(() => null);
+    const kept = await filed;
+    if (!kept || entries.get(id) !== entry || contents.isDestroyed() || contents.getURL() !== url) return null;
+    return forPage(kept);
+  }
+  /** A note changed in the page (its words, place or width), saved in turn; the popup on it shows it. */
+  function patchFromPage(id, entry, value) {
+    const got = patchInput(value), contents = entry.view.webContents;
+    if (!got || !pageMarks || !pageMarks.update || contents.isDestroyed()) return;
+    const url = contents.getURL();
+    if (!fileablePage(url)) return;
+    entry.saving = entry.saving.then(() => pageMarks.update(url, got.id, got.patch)).then(() => {
+      if (card.tab === id && card.markId === got.id && card.mode === 'thread' && 'note' in got.patch) void refreshCard();
     }, () => null);
   }
-  /** Tab `id`'s selection or highlight card closed by the card (Save, Cancel, Esc): the page is told, so the passage can
-   *  be offered again. */
-  function closeOffer(id, entry) {
-    const token = entry.offer ? entry.offer.token : card.tab === id && card.mode === 'selection' ? card.offer : null;
-    entry.offer = null;
-    if (card.tab === id && card.mode === 'selection') hideCard();
+  /**
+   * @bart from a note in tab `id`'s page ({ id, question, note, pageText }): the note saved first, then asked through the
+   * window's renderer, as a box's card asks (Stage.jsx onBrowserBoxAsk), with the mark's answers so far as its turns.
+   */
+  async function askFromPage(id, entry, value) {
     const contents = entry.view.webContents;
-    if (token && !contents.isDestroyed()) contents.send(PAGE.CHANNELS.cardGone, token);
+    if (!value || typeof value !== 'object' || typeof value.id !== 'string' || !/^[\w-]{1,64}$/.test(value.id) || !pageMarks || contents.isDestroyed()) return;
+    const question = typeof value.question === 'string' ? value.question.trim() : '';
+    const note = typeof value.note === 'string' && value.note.length <= NOTE_MAX ? value.note : null;
+    if (!question || question.length > 8000) return;
+    const url = contents.getURL();
+    if (!fileablePage(url)) return;
+    if (note != null && pageMarks.update) entry.saving = entry.saving.then(() => pageMarks.update(url, value.id, { note })).catch(() => null);
+    await entry.saving;
+    let list = [];
+    try { list = await pageMarks.list(url); } catch { list = []; }
+    const m = (Array.isArray(list) ? list : []).find((x) => x && x.id === value.id);
+    if (!m || BOX.isBox(m) || !m.quote || typeof m.quote.exact !== 'string' || entries.get(id) !== entry || contents.isDestroyed() || contents.getURL() !== url) return;
+    const turns = cardAsks(m.asks).slice(-40).map((a) => ({ question: a.question, answer: a.answer }));
+    const pageText = typeof value.pageText === 'string' ? value.pageText.slice(0, MAX_PAGE_TEXT) : '';
+    send('browser:box-ask', { tab: id, markId: m.id, url, title: contents.getTitle(), question, note: note != null ? note : String(m.note || ''), turns, quote: m.quote.exact, pageText });
   }
-  /** Tab `id`'s selection taken back: its card, typed in or not, goes, nothing saved. */
-  function dropOffer(id, entry) {
-    closeOffer(id, entry);
-  }
-  /** A highlight removed from its card: out of the page's ink, its tint and symbol gone, its card closed. → whether it was. */
+  /** A highlight removed in its page (Backspace on it in focus): out of the page's ink, kept for ⌘Z. → whether it was. */
   async function removeHighlight(id, markId) {
     const entry = entries.get(id);
     if (!entry || !pageMarks || !pageMarks.remove) return false;
     const contents = entry.view.webContents, url = contents.getURL();
-    await card.saving;
+    if (!fileablePage(url)) return false;
+    await entry.saving;
     let removed = null;
     try { removed = await pageMarks.remove(url, markId); } catch { removed = null; }
     if (!removed) return false;
+    entry.removed = { url, removed };
     if (!contents.isDestroyed()) contents.send(PAGE.CHANNELS.unmark, markId);
-    if (card.tab === id && card.markId === markId && entries.get(id) === entry) closeOffer(id, entry);
+    if (card.tab === id && card.markId === markId) hideCard();
     return true;
   }
+  /** Highlights `ids` of tab `id`'s page read again and given to it (an answer landed on them). */
+  async function pushMarks(entry, ids) {
+    const contents = entry.view.webContents;
+    if (contents.isDestroyed() || !pageMarks) return;
+    const url = contents.getURL();
+    if (!fileablePage(url)) return;
+    let list = [];
+    try { list = await pageMarks.list(url); } catch { list = []; }
+    if (contents.isDestroyed() || contents.getURL() !== url) return;
+    for (const m of Array.isArray(list) ? list : []) if (m && ids.includes(m.id) && !BOX.isBox(m)) { const one = forPage(m); if (one) contents.send(PAGE.CHANNELS.mark, one); }
+  }
+  /** Every open page given the style its new marks get now (annotationSettingsChanged: a source's style changed). */
+  async function styleChanged() {
+    await Promise.all([...entries.values()].map(async (entry) => {
+      const contents = entry.view.webContents;
+      if (contents.isDestroyed()) return;
+      const url = contents.getURL();
+      if (!pageMarks || !fileablePage(url)) return;
+      const current = await styleFor(url);
+      if (!contents.isDestroyed() && contents.getURL() === url) contents.send(PAGE.CHANNELS.look, { current });
+    }));
+    return true;
+  }
+  const sameDocument = (a, b) => String(a || '').split('#')[0] === String(b || '').split('#')[0];
   /**
-   * A key in tab `id`'s page while its selection's or highlight's card shows (2026-10-18): a printable one goes into the
-   * card's note, which takes the keyboard (nothing is saved until Save), Esc closes the card. Every other key (⌘C, ⌘A,
-   * Enter, the arrows) is the page's. → whether the key was the card's.
+   * A guide's suggested sections on tab `id`'s page (2026-11-11, browser:sections): [{ label, find, to }] each tinted (the
+   * page's, as a single section is), or null / [] for none. Kept with the document they were given for: sent again when it
+   * navigates within itself or is reloaded; another document has none. → whether the tab is there.
    */
-  function selectionKey(id, entry, event, input) {
-    if (input.type !== 'keyDown' || !entry.offer || card.tab !== id || card.mode !== 'selection' || card.offer !== entry.offer.token || !card.view || !card.view.getVisible()) return false;
-    if (input.key === 'Escape' && !input.meta && !input.control && !input.alt) { event.preventDefault(); closeOffer(id, entry); return true; }
-    if (input.meta || input.control || input.alt || input.isComposing) return false;
-    if ([...String(input.key)].length !== 1) return false;
-    event.preventDefault();
-    sendCard({ ...(card.shown || { mode: 'selection', offer: card.offer, mark: null, running: [] }), typed: input.key });
-    if (!card.view.webContents.isDestroyed()) card.view.webContents.focus();
+  function sections(id, list) {
+    assertId(id);
+    const clean = sectionsInput(list);
+    const entry = entries.get(id);
+    if (!entry) return false;
+    const contents = entry.view.webContents;
+    if (contents.isDestroyed()) return false;
+    entry.sections = clean.length ? { url: contents.getURL(), list: clean } : null;
+    contents.send(PAGE.CHANNELS.sections, clean);
     return true;
   }
-  /** @bart from the card: the window's renderer asks it as it asks from a highlight (Stage.jsx), with the mark's answers so far. */
+
+  /* the popup: a note's exchange (2026-11-11) */
+  /** Tab `id`'s note's exchange in the popup ({ id: its mark, askId: the answer clicked }), with the keyboard. */
+  function openThread(id, value) {
+    const entry = entries.get(id), win = getWindow();
+    if (!entry || !value || typeof value !== 'object' || typeof value.id !== 'string' || !/^[\w-]{1,64}$/.test(value.id)) return;
+    if (!pageMarks || !win || win.isDestroyed() || !entry.view.getVisible() || layer.tab === id) return;
+    const view = cardView();
+    if (card.tab !== id || card.markId !== value.id || card.mode !== 'thread') { rememberCard(); hideCardView(); }
+    Object.assign(card, { tab: id, markId: value.id, mode: 'thread', note: null, height: 0, width: 0, openedAt: Date.now(), pageSent: '', focusAsk: typeof value.askId === 'string' ? value.askId.slice(0, 64) : null });
+    void refreshCard();
+    placeThread(id);
+    if (!view.webContents.isDestroyed()) view.webContents.focus();
+  }
+  /** The popup gone; with `focusPage`, its page has the keyboard again. */
+  function closeThread(focusPage) {
+    const entry = card.tab ? entries.get(card.tab) : null;
+    hideCard();
+    if (focusPage && entry && !entry.view.webContents.isDestroyed()) entry.view.webContents.focus();
+  }
+  /** The popup centred over tab `id`'s page, at the app's zoom, as tall as it says (never taller than the page). */
+  function placeThread(id) {
+    const entry = entries.get(id), win = getWindow();
+    if (!entry || !entry.view.getVisible() || !win || win.isDestroyed()) { if (card.tab === id) hideCardView(); return; }
+    const view = cardView(), page = entry.view.getBounds();
+    const appZoom = (win.webContents && win.webContents.getZoomFactor && win.webContents.getZoomFactor()) || 1;
+    const width = Math.min(page.width, Math.round(THREAD_VIEW_W * appZoom));
+    const height = Math.min(page.height, Math.round((card.height || THREAD_MIN_H) * appZoom));
+    const at = { x: page.x + Math.round((page.width - width) / 2), y: page.y + Math.max(0, Math.round((page.height - height) / 2)), width, height };
+    if (view.webContents.getZoomFactor && view.webContents.getZoomFactor() !== appZoom) view.webContents.setZoomFactor(appZoom);
+    view.setBounds(at);
+    if (!view.getVisible()) {
+      win.contentView.addChildView(view);
+      view.setVisible(true);
+      onLayerChange();
+    }
+  }
+  /** The popup's answer `askId` as Continue in project takes it: to the window's renderer (Stage.jsx: onContinueAsk). */
+  async function continueAsk(askId) {
+    const tab = card.tab, markId = card.markId, entry = tab ? entries.get(tab) : null;
+    if (!entry || !markId || !pageMarks) return;
+    const contents = entry.view.webContents, url = contents.getURL();
+    let list = [];
+    try { list = await pageMarks.list(url); } catch { list = []; }
+    const m = (Array.isArray(list) ? list : []).find((x) => x && x.id === markId);
+    const a = m && (Array.isArray(m.asks) ? m.asks : []).find((x) => x && x.id === askId && !x.deleted);
+    if (!a || contents.isDestroyed()) return;
+    send('browser:box-continue', { tab, markId, url, title: contents.getTitle(), quote: m.quote ? String(m.quote.exact || '') : '', question: String(a.question || ''), answer: String(a.answer || ''), foot: (a.meta && a.meta.foot) || '' });
+  }
+  /** The popup's answer `askId` deleted (kept on the mark as deleted: still a turn of the exchange, as a pdf's). */
+  async function deleteAsk(askId) {
+    const tab = card.tab, markId = card.markId, entry = tab ? entries.get(tab) : null;
+    if (!entry || !markId || !pageMarks || !pageMarks.update) return;
+    const url = entry.view.webContents.getURL();
+    entry.saving = entry.saving.then(() => pageMarks.update(url, markId, { deleteAsk: askId })).catch(() => null);
+    await entry.saving;
+    if (card.tab === tab && card.markId === markId) void refreshCard();
+    else void pushMarks(entry, [markId]);
+  }
+
+  /** @bart from a box's card: the window's renderer asks it as it asks from a highlight (Stage.jsx), with the mark's answers so far. */
   async function cardAsk(question) {
     const tab = card.tab, markId = card.markId, entry = tab ? entries.get(tab) : null;
     if (!entry || !markId || !pageMarks) return;
@@ -1218,16 +1459,33 @@ function createBrowserViews({ electron, getWindow, send, appName, fileRoot, onLa
     let list = [];
     try { list = await pageMarks.list(url); } catch { list = []; }
     const m = (Array.isArray(list) ? list : []).find((x) => x && x.id === markId);
-    // a box's, or (2026-10-18) a highlight's from a selection's card
-    const box = BOX.isBox(m);
-    if (!m || !(box || (m.quote && typeof m.quote.exact === 'string')) || card.tab !== tab || contents.isDestroyed()) return;
+    if (!m || !BOX.isBox(m) || card.tab !== tab || contents.isDestroyed()) return;
     const note = card.note && card.note.markId === markId ? card.note.text : String(m.note || '');
     const turns = cardAsks(m.asks).slice(-40).map((a) => ({ question: a.question, answer: a.answer }));
-    send('browser:box-ask', { tab, markId, url, title: contents.getTitle(), question, note, turns, ...(box ? {} : { quote: m.quote.exact, pageText: card.pageText }) });
+    send('browser:box-ask', { tab, markId, url, title: contents.getTitle(), question, note, turns });
   }
-  /** What the Stage has running from boxes' cards (Stage.jsx): the card shows its own box's, and reads its mark again. */
+  /**
+   * What the Stage has running from boxes' cards and pages' notes (Stage.jsx): the card shows its own mark's and reads it
+   * again; every page is told what runs (its notes say so, in the wave), and a mark whose run ended is read again and
+   * given to its page (its answer has landed: now, and once more a moment later, should the ink be written after).
+   */
+  let lastRunning = [];
   function setBoxAsks(list) {
+    const before = new Set(card.running.map((p) => p.markId));
     card.running = boxAsksInput(list);
+    const now = new Set(card.running.map((p) => p.markId));
+    lastRunning = card.running.map((p) => ({ markId: p.markId, askId: p.askId, label: runningLabel(p), failed: p.error != null }));
+    const ended = [...before].filter((markId) => !now.has(markId)), text = JSON.stringify(lastRunning);
+    for (const entry of entries.values()) {
+      const contents = entry.view.webContents;
+      if (contents.isDestroyed()) continue;
+      if (entry.runningSent !== text) { entry.runningSent = text; contents.send(PAGE.CHANNELS.running, lastRunning); }
+      if (ended.length) {
+        void pushMarks(entry, ended);
+        const again = setTimeout(() => { if (entries.has(tabOf(contents))) void pushMarks(entry, ended); }, 1000);
+        if (typeof again.unref === 'function') again.unref();
+      }
+    }
     if (card.markId) void refreshCard();
     return true;
   }
@@ -1239,7 +1497,7 @@ function createBrowserViews({ electron, getWindow, send, appName, fileRoot, onLa
     const entry = card.tab ? entries.get(card.tab) : null;
     if (had && entry && !entry.view.webContents.isDestroyed()) entry.view.webContents.focus();
   }
-  /** The card gone: no box is selected on a tab in front (nor a selection offered). */
+  /** The card gone: no box is selected on a tab in front, nor a note's exchange open. */
   function hideCard() {
     rememberCard();
     hideCardView();
@@ -1247,21 +1505,21 @@ function createBrowserViews({ electron, getWindow, send, appName, fileRoot, onLa
     card.markId = null;
     card.note = null;
     card.mode = null;
-    card.offer = null;
+    card.focusAsk = null;
   }
   /**
    * The card beside the box selected on tab `id`, when that tab is in front and the box in view (BOX.cardPlace), at the
-   * app's zoom; else out of sight.
+   * app's zoom; else out of sight. The popup, when it is open on the tab, centred over its page (a box selected takes its
+   * place).
    */
   function placeCard(id) {
     const entry = entries.get(id), win = getWindow();
     const sel = entry && entry.boxView && entry.boxView.id ? entry.boxView : null;
-    if (sel && entry.offer) dropOffer(id, entry); // a box selected: its card, not the selection's
-    if (!sel && entry && entry.offer) { placeSelectionCard(id, entry); return; }
+    if (!sel && card.tab === id && card.mode === 'thread') { placeThread(id); return; }
     if (!sel || !entry.view.getVisible() || !pageMarks || !win || win.isDestroyed()) { if (card.tab === id) hideCard(); return; }
     if (layer.tab === id) { hideCardView(); return; }
     const view = cardView();
-    if (card.tab !== id || card.markId !== sel.id || card.mode !== 'box') { rememberCard(); hideCardView(); card.tab = id; card.markId = sel.id; card.mode = 'box'; card.offer = null; card.note = null; const kept = card.sizes.get(sel.id); card.height = kept ? kept.height : 0; card.width = kept ? kept.width : 0; void refreshCard(); }
+    if (card.tab !== id || card.markId !== sel.id || card.mode !== 'box') { rememberCard(); hideCardView(); card.tab = id; card.markId = sel.id; card.mode = 'box'; card.note = null; card.focusAsk = null; const kept = card.sizes.get(sel.id); card.height = kept ? kept.height : 0; card.width = kept ? kept.width : 0; void refreshCard(); }
     if (CARD_HIDE_WHILE_SCROLLING && sel.scrolling) { hideCardView(); return; }
     const zoom = entry.view.webContents.getZoomFactor() || 1, page = entry.view.getBounds();
     const box = { x: page.x + sel.rect.x * zoom, y: page.y + sel.rect.y * zoom, width: sel.rect.w * zoom, height: sel.rect.h * zoom };
@@ -1272,41 +1530,6 @@ function createBrowserViews({ electron, getWindow, send, appName, fileRoot, onLa
     view.setBounds(at);
     if (!view.getVisible()) {
       win.contentView.addChildView(view); // on top of the page (a tab made after it went in under it)
-      view.setVisible(true);
-      onLayerChange();
-    }
-  }
-
-  /**
-   * The card for the selection offered on tab `id` (2026-10-18), or for a highlight's own (its markId): empty at first,
-   * or with the highlight's note, under the selection's (the highlight's) last line and left with it, or above it with no
-   * room below, inside the page (SEL.shadedCardPlace: the view has room about the card for its shadow), at the app's
-   * zoom. The selection gone out of view: a new selection's card closes, a highlight's waits out of sight.
-   */
-  function placeSelectionCard(id, entry) {
-    const win = getWindow(), offer = entry.offer;
-    if (!entry.view.getVisible() || !pageMarks || !win || win.isDestroyed()) { if (card.tab === id) hideCardView(); return; }
-    if (layer.tab === id) { dropOffer(id, entry); return; }
-    const view = cardView();
-    if (card.tab !== id || card.mode !== 'selection' || card.offer !== offer.token) {
-      rememberCard(); hideCardView();
-      card.tab = id; card.mode = 'selection'; card.offer = offer.token; card.markId = offer.markId || null; card.note = null; card.pageText = offer.pageText || ''; card.height = 0; card.width = 0;
-      sendCard({ mode: 'selection', offer: offer.token, mark: null, running: [] });
-      if (card.markId) void refreshCard();
-    }
-    const zoom = entry.view.webContents.getZoomFactor() || 1, page = entry.view.getBounds();
-    const appZoom = (win.webContents && win.webContents.getZoomFactor && win.webContents.getZoomFactor()) || 1;
-    const inWindow = (r) => (r ? { x: page.x + r.x * zoom, y: page.y + r.y * zoom, width: r.w * zoom, height: r.h * zoom } : null);
-    const line = inWindow(offer.line), all = inWindow(offer.rect);
-    const shade = { top: SEL.CARD_SHADE.top * appZoom, side: SEL.CARD_SHADE.side * appZoom, bottom: SEL.CARD_SHADE.bottom * appZoom };
-    const full = { width: (card.width || SEL_VIEW_W) * appZoom, height: (card.height || SEL_VIEW_H) * appZoom };
-    const size = { width: Math.max(1, full.width - 2 * shade.side), height: Math.max(1, full.height - shade.top - shade.bottom) };
-    const at = line && SEL.shadedCardPlace(line, all, page, size, shade, SEL.CARD_GAP * appZoom);
-    if (!at) { if (card.markId) hideCardView(); else dropOffer(id, entry); return; }
-    if (view.webContents.getZoomFactor && view.webContents.getZoomFactor() !== appZoom) view.webContents.setZoomFactor(appZoom);
-    view.setBounds(at);
-    if (!view.getVisible()) {
-      win.contentView.addChildView(view);
       view.setVisible(true);
       onLayerChange();
     }
@@ -1335,9 +1558,13 @@ function createBrowserViews({ electron, getWindow, send, appName, fileRoot, onLa
     entry.removed = null;
     let back = false;
     try { back = await pageMarks.restore(url, removed); } catch { back = false; }
-    const contents = entry.view.webContents;
-    if (back && !contents.isDestroyed() && contents.getURL() === url) contents.send(PAGE.CHANNELS.boxAdd, { id: removed.mark.id, box: removed.mark.box });
-    send('browser:box-restored', { id, markId: removed.mark.id });
+    const contents = entry.view.webContents, box = BOX.isBox(removed.mark);
+    // a box comes back with its picture; a highlight (2026-11-11, removed in the page) is found again by its quote
+    if (back && !contents.isDestroyed() && contents.getURL() === url) {
+      if (box) contents.send(PAGE.CHANNELS.boxAdd, { id: removed.mark.id, box: removed.mark.box });
+      else { const one = forPage(removed.mark); if (one) contents.send(PAGE.CHANNELS.add, { nonce: null, mark: one }); }
+    }
+    if (box) send('browser:box-restored', { id, markId: removed.mark.id });
     return !!back;
   }
 
@@ -1464,7 +1691,7 @@ function createBrowserViews({ electron, getWindow, send, appName, fileRoot, onLa
     view.setVisible(false);
     win.contentView.addChildView(view);
     onLayerChange();
-    const entry = { view, error: null, requested: '', pending: '', seq: 0, found: '', drawn: false, download: '', retrying: false, quoteWait: null, selectionWaits: new Map(), sectionWaits: new Map(), editing: false, boxWait: null, boxes: null, boxCss: '', boxKey: null, boxDraw: Promise.resolve(), removed: null, boxView: { id: null }, boxHide: null, frameWaits: new Map(), cursor: '', cursorKey: null, cursorDraw: Promise.resolve(), offer: null };
+    const entry = { view, error: null, requested: '', pending: '', seq: 0, found: '', drawn: false, download: '', retrying: false, quoteWait: null, selectionWaits: new Map(), sectionWaits: new Map(), editing: false, boxWait: null, boxes: null, boxCss: '', boxKey: null, boxDraw: Promise.resolve(), removed: null, boxView: { id: null }, boxHide: null, frameWaits: new Map(), cursor: '', cursorKey: null, cursorDraw: Promise.resolve(), saving: Promise.resolve(), sections: null, runningSent: '' };
     entries.set(id, entry);
 
     const contents = view.webContents;
@@ -1493,6 +1720,7 @@ function createBrowserViews({ electron, getWindow, send, appName, fileRoot, onLa
         entry.error = { code: ERR_ABORTED, description: 'The page did not load', url: entry.requested };
       }
       entry.pending = ''; // a stopped load is headed nowhere
+      readSoon(id, entry);
     });
     for (const name of ['did-navigate-in-page', 'did-start-loading', 'did-stop-loading', 'page-title-updated']) contents.on(name, () => emit(id));
     contents.on('context-menu', (_event, params) => contextMenu(contents, params, id));
@@ -1501,7 +1729,6 @@ function createBrowserViews({ electron, getWindow, send, appName, fileRoot, onLa
     // (shortcut below), which a page that has its own find (Google Docs) gets to first.
     contents.on('before-input-event', (event, input) => {
       if (boxKey(id, entry, event, input)) return;
-      if (selectionKey(id, entry, event, input)) return;
       if (input.type !== 'keyDown' || input.alt || !(process.platform === 'darwin' ? input.meta : input.control)) return;
       const key = String(input.key).toLowerCase();
       if (key === 'r') command(id, 'reload');
@@ -1628,7 +1855,7 @@ function createBrowserViews({ electron, getWindow, send, appName, fileRoot, onLa
     const win = getWindow();
     const bounds = boundsFrom(rect, win && !win.isDestroyed() ? win.webContents.getZoomFactor() : 1);
     for (const [other, item] of entries) {
-      if (other !== id) { item.seq += 1; item.view.setVisible(false); item.offer = null; } // a tab left: its selection's card is not kept
+      if (other !== id) { item.seq += 1; item.view.setVisible(false); }
     }
     entry.seq += 1;
     entry.view.setBounds(bounds);
@@ -1637,7 +1864,7 @@ function createBrowserViews({ electron, getWindow, send, appName, fileRoot, onLa
     else if (layer.tab === id && layer.view) layer.view.setBounds(bounds);
     if (card.tab && card.tab !== id) hideCard();
     onLayerChange();
-    if ((entry.boxView && entry.boxView.id) || entry.offer) placeCard(id);
+    if ((entry.boxView && entry.boxView.id) || card.tab === id) placeCard(id);
     return true;
   }
 
@@ -1664,7 +1891,6 @@ function createBrowserViews({ electron, getWindow, send, appName, fileRoot, onLa
     hideCard();
     let picture = null;
     for (const entry of entries.values()) {
-      entry.offer = null; // a selection's card is not brought back: its highlight, if begun, is kept
       if (!entry.view.getVisible()) continue;
       const seq = entry.seq;
       if (options && options.snapshot) picture = await capture(entry);
@@ -1717,6 +1943,7 @@ function createBrowserViews({ electron, getWindow, send, appName, fileRoot, onLa
     if (!entry) return null;
     if (layer.tab === id) endBox(false);
     if (card.tab === id) hideCard();
+    clearTimeout(entry.readTimer);
     entries.delete(id);
     const win = getWindow();
     try {
@@ -1769,7 +1996,7 @@ function createBrowserViews({ electron, getWindow, send, appName, fileRoot, onLa
     if (shared) shared.members.delete(member);
   }
 
-  return { open, show, hide, command, find, section, stopFind, shortcut, savePage, close, closeAll, answerLogin, flush, dispose, has: (id) => entries.has(id), highlightSelection, pageSelection, screenshot, overleafTabs, readOverleaf, startBox, endBox, makeBox, removeBox, undoBox, canBox, resizeBox, setBoxAsks };
+  return { open, show, hide, command, find, section, sections, styleChanged, stopFind, shortcut, savePage, close, closeAll, answerLogin, flush, dispose, has: (id) => entries.has(id), highlightSelection, pageSelection, screenshot, overleafTabs, readOverleaf, startBox, endBox, makeBox, removeBox, undoBox, canBox, resizeBox, setBoxAsks };
 }
 
 // Each handler is registered once and acts on the views of the window that called (`viewsFor(event)`, 2026-10-03).
@@ -1790,6 +2017,7 @@ function registerBrowserIpc({ ipcMain, trustedHandler, viewsFor = null, views = 
   handle('browser:find', (mine, id, text, options) => mine.find(id, text, options));
   handle('browser:stop-find', (mine, id) => mine.stopFind(id));
   handle('browser:section', (mine, id, text) => mine.section(id, text));
+  handle('browser:sections', (mine, id, list) => mine.sections(id, list)); // a guide's suggested sections (2026-11-11)
   handle('browser:close', (mine, id) => mine.close(id));
   handle('browser:login-reply', (mine, requestId, credentials) => mine.answerLogin(requestId, credentials));
   handle('browser:close-all', (mine) => { mine.closeAll(); return true; });
@@ -1809,4 +2037,4 @@ function registerBrowserIpc({ ipcMain, trustedHandler, viewsFor = null, views = 
   }
 }
 
-module.exports = { PAGE_PRELOAD, BOX_LAYER_PRELOAD, BOX_CARD_PRELOAD, BOX_CARD_URL, CARD_W, CARD_HIDE_WHILE_SCROLLING, boxViewInput, selectionCardInput, boxResizeInput, boxAsksInput, cardAsks, MARK_CSS, SELECTION_TIMEOUT_MS, SHOT_MAX_EDGE, fileablePage, quoteInput, selectionInput, marksForPage, boxReplyInput, boxReportInput, PARTITION, DEV_PARTITION, stagePartition, parseBrowserUrl, parseFileUrl, externalScheme, isLoopback, cleanUserAgent, boundsFrom, pdfAddress, pdfAsDownload, pdfName, createBrowserViews, registerBrowserIpc };
+module.exports = { PAGE_PRELOAD, BOX_LAYER_PRELOAD, BOX_CARD_PRELOAD, BOX_CARD_URL, CARD_W, CARD_HIDE_WHILE_SCROLLING, boxViewInput, boxResizeInput, boxAsksInput, cardAsks, MARK_CSS, SELECTION_TIMEOUT_MS, SHOT_MAX_EDGE, fileablePage, quoteInput, selectionInput, marksForPage, forPage, patchInput, sectionsInput, askTitle, runningLabel, paintCss, caveatFaces, PAGE_TYPES, THREAD_W, boxReplyInput, boxReportInput, PARTITION, DEV_PARTITION, stagePartition, parseBrowserUrl, parseFileUrl, externalScheme, isLoopback, cleanUserAgent, boundsFrom, pdfAddress, pdfAsDownload, pdfName, createBrowserViews, registerBrowserIpc };

@@ -10,7 +10,7 @@ import { api, errorMessage } from '../api.js';
 import { attachRows } from '../model/rail.js';
 import { DEFAULT_TARGET } from '../model/build-target.js';
 import { usePlaced } from '../ui/usePlaced.js';
-import { useBodies } from '../workspace/useBodies.js';
+import { useContentSearch } from '../workspace/useContentSearch.js';
 import { KIND } from '../ui/Icons.jsx';
 import GithubPane from '../workspace/GithubPane.jsx';
 import ModelGrid, { EASE, choiceLabel, useBeside } from './ModelGrid.jsx';
@@ -63,7 +63,7 @@ function ContextPopout({ style, projectId, library, inRail, picked, onToggle, on
     const timer = setTimeout(() => { if (fieldRef.current && view === 'menu') fieldRef.current.focus({ preventScroll: true }); }, 0);
     return () => clearTimeout(timer);
   }, [style.visibility, view]);
-  const bodies = useBodies(projectId, true); // what things say, matched too (MATH-29); asked each time the popout opens
+  const bodies = useContentSearch(projectId, q); // what things say, matched too (MATH-29; main's search since 2026-11-11)
   const rows = attachRows({ query: q, library, inRail, bodies });
   // Picked rows stay listed while nothing is typed, even when they are not among the recent ones.
   const shown = q.trim() ? rows : [...picked.filter((row) => !rows.some((held) => held.row.id === row.id)).map((row) => ({ key: row.id, row, name: row.name })), ...rows];

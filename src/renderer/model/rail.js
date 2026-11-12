@@ -43,29 +43,60 @@ export function parseSources(raw) {
 /** What a row is searched by: its name, where it is, the words shown beside it, and its summary. */
 const hay = (row) => [row.name, row.url || '', row.path || '', row.folder_path || '', kindLabel(row), row.summary || ''].join(' ').toLowerCase();
 
-// What things say (MATH-29, 2026-10-05): `bodies` { items, workspaces }, Maps of library id and workspace id → text already
-// lowercased, as the main process reads it when a search or the @ menu opens (library.bodiesForProject). Optional: without
-// it, only what `hay` holds is matched. A row found only by what it says comes after every row found by `hay` (matchRank),
-// and looks the same.
-const bodyOf = (bodies, kind, id) => (bodies && bodies[kind] && bodies[kind].get(id)) || '';
-const lowered = (texts) => new Map(Object.entries(texts || {}).map(([id, text]) => [id, String(text).toLowerCase()]));
-/** `bodies` from the main process's answer ({ items, workspaces }, objects of id → text), lowercased once. */
-export const bodyMaps = (reply) => ({ items: lowered(reply && reply.items), workspaces: lowered(reply && reply.workspaces) });
+// What things say (MATH-29, 2026-10-05; since 2026-11-11 the main process's search, store/search.cjs): `bodies` is its
+// answer for what was typed, { query, items, workspaces }, Maps of library id and workspace id → { order, field, fuzzy,
+// snippet }, best first, over the whole library whichever project holds a row: its name with a typo, what is known about
+// it, the person's highlights and notes on it, its text (a pdf's, a page's, a note's). Optional: without it, only what
+// `hay` holds is matched. A row found only by the main process comes after every row found by `hay` (matchRank), in the
+// main process's order, and looks the same.
+const entries = (list) => new Map((Array.isArray(list) ? list : []).filter((hit) => hit && typeof hit.id === 'string').map((hit, order) => [hit.id, { order, field: hit.field || null, fuzzy: !!hit.fuzzy, snippet: hit.snippet || '' }]));
+/** `bodies` from the main process's answer (store/search.cjs searchLibrary: { query, items: [...], workspaces: [...] }). */
+export const hitMaps = (reply) => ({ query: String((reply && reply.query) || '').trim().toLowerCase(), items: entries(reply && reply.items), workspaces: entries(reply && reply.workspaces) });
+/**
+ * `bodies` when they answer `needle`: the answer for it, or, while the answer for what was typed since is on its way,
+ * the one for what it goes on from ("beyond the" while "beyond the d" is asked), so the list does not empty and fill
+ * again at each key; null otherwise.
+ */
+export function hitsFor(bodies, needle) {
+  if (!bodies || !bodies.items) return null;
+  const asked = typeof bodies.query === 'string' ? bodies.query : null;
+  return asked != null && (asked === needle || (asked && needle.startsWith(asked))) ? bodies : null;
+}
+// The @ menu past a space (2026-11-11, Hudson: `@irene hau` and `@beyond the desk` found nothing): words no name holds
+// used to close the menu at the first space (doc.js mentionAt), so a paper could never be reached by its author or its
+// title's words. It stays open while the main process's search finds them in what is known about a thing or in the
+// person's notes on it (its title and authors, its summary, a highlight, a note), for up to HOLD_WORDS words. Words found
+// only in a thing's running text do not hold it: with a whole library's text behind it, most sentences typed after an @
+// would, and Enter would then pick a row in place of ending the line.
+const HOLD_WORDS = 5;
+export function contentHolds(bodies, query) {
+  const needle = String(query || '').trim().toLowerCase();
+  const words = needle.split(/\s+/).filter(Boolean);
+  if (!words.length || words.length > HOLD_WORDS) return false;
+  const hits = hitsFor(bodies, needle);
+  if (!hits) return false;
+  for (const hit of hits.items.values()) if (hit.field && hit.field !== 'body') return true;
+  return false;
+}
+const said = (hits, kind, id) => !!(hits && hits[kind] && hits[kind].has(id));
+const saidOrder = (hits, kind, id) => (said(hits, kind, id) ? hits[kind].get(id).order : Infinity);
 // How well a row matches what is typed (MATH-59, 2026-10-06), best first: 0 its name starts with it, 1 its name holds it,
-// 2 where it is or its kind does, 3 the rest of `hay` (its summary), 4 only what it says (`bodies`); null, not at all.
-function matchRank(row, needle, bodies) {
+// 2 where it is or its kind does, 3 the rest of `hay` (its summary), 4 only the main process's search (`hits`, hitsFor);
+// null, not at all.
+function matchRank(row, needle, hits) {
   const name = String(row.name || '').toLowerCase();
   if (name.startsWith(needle)) return 0;
   if (name.includes(needle)) return 1;
   if ([row.url || '', row.path || '', row.folder_path || '', kindLabel(row)].join(' ').toLowerCase().includes(needle)) return 2;
   if (hay(row).includes(needle)) return 3;
-  return bodyOf(bodies, 'items', row.id).includes(needle) ? 4 : null;
+  return said(hits, 'items', row.id) ? 4 : null;
 }
-/** The rows that match `needle`, best first (matchRank), each rank in the rows' own order. */
+/** The rows that match `needle`, best first (matchRank), each rank in the rows' own order; rank 4 in the search's. */
 function ranked(rows, needle, bodies) {
-  return rows.map((row, i) => ({ row, i, rank: matchRank(row, needle, bodies) }))
+  const hits = hitsFor(bodies, needle);
+  return rows.map((row, i) => ({ row, i, rank: matchRank(row, needle, hits) }))
     .filter((hit) => hit.rank != null)
-    .sort((a, b) => a.rank - b.rank || a.i - b.i)
+    .sort((a, b) => a.rank - b.rank || (a.rank === 4 ? saidOrder(hits, 'items', a.row.id) - saidOrder(hits, 'items', b.row.id) : 0) || a.i - b.i)
     .map((hit) => hit.row);
 }
 
@@ -139,18 +170,20 @@ const when = (row) => Date.parse(row.last_edited || row.created || '') || 0;
  * already (`taken`, ids). Rows: { key, row, name, tag }.
  */
 export function attachRows({ query, library, taken = [], inRail = () => false, bodies = null }) {
-  const words = String(query || '').trim().toLowerCase().split(/\s+/).filter(Boolean);
+  const typed = String(query || '').trim().toLowerCase();
+  const words = typed.split(/\s+/).filter(Boolean);
   const held = new Set(taken);
   const pool = library.filter((row) => row.type !== 'image' && !held.has(row.id));
-  // Every word in the name, place or kind; after those, every word there or in what the row says (MATH-29).
+  // Every word in the name, place or kind; after those, what the main process's search found (MATH-29; every word in the
+  // row's name, what is known about it, the person's notes on it or its text, since 2026-11-11), in its order.
   const inHay = (row) => { const text = hay(row); return words.every((word) => text.includes(word)); };
-  const inEither = (row) => { const text = hay(row), body = bodyOf(bodies, 'items', row.id); return words.every((word) => text.includes(word) || body.includes(word)); };
   const hits = words.length ? pool.filter(inHay) : pool;
   const found = new Set(hits);
-  const said = words.length ? pool.filter((row) => !found.has(row) && inEither(row)) : [];
+  const answer = words.length ? hitsFor(bodies, typed) : null;
+  const saidRows = answer ? pool.filter((row) => !found.has(row) && said(answer, 'items', row.id)).sort((a, b) => saidOrder(answer, 'items', a.id) - saidOrder(answer, 'items', b.id)) : [];
   const starts = (row) => (words.length && String(row.name).toLowerCase().startsWith(words[0]) ? 0 : 1);
   const order = (rows) => [...rows].sort((a, b) => starts(a) - starts(b) || when(b) - when(a));
-  const sorted = [...order(hits), ...order(said)];
+  const sorted = [...order(hits), ...saidRows];
   return (words.length ? sorted : sorted.slice(0, ATTACH_RECENT)).map((row) => ({ key: row.id, row, name: row.name, tag: inRail(row.id) ? 'here' : kindLabel(row) }));
 }
 
@@ -191,24 +224,25 @@ export function mentionRows({ query, library, page, pageRow, workspaces = [], he
   // What this workspace holds (`here`, a Set of library ids) comes first (2026-10-16), then the rest of the library: a
   // note of another project, or a source no project holds, is offered as well. A row found only by what it says stays
   // after every row found by its name, wherever it is.
-  const tier = (row) => (needle && matchRank(row, needle, bodies) === 4 ? 2 : 0) + (here && here.has(row.id) ? 0 : 1) + (!needle && row.type === 'image' ? 4 : 0);
+  const hits = needle ? hitsFor(bodies, needle) : null;
+  const tier = (row) => (needle && matchRank(row, needle, hits) === 4 ? 2 : 0) + (here && here.has(row.id) ? 0 : 1) + (!needle && row.type === 'image' ? 4 : 0);
   const found = needle ? ranked(pool, needle, bodies) : pool;
   const ordered = here ? found.map((row, i) => ({ row, i, t: tier(row) })).sort((a, b) => a.t - b.t || a.i - b.i).map((hit) => hit.row) : found;
-  let hits = ordered.map((row) => ({ kind: 'item', key: row.id, row, name: row.name }));
+  let items = ordered.map((row) => ({ kind: 'item', key: row.id, row, name: row.name }));
   const out = [...verbs];
   if (page && page.title && (!needle || `${page.title} ${page.input}`.toLowerCase().includes(needle))) {
-    if (pageRow) { out.push({ kind: 'item', key: pageRow.id, row: pageRow, name: pageRow.name, open: true }); hits = hits.filter((hit) => hit.key !== pageRow.id); }
+    if (pageRow) { out.push({ kind: 'item', key: pageRow.id, row: pageRow, name: pageRow.name, open: true }); items = items.filter((hit) => hit.key !== pageRow.id); }
     // A page with no title yet is called by its address's host and path, not the address (2026-10-17, model/web-name.js).
     else out.push({ kind: 'fresh', key: `page:${page.input}`, name: /^https?:\/\//i.test(page.input || '') ? webName(page.title, page.input) : mentionName(page.title), input: page.input, open: true });
   }
   const others = workspaces.filter((workspace) => workspace.id !== hereId);
   const named = needle ? findWorkspaces(others, needle) : [];
-  const said = needle ? others.filter((workspace) => !named.includes(workspace) && bodyOf(bodies, 'workspaces', workspace.id).includes(needle)) : [];
-  const spaces = (needle ? [...named, ...said].slice(0, MAX_WORKSPACES) : others.slice(0, FIRST_WORKSPACES))
+  const byDocument = needle ? others.filter((workspace) => !named.includes(workspace) && said(hits, 'workspaces', workspace.id)) : [];
+  const spaces = (needle ? [...named, ...byDocument].slice(0, MAX_WORKSPACES) : others.slice(0, FIRST_WORKSPACES))
     .map((workspace) => ({ kind: 'workspace', key: `ws:${workspace.id}`, id: workspace.id, name: workspace.name, above: workspace.above || [] }));
   // The connected Zotero library (MATH-65 build 2): one row, opened like a library folder, before the library's own.
   const zoteroRow = zotero && (!needle || ZOTERO_ROW.name.toLowerCase().startsWith(needle)) ? [{ kind: 'item', key: ZOTERO_ROW.id, row: ZOTERO_ROW, name: ZOTERO_ROW.name }] : [];
-  return [...out, ...spaces, ...zoteroRow, ...hits.slice(0, MAX_MENTIONS)];
+  return [...out, ...spaces, ...zoteroRow, ...items.slice(0, MAX_MENTIONS)];
 }
 
 /* ------------------------------------------------------------ files in a folder (MATH-22) */

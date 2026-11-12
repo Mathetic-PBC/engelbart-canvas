@@ -2,18 +2,19 @@
 // The card beside a selected box (MATH-70 build 2, 2026-10-07): its own small view (views.cjs `card`, one per window),
 // engelbart://app/box-card.html, drawn by src/renderer/box-card/BoxCard.jsx. These are its only channels, on its own
 // view's ipc; main binds every one to the box the card is showing, so the card names no box, tab or page.
-//   in:  state { mark: { id, note, asks }, running }: the box's note and answers as kept, and what is being asked from it;
-//        a selection's card (2026-10-18) has { mode: 'selection', offer } too, and no mark until it is saved; a
-//        highlight's own card the same, with its mark. `typed`: a key typed in the page, for the note (the card has the
-//        keyboard now)
-//   out: ready(), note(text) (a box's, saved as typed), ask(question), stop(askId), remove(), size({ height, width }),
-//        save(text): a selection's or a highlight's note saved (2026-10-18: nothing is kept before), cancel(): its card
-//        closed with nothing saved
+//   in:  state { mode: 'box', mark: { id, note, asks }, running, type }: the box's note and answers as kept, what is being
+//        asked from it, and how its words look (type: { note, answer, soft } declaration lists, the mark's style on white,
+//        2026-11-11). A note's exchange in the popup (2026-11-11) is { mode: 'thread', mark: { id, note, quote, asks },
+//        running, type, focusAsk (the answer clicked), maxHeight (the page's, CSS px) }. The selection's card of
+//        2026-10-18 (mode 'selection', save, cancel, `typed`) is gone: a page's notes are drawn in the page.
+//   out: ready(), note(text) (a box's, saved as typed), ask(question), stop(askId), remove(), size({ height, width }); for
+//        the popup's answers copy(text), continue(askId) (Continue in project), deleteAsk(askId), and close()
 // Sandboxed and isolated: the card's page gets `window.boxCardAPI` and nothing else.
 
 const CHANNELS = Object.freeze({
   state: 'box-card:state', ready: 'box-card:ready', note: 'box-card:note', ask: 'box-card:ask',
-  stop: 'box-card:stop', remove: 'box-card:remove', size: 'box-card:size', save: 'box-card:save', cancel: 'box-card:cancel',
+  stop: 'box-card:stop', remove: 'box-card:remove', size: 'box-card:size',
+  copy: 'box-card:copy', continue: 'box-card:continue', deleteAsk: 'box-card:delete-ask', close: 'box-card:close',
 });
 
 function runInCard() {
@@ -29,8 +30,10 @@ function runInCard() {
     ask: (question) => ipcRenderer.send(CHANNELS.ask, String(question)),
     stop: (askId) => ipcRenderer.send(CHANNELS.stop, String(askId)),
     remove: () => ipcRenderer.send(CHANNELS.remove),
-    save: (text) => ipcRenderer.send(CHANNELS.save, String(text)),
-    cancel: () => ipcRenderer.send(CHANNELS.cancel),
+    copy: (text) => ipcRenderer.send(CHANNELS.copy, String(text)),
+    continueAsk: (askId) => ipcRenderer.send(CHANNELS.continue, String(askId)),
+    deleteAsk: (askId) => ipcRenderer.send(CHANNELS.deleteAsk, String(askId)),
+    close: () => ipcRenderer.send(CHANNELS.close),
     size: ({ height, width } = {}) => ipcRenderer.send(CHANNELS.size, { height: Number(height), width: Number(width) }),
   }));
 }

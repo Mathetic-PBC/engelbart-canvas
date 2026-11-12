@@ -136,7 +136,8 @@ test('"Add from library" in the Build panel: the ones written in last before any
 
 /* -------------------------------------------------------- what things say (MATH-29) */
 
-const said = (items = {}, workspaces = {}) => ({ items, workspaces });
+// What the main process's search answers (store/search.cjs, since 2026-11-11): the ids it found for a query, best first.
+const answer = (query, items = [], workspaces = []) => ({ query, items: items.map((id) => ({ id, field: 'body', fuzzy: false, snippet: `…${id}…` })), workspaces: workspaces.map((id) => ({ id, snippet: '' })) });
 
 test('a row\'s summary is searched like its name, with or without bodies (MATH-29)', async () => {
   const { searchRows, mentionRows, attachRows } = await load();
@@ -146,67 +147,84 @@ test('a row\'s summary is searched like its name, with or without bodies (MATH-2
   assert.deepEqual(attachRows({ query: 'knowledge lewis', library: summed }).map((r) => r.key), ['s1']);
 });
 
-test('the sidebar\'s search: a row found only by what it says comes after the rows its name finds; case does not matter; without bodies, as before (MATH-29)', async () => {
-  const { searchRows, bodyMaps } = await load();
+test('hitMaps and hitsFor: the main process\'s answer, used for its own query, and for one typed on from it while the next is on its way (2026-11-11)', async () => {
+  const { hitMaps, hitsFor } = await load();
+  const hits = hitMaps(answer('Beyond the', ['p1', 'n1'], ['ws1']));
+  assert.equal(hits.query, 'beyond the', 'lowercased, as the needle is');
+  assert.deepEqual([...hits.items.keys()], ['p1', 'n1']);
+  assert.deepEqual(hits.items.get('n1'), { order: 1, field: 'body', fuzzy: false, snippet: '…n1…' });
+  assert.ok(hits.workspaces.has('ws1'));
+  assert.equal(hitsFor(hits, 'beyond the'), hits);
+  assert.equal(hitsFor(hits, 'beyond the desk'), hits, 'typed on: kept until the answer for it comes');
+  assert.equal(hitsFor(hits, 'beyond'), null, 'typed back: not the answer for it');
+  assert.equal(hitsFor(hits, 'colbert'), null);
+  assert.equal(hitsFor(null, 'x'), null);
+  assert.deepEqual([...hitMaps(null).items.keys()], []);
+});
+
+test('the sidebar\'s search: a row found only by the main process\'s search comes after the rows its name finds, in that search\'s order; without it, as before (MATH-29)', async () => {
+  const { searchRows, hitMaps } = await load();
   const inRail = (id) => id === 'p1';
-  const bodies = bodyMaps(said({ p1: 'Late Interaction over BERT, for passage RETRIEVAL.', n1: 'Notes on retrieval at scale.', c1: 'id,title' }));
-  assert.ok(bodies.items instanceof Map && bodies.workspaces instanceof Map);
-  assert.equal(bodies.items.get('p1'), 'late interaction over bert, for passage retrieval.', 'lowercased once, when the answer comes');
+  const bodies = hitMaps(answer('retrieval', ['p1', 'n1', 'w1']));
   const found = searchRows({ query: 'retrieval', library, inRail, bodies });
-  assert.deepEqual(found.map((r) => r.key), ['w1', 'n1', 'p1'], 'the name match first, then the text matches in the library\'s order');
-  assert.deepEqual(found.map((r) => r.tag), ['link', 'md · note', 'here'], 'a row found by its text looks like any other');
+  assert.deepEqual(found.map((r) => r.key), ['w1', 'p1', 'n1'], 'the name match first, then the rest in the search\'s order (relevance, not the library\'s)');
+  assert.deepEqual(found.map((r) => r.tag), ['link', 'here', 'md · note'], 'a row found by its text looks like any other');
   assert.deepEqual(found.map((r) => Object.keys(r).sort()), found.map(() => ['key', 'kind', 'name', 'row', 'tag']), 'no snippet');
-  assert.deepEqual(searchRows({ query: 'PASSAGE Retrieval', library, inRail, bodies }).map((r) => r.key), ['p1'], 'the whole phrase, in any case');
-  assert.deepEqual(searchRows({ query: 'passage retrieval', library, inRail }).map((r) => r.key), [], 'no bodies: only names, places, kinds and summaries');
+  assert.deepEqual(searchRows({ query: 'PASSAGE Retrieval', library, inRail, bodies: hitMaps(answer('passage retrieval', ['p1'])) }).map((r) => r.key), ['p1'], 'in any case');
+  assert.deepEqual(searchRows({ query: 'passage retrieval', library, inRail }).map((r) => r.key), [], 'no answer: only names, places, kinds and summaries');
+  assert.deepEqual(searchRows({ query: 'passage retrieval', library, inRail, bodies: hitMaps(answer('colbert', ['p1'])) }).map((r) => r.key), [], 'an answer for another query is not used');
   for (const query of ['retrieval', 'colbert', 'import', '', 'xyz']) {
     const before = searchRows({ query, library, inRail }).map((r) => r.key);
     assert.deepEqual(searchRows({ query, library, inRail, bodies: null }).map((r) => r.key), before, query);
-    assert.deepEqual(searchRows({ query, library, inRail, bodies: bodyMaps({}) }).map((r) => r.key), before, query);
+    assert.deepEqual(searchRows({ query, library, inRail, bodies: hitMaps(answer(query)) }).map((r) => r.key), before, query);
   }
   assert.deepEqual(searchRows({ query: '', library, inRail, bodies }).map((r) => r.key), ['g1', 'w1', 'c1', 'f1'], 'empty: the same four');
   // An address or a path goes to the main process as before; what things say plays no part.
   const address = 'https://example.org/new-page';
-  const withAddress = bodyMaps(said({ n1: `see ${address}` }));
+  const withAddress = hitMaps(answer(address, ['n1']));
   assert.deepEqual(searchRows({ query: address, library, inRail, bodies: withAddress, found: undefined }), []);
-  assert.deepEqual(searchRows({ query: '/Users/h/ColBERT.pdf', library, inRail, bodies: withAddress, found: { row: library[1], found: {}, error: null } }).map((r) => r.key), ['p1']);
+  assert.deepEqual(searchRows({ query: '/Users/h/ColBERT.pdf', library, inRail, bodies: hitMaps(answer('/Users/h/ColBERT.pdf', ['n1'])), found: { row: library[1], found: {}, error: null } }).map((r) => r.key), ['p1']);
 });
 
 test('the @ menu: library rows and workspaces found only by what they say come after the ones their names find, within the same caps (MATH-29)', async () => {
-  const { mentionRows, bodyMaps } = await load();
+  const { mentionRows, hitMaps } = await load();
   const workspaces = [
     { id: 'a', name: 'Late interaction', above: [] },
     { id: 'b', name: 'Reading', above: [] },
     { id: 'c', name: 'Writing', above: ['Reading'] },
     { id: 'd', name: 'Here', above: [] },
   ];
-  const bodies = bodyMaps(said({ p1: 'ColBERT: efficient passage search via LATE INTERACTION.' }, { c: 'We compared late interaction with dense retrieval.', b: 'nothing about it', d: 'late interaction, written here' }));
+  const bodies = hitMaps(answer('late interaction', ['p1'], ['c', 'd']));
   const menu = mentionRows({ query: 'late interaction', library, page: null, pageRow: null, workspaces, hereId: 'd', bodies });
   assert.deepEqual(menu.map((r) => r.key), ['ws:a', 'ws:c', 'p1'], 'the workspace by its name, then the one by its document (never the one you are in), then the paper by its text');
   assert.deepEqual(menu[1], { kind: 'workspace', key: 'ws:c', id: 'c', name: 'Writing', above: ['Reading'] }, 'a workspace found by its document looks like any other');
-  assert.deepEqual(mentionRows({ query: 'Late Interaction', library, page: null, pageRow: null, workspaces, hereId: 'd' }).map((r) => r.key), ['ws:a'], 'no bodies: names only');
+  assert.deepEqual(mentionRows({ query: 'Late Interaction', library, page: null, pageRow: null, workspaces, hereId: 'd' }).map((r) => r.key), ['ws:a'], 'no answer: names only');
   assert.deepEqual(mentionRows({ query: 'LATE INTERACTION', library, page: null, pageRow: null, workspaces, hereId: 'd', bodies }).map((r) => r.key), ['ws:a', 'ws:c', 'p1'], 'case does not matter');
-  assert.deepEqual(mentionRows({ query: 'retrieval', library, page: null, pageRow: null, workspaces, bodies }).map((r) => r.key), ['ws:c', 'w1'], 'a workspace by its document; the page by its name');
+  assert.deepEqual(mentionRows({ query: 'retrieval', library, page: null, pageRow: null, workspaces, bodies: hitMaps(answer('retrieval', ['w1'], ['c'])) }).map((r) => r.key), ['ws:c', 'w1'], 'a workspace by its document; the page by its name');
+  // Hudson's case: a paper another project holds, named by its file, found by a typo'd author (2026-11-11).
+  const arxiv = row('ax', '2603.19504v1', 'pdf', ['paper'], { url: 'https://arxiv.org/abs/2603.19504' });
+  assert.deepEqual(mentionRows({ query: 'irene hau', library: [...library, arxiv], page: null, pageRow: null, here: new Set(['p1']), bodies: hitMaps(answer('irene hau', ['ax'])) }).map((r) => r.key), ['ax']);
 
   // Ten library rows at most, and six workspaces at most: what is found by name fills them first.
   const named = Array.from({ length: 10 }, (_, i) => row(`m${i}`, `Interaction ${i}`, 'website', [], { url: `https://example.org/${i}` }));
-  const capped = mentionRows({ query: 'interaction', library: [row('t1', 'Talk', 'website', [], { url: 'https://example.org/t' }), ...named], page: null, pageRow: null, bodies: bodyMaps(said({ t1: 'an interaction' })) });
+  const capped = mentionRows({ query: 'interaction', library: [row('t1', 'Talk', 'website', [], { url: 'https://example.org/t' }), ...named], page: null, pageRow: null, bodies: hitMaps(answer('interaction', ['t1'])) });
   assert.deepEqual(capped.map((r) => r.key), named.map((r) => r.id), 'the row found by its text is past the ten');
-  assert.deepEqual(mentionRows({ query: 'interaction', library: [row('t1', 'Talk', 'website'), ...named.slice(0, 9)], page: null, pageRow: null, bodies: bodyMaps(said({ t1: 'an interaction' })) }).map((r) => r.key).slice(-1), ['t1'], 'with room, it is last');
+  assert.deepEqual(mentionRows({ query: 'interaction', library: [row('t1', 'Talk', 'website'), ...named.slice(0, 9)], page: null, pageRow: null, bodies: hitMaps(answer('interaction', ['t1'])) }).map((r) => r.key).slice(-1), ['t1'], 'with room, it is last');
   const many = Array.from({ length: 6 }, (_, i) => ({ id: `n${i}`, name: `Interaction ${i}`, above: [] }));
-  const spaces = (list) => mentionRows({ query: 'interaction', library: [], page: null, pageRow: null, workspaces: list, bodies: bodyMaps(said({}, { z: 'interaction' })) }).filter((r) => r.kind === 'workspace').map((r) => r.id);
+  const spaces = (list) => mentionRows({ query: 'interaction', library: [], page: null, pageRow: null, workspaces: list, bodies: hitMaps(answer('interaction', [], ['z'])) }).filter((r) => r.kind === 'workspace').map((r) => r.id);
   assert.deepEqual(spaces([{ id: 'z', name: 'Zed', above: [] }, ...many]), many.map((w) => w.id), 'six by name; the one by its document is past the cap');
   assert.deepEqual(spaces([{ id: 'z', name: 'Zed', above: [] }, ...many.slice(0, 2)]), ['n0', 'n1', 'z']);
 });
 
-test('"Add from library": every word in the name, place, kind or summary first; then every word there or in what the row says, newest first (MATH-29)', async () => {
-  const { attachRows, bodyMaps } = await load();
+test('"Add from library": every word in the name, place, kind or summary first; then what the main process\'s search found, in its order (MATH-29)', async () => {
+  const { attachRows, hitMaps } = await load();
   const dated = library.map((r, i) => ({ ...r, last_edited: `2026-09-${String(10 + i).padStart(2, '0')}T00:00:00Z` }));
-  const bodies = bodyMaps(said({ n1: 'How RETRIEVAL works here.', p1: 'Late interaction retrieval.', i1: 'retrieval' }));
-  assert.deepEqual(attachRows({ query: 'retrieval', library: dated, bodies }).map((r) => r.key), ['w1', 'p1', 'n1'], 'the name match, then the text matches newest first; never a picture');
-  assert.deepEqual(attachRows({ query: 'colbert late', library: dated, bodies }).map((r) => r.key), ['p1'], 'one word in the name, the other in the text');
-  assert.deepEqual(attachRows({ query: 'Late Interaction', library: dated, bodies }).map((r) => r.key), ['p1'], 'case does not matter');
+  const bodies = hitMaps(answer('retrieval', ['n1', 'p1', 'i1']));
+  assert.deepEqual(attachRows({ query: 'retrieval', library: dated, bodies }).map((r) => r.key), ['w1', 'n1', 'p1'], 'the name match, then the text matches in the search\'s order; never a picture');
+  assert.deepEqual(attachRows({ query: 'colbert late', library: dated, bodies: hitMaps(answer('colbert late', ['p1'])) }).map((r) => r.key), ['p1'], 'one word in the name, the other in the text');
+  assert.deepEqual(attachRows({ query: 'Late Interaction', library: dated, bodies: hitMaps(answer('late interaction', ['p1'])) }).map((r) => r.key), ['p1'], 'case does not matter');
   assert.deepEqual(attachRows({ query: 'retrieval', library: dated, bodies, taken: ['p1'] }).map((r) => r.key), ['w1', 'n1'], 'what is attached already stays out');
-  assert.deepEqual(attachRows({ query: 'colbert late', library: dated }).map((r) => r.key), [], 'no bodies: as before');
+  assert.deepEqual(attachRows({ query: 'colbert late', library: dated }).map((r) => r.key), [], 'no answer: as before');
   for (const query of ['', 'c', 'retrieval contextual']) {
     assert.deepEqual(attachRows({ query, library: dated, bodies: null }).map((r) => r.key), attachRows({ query, library: dated }).map((r) => r.key), query);
   }
@@ -231,7 +249,7 @@ test('search: a bare address is still found as text in the library first, then t
 /* -------------------------------------------------------- ranked before the cut (MATH-59) */
 
 test('@List puts a note named List first even with ten older rows whose summaries say "list" (MATH-59)', async () => {
-  const { mentionRows, searchRows, bodyMaps } = await load();
+  const { mentionRows, searchRows, hitMaps } = await load();
   const older = Array.from({ length: 10 }, (_, i) => row(`o${i}`, `Older ${i}`, 'md', ['note'], { summary: `This bug report lists issue ${i}; a TODO list.` }));
   const named = [
     ...older,
@@ -243,7 +261,7 @@ test('@List puts a note named List first even with ten older rows whose summarie
   assert.equal(menu.length, 10, 'still ten');
   assert.deepEqual(menu.slice(0, 3).map((r) => r.key), ['l1', 'b1', 'a1'], 'a name that starts with it, a name that holds it, then its place, then summaries');
   assert.deepEqual(menu.slice(3).map((r) => r.key), older.slice(0, 7).map((r) => r.id), 'summaries after, in library order, cut after sorting');
-  const bodies = bodyMaps({ items: { o9: 'list' }, workspaces: {} });
+  const bodies = hitMaps(answer('list', ['o9']));
   const only = [row('x1', 'Said list', 'website', [], { url: 'https://example.org/x' }), row('x2', 'Quiet', 'website', [], { url: 'https://example.org/y' })];
   assert.deepEqual(mentionRows({ query: 'list', library: [...only, ...older], page: null, pageRow: null, bodies }).filter((r) => r.kind === 'item').map((r) => r.key)[0], 'x1', 'what only its text holds stays last');
   assert.deepEqual(searchRows({ query: 'list', library: named, inRail: () => false }).map((r) => r.key).slice(0, 3), ['l1', 'b1', 'a1'], 'the sidebar\'s search ranks the same way, uncut');
@@ -333,7 +351,23 @@ test('the @ menu offers the whole library, what this workspace holds first, then
   assert.deepEqual(items(mentionRows({ query: 'zeb', library: lib, here })), ['c', 'a', 'b'], 'typed: here first, then every other match');
   assert.deepEqual(items(mentionRows({ query: '', library: lib, here })), ['c', 'd', 'a', 'b'], 'nothing typed: the same order');
   assert.deepEqual(items(mentionRows({ query: 'zeb', library: lib })), ['a', 'b', 'c'], 'without `here`, the library\'s order');
-  const bodies = { items: new Map([['d', 'about zebras']]), workspaces: new Map() };
+  const bodies = { query: 'zeb', items: new Map([['d', { order: 0 }]]), workspaces: new Map() };
   assert.deepEqual(items(mentionRows({ query: 'zeb', library: lib, here, bodies })), ['c', 'a', 'b', 'd'], 'found only by what it says: after every name, even here');
   assert.deepEqual(items(mentionRows({ query: 'zebra outside', library: lib, here })), ['b'], 'words with a space between them');
+});
+
+test('the @ menu stays open past a space while the search finds the words in what is known about a thing or in its notes, never for running text alone (2026-11-11)', async () => {
+  const { contentHolds, hitMaps } = await import(require('node:url').pathToFileURL(require('node:path').join(__dirname, '../src/renderer/model/rail.js')).href);
+  const answer = (query, items) => hitMaps({ query, items, workspaces: [] });
+  // `@irene hau`: the paper's authors, with a typo, are in what is known about it.
+  assert.equal(contentHolds(answer('irene hau', [{ id: 'p', field: 'about', fuzzy: true }]), 'irene hau'), true);
+  assert.equal(contentHolds(answer('voice notes', [{ id: 'p', field: 'notes' }]), 'voice notes'), true, 'the person\'s note on it');
+  assert.equal(contentHolds(answer('beyond the desk', [{ id: 'p', field: 'name' }]), 'Beyond the Desk '), true, 'any case, a space after');
+  // Found only in a thing's text: writing, not a search.
+  assert.equal(contentHolds(answer('wrote that the', [{ id: 'p', field: 'body' }]), 'wrote that the'), false);
+  assert.equal(contentHolds(answer('irene', [{ id: 'p', field: 'about' }]), 'irene h'), true, 'the answer it goes on from holds it while the next is on its way');
+  assert.equal(contentHolds(answer('irene', [{ id: 'p', field: 'about' }]), 'other words'), false, 'an answer for something else does not');
+  assert.equal(contentHolds(answer('a b c d e f', [{ id: 'p', field: 'about' }]), 'a b c d e f'), false, 'six words are a sentence');
+  assert.equal(contentHolds(null, 'irene hau'), false);
+  assert.equal(contentHolds(answer('', []), ''), false);
 });

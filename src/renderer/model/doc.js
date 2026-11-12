@@ -857,6 +857,9 @@ export const noteParts = (text, opts) => {
  * note is in Caveat, and its field's caret goes by Caveat's widths, so the name keeps the width it has in Caveat (its own
  * text, transparent) and the label is drawn over it (aria-hidden, not selectable): the field and its backdrop wrap alike.
  */
+// `plain` (2026-11-11, a pdf's note; Hudson: "i hate that @bart … is in a standard font"): the name in the note's own
+// type, blue, nothing drawn over it.
+export const agentPlainHtml = (token) => `<span data-agent="${esc(token.slice(1).toLowerCase())}" style="color:#0070f3">${esc(token)}</span>`;
 export const agentLabelHtml = (token) => `<span data-agent="${esc(token.slice(1).toLowerCase())}" style="position:relative;color:transparent">${esc(token)}<span aria-hidden="true" style="position:absolute;left:0;top:50%;transform:translateY(-50%);color:#0070f3;font:500 .75em/1 var(--font-sans);letter-spacing:normal;white-space:nowrap;user-select:none;pointer-events:none">${esc(token)}</span></span>`;
 /**
  * A margin note as shown while it is not being edited: its text escaped, each library mention a chip (libHtml), and with
@@ -865,7 +868,7 @@ export const agentLabelHtml = (token) => `<span data-agent="${esc(token.slice(1)
 export function noteHtml(text, opts) {
   const lead = opts && opts.agents ? String(text ?? '').match(NOTE_AGENT_RE) : null, at = lead ? (lead[1] ? 1 : 0) : -1;
   return noteParts(text, opts).map((p, i) => {
-    if (i === at) return agentLabelHtml(p);
+    if (i === at) return opts && opts.agentPlain ? agentPlainHtml(p) : agentLabelHtml(p);
     const lib = p.match(LIB_MENTION_RE);
     if (FILE_MENTION_RE.test(p)) return fileHtml(p, opts);
     return lib ? libHtml(lib[1], lib[2], opts && opts.libName, undefined, opts) : esc(p);
@@ -875,9 +878,9 @@ export function noteHtml(text, opts) {
  * A note's field's backdrop (2026-10-06): the field's text exactly as typed, library mentions included, in the note's own
  * ink, with its leading @bart a label. The field's own text is transparent over it.
  */
-export function noteInkHtml(text) {
+export function noteInkHtml(text, opts) {
   const s = String(text ?? ''), lead = s.match(NOTE_AGENT_RE);
-  return lead ? esc(lead[1]) + agentLabelHtml(lead[2]) + esc(s.slice(lead[0].length)) : esc(s);
+  return lead ? esc(lead[1]) + (opts && opts.agentPlain ? agentPlainHtml(lead[2]) : agentLabelHtml(lead[2])) + esc(s.slice(lead[0].length)) : esc(s);
 }
 /** Where in a note's text a click lands: `offset` characters into its `part`-th piece; a mention's piece is passed whole. */
 export function noteOffset(text, part, offset, opts) {

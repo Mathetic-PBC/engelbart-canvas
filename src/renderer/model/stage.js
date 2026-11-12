@@ -5,7 +5,7 @@
 import { kindLabel, isNote } from './kind.js';
 import { looksAddable } from './rail.js';
 import { kindOf } from './address.js';
-import { addressKey } from '../../shared/address-key.cjs';
+import { addressKey, isPreviewAddress } from '../../shared/address-key.cjs';
 import { splitTarget } from '../../shared/passage-link.cjs';
 
 /** The most tabs the Stage holds; past it, what is opened takes the place of the tab in front (Hudson, 2026-09-23). */
@@ -53,14 +53,50 @@ export function sectionAt(sections, find, to) {
 }
 
 /**
+ * A source's sections as the Stage shows them (2026-11-11): those main found in every @discover guide
+ * (main/store/guide-sections.cjs, in their order), then any of the clicked guide's (`given`) not among them — a guide
+ * just written may not be on disk yet. Each passage once (`find` + `to`).
+ */
+export function mergeSections(found, given) {
+  const out = [], seen = new Set();
+  for (const section of [...(found || []), ...(given || [])]) {
+    if (!section || !section.find) continue;
+    const key = `${section.find}\n${section.to || ''}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(section);
+  }
+  return out;
+}
+
+/**
  * A tab a link's passage goes to (Stage claim): it waits there as `pendingFind` / `pendingTo` until what the tab shows is
- * ready. The sections an @discover guide gave with it (guideSections, 2026-10-03) replace the tab's, the clicked one in
- * front (`activeSection`); a passage from anywhere else leaves the tab none. No passage: the tab as it was.
+ * ready. The sections an @discover guide gave with it (guideSections, 2026-10-03) replace the clicked guide's the tab had
+ * (`linkSections`); since 2026-11-11 they are shown with every other guide's for the source (`foundSections`, main's), so
+ * a passage from anywhere else keeps them all. The section the passage starts, if any, is the one in front
+ * (`activeSection`). No passage: the tab as it was.
  */
 export function withPassage(tab, find, to, sections, page = null) {
   if (!find) return tab;
-  const list = Array.isArray(sections) ? sections : [];
-  return { ...tab, pendingFind: find, pendingTo: to || null, pendingPage: page || null, sections: list, activeSection: sectionAt(list, find, to) };
+  const given = Array.isArray(sections) ? sections : tab.linkSections || [];
+  const list = mergeSections(tab.foundSections, given);
+  return { ...tab, pendingFind: find, pendingTo: to || null, pendingPage: page || null, linkSections: given, sections: list, activeSection: sectionAt(list, find, to) };
+}
+
+/**
+ * A tab given the sections main found for its source (2026-11-11), `key` the source they are for (sourceKey): kept beside
+ * the clicked guide's, the section in front staying in front. Found for a source the tab no longer shows, or the same as
+ * it has: the tab as it was.
+ */
+export function withFoundSections(tab, key, found) {
+  if (!tab || sourceKey(tabSource(tab)) !== key) return tab;
+  const list = Array.isArray(found) ? found : [];
+  if (tab.sectionsKey === key && JSON.stringify(tab.foundSections || []) === JSON.stringify(list)) return tab;
+  // (the clicked guide's go with the source they were clicked for: a page that went on by a link is another source)
+  const links = !tab.sectionsKey || tab.sectionsKey === key ? tab.linkSections : null;
+  const sections = mergeSections(list, links);
+  const was = tab.sections && tab.activeSection >= 0 ? tab.sections[tab.activeSection] : null;
+  return { ...tab, sectionsKey: key, foundSections: list, linkSections: links, sections, activeSection: was ? sectionAt(sections, was.find, was.to) : -1 };
 }
 
 /** A tab whose passage was found (Stage landed): it waits no longer, and the section it starts is the one in front. */
@@ -71,11 +107,46 @@ export function landTab(tab, find) {
 }
 
 /**
- * Whether a link's passage, found in a pdf, opens the find card with its words: yes, as ever, except in one an
- * @discover guide's sections came with (2026-10-03), where the Sections menu shows what was found instead. (A page or a
- * drawn file never opens it: Stage land, 2026-10-03.)
+ * Whether a link's passage, found in a pdf, opens the find card with its words: yes, as ever, except when it is one of
+ * the source's @discover sections (2026-10-03; since 2026-11-11 any guide's, `activeSection`), where the Sections menu
+ * shows what was found instead. (A page or a drawn file never opens it: Stage land, 2026-10-03.)
  */
-export const landingFinds = (tab) => !(tab && tab.pdf && tab.sections && tab.sections.length);
+export const landingFinds = (tab) => !(tab && tab.pdf && tab.sections && tab.sections.length && tab.activeSection >= 0);
+
+/* ------------------------------------------------------- a source's annotation settings and sections (2026-11-11) */
+
+const ANNOTATABLE_PAGE = /^(https?|file):/i;
+
+/**
+ * What a tab shows that can be annotated, as main's annotation settings and guide sections take it: `{ rowId, url }`
+ * (either may be null) — a pdf by its library row and its address; a page in a native view (the web, an html file) by
+ * its address and its library row while it still is that row. null for anything else: a blank tab, a file drawn here,
+ * a pdf that failed, a local server or a sandbox's preview (whose address changes from run to run).
+ */
+export function tabSource(tab) {
+  if (!tab) return null;
+  if (tab.pdf) {
+    if (tab.pdf.error || (!tab.pdf.rowId && !tab.pdf.url)) return null;
+    return { rowId: tab.pdf.rowId || null, url: tab.pdf.url || null };
+  }
+  if (tab.file || tab.restore) return null;
+  const k = kindOf(tab.url);
+  if (!(k.kind === 'web' || k.kind === 'disk' || tab.opened)) return null;
+  const url = (tab.web && tab.web.url) || tab.url;
+  if (!url || !ANNOTATABLE_PAGE.test(url) || isPreviewAddress(url)) return null;
+  return { rowId: (tab.row && tab.item) || null, url };
+}
+
+/** One string for a source ({ rowId, url }), to tell whether what was read is still for what a tab shows; '' for none. */
+export const sourceKey = (where) => (where ? `${where.rowId || ''}|${addressKey(where.url || '')}` : '');
+
+/** Whether a change to source `where` (main's announcement) is for the source `mine`: the same row, else the same address. */
+export function sameSource(mine, where) {
+  if (!mine || !where) return false;
+  if (mine.rowId && where.rowId) return mine.rowId === where.rowId;
+  const a = addressKey(mine.url || ''), b = addressKey(where.url || '');
+  return !!a && a === b;
+}
 
 /** The library row a link's address is: one the Stage shows whose path (or file: address) or url is that address. */
 export function rowForAddress(library, address) {

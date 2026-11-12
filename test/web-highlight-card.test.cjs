@@ -1,9 +1,9 @@
 'use strict';
 
-// A web page's highlights and their card (2026-10-18): what a click lands on (page-preload's inRects, highlightAt), a
-// selection inside a highlight being that highlight (holdingHighlight: never a second mark for one passage), where a
-// noted highlight's symbol goes (symbolPlace) and how it is drawn (boxes.cjs's boxesCss, in the boxes' one html::after
-// rule, so the page's layout is never touched), and when the card's Save can be pressed (BoxCard.jsx's canSave).
+// A web page's highlights (2026-10-18): what a click lands on (page-preload's inRects, highlightAt), a selection inside a
+// highlight being that highlight (holdingHighlight: never a second mark for one passage), and boxes.cjs's note chips in the
+// boxes' html::after rule. Since 2026-11-11 a highlight's note is drawn in the page (test/web-notes.test.cjs) and a click on
+// an answer's line opens the popup (BoxCard.jsx ThreadCard, below): the note symbol and the selection card's Save are gone.
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
@@ -66,18 +66,6 @@ test('a selection wholly inside a highlight is that highlight (its card opens, n
   assert.equal(PAGE.holdingHighlight(broken, range(1, 2)), null, 'another document\'s range is none');
 });
 
-test('the note symbol sits over the top right of the highlight\'s first line, a little out from it', () => {
-  const at = PAGE.symbolPlace([{ left: 0, top: 0, width: 0, height: 0 }, { left: 100, top: 50, width: 200, height: 20 }, { left: 20, top: 72, width: 120, height: 20 }]);
-  const tenth = (n) => Math.round(n * 10) / 10;
-  assert.deepEqual(at, { x: tenth(300 - PAGE.CHIP * 0.35), y: tenth(50 - PAGE.CHIP * 0.6), size: PAGE.CHIP }, 'the first line with a box, not an empty one');
-  assert.ok(PAGE.CHIP >= 14 && PAGE.CHIP <= 16);
-  assert.ok(at.x < 300 && at.x + at.size > 300, 'over the line\'s right end');
-  assert.ok(at.y < 50 && at.y + at.size > 50, 'over its top');
-  assert.deepEqual(PAGE.symbolPlace([{ left: 10.04, top: 10.04, width: 10, height: 10 }], 16), { x: 14.4, y: 0.4, size: 16 }, 'to a tenth of a pixel');
-  assert.equal(PAGE.symbolPlace([]), null);
-  assert.equal(PAGE.symbolPlace([{ left: 1, top: 1, width: 0, height: 9 }]), null, 'no box: no symbol');
-});
-
 test('the symbols are drawn in the boxes\' html::after rule, a blue chip with a white ring and lines; with no boxes too', () => {
   assert.equal(BOXES.boxesCss([], null, null, null, []), '');
   const css = BOXES.boxesCss([], null, null, null, [{ x: 100, y: 40, size: 15 }]);
@@ -108,16 +96,25 @@ function loadCard() {
   return compiled.exports;
 }
 
-test('Save: pressable with a note; for a kept highlight also with its note emptied (to clear it), never for nothing new', () => {
-  const { canSave, SEL_CSS } = loadCard();
-  assert.equal(canSave('', '', false), false, 'a new selection with no note');
-  assert.equal(canSave('   ', '', false), false);
-  assert.equal(canSave('Hi', '', false), true);
-  assert.equal(canSave('', 'Old', true), true, 'a kept note cleared');
-  assert.equal(canSave('', '', true), false);
-  assert.equal(canSave('Edited', 'Old', true), true);
-  // the look asked for
-  assert.match(SEL_CSS, /#0070f3/);
-  assert.match(SEL_CSS, /#9a9a9a/);
-  assert.match(SEL_CSS, /#6b6b6b/);
+test('the popup (2026-11-11): the exchange in the note\'s own type, Sources always, Continue / Copy / Delete only on hover, no spinner, no rule', () => {
+  const React = require('react');
+  const { renderToStaticMarkup } = require('react-dom/server');
+  const card = loadCard();
+  const type = { note: "font:500 24px/1.2 'Caveat',cursive;letter-spacing:.2px;color:#1f2633", answer: "font:500 24px/1.2 'Caveat',cursive;letter-spacing:.2px;color:#1f2633", soft: "font:500 24px/1.2 'Caveat',cursive;letter-spacing:.2px;color:#8f8f8f" };
+  const answer = 'It is the **oNLine System**. [see](https://example.com/a#cite=web&find=x)';
+  const msg = { mode: 'thread', mark: { id: 'h1', note: '@bart what is this', quote: 'the oNLine System', asks: [{ id: 'a1', question: 'what is this', answer }] }, running: [{ askId: 'r1', markId: 'h1', question: 'and then?', activity: 'Reading' }], type, focusAsk: 'a1', maxHeight: 700 };
+  const html = renderToStaticMarkup(React.createElement(card.ThreadCard, { msg }));
+  assert.match(html, /font:500 24px\/1\.2 &#x27;Caveat&#x27;,cursive|font:500 24px\/1.2 'Caveat',cursive/, 'the note\'s type, not the sans');
+  assert.match(html, /data-thread-ask="a1"/);
+  assert.match(html, /data-acts="1"[^>]*>.*Continue in project.*Copy.*Delete/);
+  assert.match(card.THREAD_CSS, /\[data-acts\]\{opacity:0/, 'hidden until the pointer is on the answer');
+  assert.match(card.THREAD_CSS, /\[data-thread-ask\]:hover \[data-acts\]/);
+  assert.match(html, /class="eb-wave"/, 'Bart at work: the wave');
+  assert.doesNotMatch(html, /card-spin|border-radius:50%/, 'no spinner');
+  assert.doesNotMatch(html, /border-top|border-bottom/, 'no horizontal rule');
+  assert.match(html, /“the oNLine System”/);
+  assert.equal(card.THREAD_W, require('../src/main/browser/views.cjs').THREAD_W, 'main sizes the view for the card it is');
+  // looksOf: the mark's type, else as before
+  assert.equal(card.looksOf(null).answer.font, '15px/1.55 var(--font-sans)');
+  assert.equal(card.looksOf(type).answer.font, "500 24px/1.2 'Caveat',cursive");
 });

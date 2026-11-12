@@ -38,8 +38,10 @@ const { default: PaperView } = loadView();
 
 /* ------------------------------------------------------------------------------------------------ a fake DOM */
 
-// A card's height in its own (desk) px, at any zoom: its note, and 120 an answer and 90 an answer being written in it.
-const cardHeight = (el) => 44 + el.children.filter((c) => c.dataset.ask != null).length * 120 + el.children.filter((c) => c.dataset.askRun != null).length * 90;
+// A card's height in its own (desk) px, at any zoom: its note, and 24 for the one folded line an exchange with Bart is
+// (2026-11-11; until then 120 an answer and 90 an answer being written, each drawn in the card).
+const THREAD_H = 24;
+const cardHeight = (el) => 44 + el.children.filter((c) => c.dataset.thread != null).length * THREAD_H;
 const camel = (name) => name.replace(/-([a-z])/g, (_, c) => c.toUpperCase());
 function styleOf() {
   const style = { setProperty(k, v) { style[k] = v; } };
@@ -156,8 +158,8 @@ test('at 50%, 100% and 200% every card is in the pane, at its highlight\'s heigh
   // and is moved in over the text's edge rather than past the pane's.
   near(base.boxes.m1.width, NOTE_MIN * base.ns, 1e-9, 'NOTE_MIN');
   near(base.boxes.m1.left + base.boxes.m1.width, base.vR, 1e-9, 'against the pane\'s right side');
-  near(base.boxes.m1.height, (44 + 120) * base.ns, 1e-9, 'its note and its answer');
-  near(base.boxes.m2.height, (44 + 2 * 120) * base.ns, 1e-9, 'the answer moved on its own before is in the card');
+  near(base.boxes.m1.height, (44 + THREAD_H) * base.ns, 1e-9, 'its note and its exchange\'s one line');
+  near(base.boxes.m2.height, (44 + THREAD_H) * base.ns, 1e-9, 'two answers are one line still');
   near(base.boxes.m3.width, 150 * base.ns, 1e-9, 'a typed note keeps the width it was written with');
   near(base.boxes.m3.left, 0.2 * 612, 1e-9, 'where it was typed');
   inPane(base, '100%');
@@ -171,7 +173,7 @@ test('at 50%, 100% and 200% every card is in the pane, at its highlight\'s heigh
     near(at.boxes.m2.top, 0.45 * pageW - POS_DY, 1e-9, `${f * 100}%: a moved one too`);
     assert.ok(at.boxes.m1.top >= 0.2 * pageW - 6 - 1e-9, `${f * 100}%: a highlight's note no higher than its highlight`);
     near(at.ns, noteScale(pageW), 1e-9, `${f * 100}%: drawn at the page's note scale`);
-    near(at.boxes.m1.height, (44 + 120) * at.ns, 1e-9, `${f * 100}%: its height at that scale`);
+    near(at.boxes.m1.height, (44 + THREAD_H) * at.ns, 1e-9, `${f * 100}%: its height at that scale`);
     if (f === 0.5) {
       assert.equal(at.ns, 10 / 24, '50%: a 306 px page would draw notes under NOTE_FLOOR: held there');
       near(at.boxes.m3.left, G + 0.2 * pageW, 1e-9, '50%: where it was typed, the page narrower');
@@ -299,14 +301,13 @@ test('a card beside its page goes against the text, as wide as the room the pane
   inPane(at, '30%');
 });
 
-test('one card a highlight: its note, then each answer and each answer being written, with room between and no rule; an answer\'s question shows only when the note does not ask it now', async () => {
+test('one card a highlight: its note, then its exchange with Bart folded to one line that opens the thread; nothing of an answer is drawn in the card (2026-11-11)', async () => {
   const { view } = viewer({
     1: [{ id: 'm1', rects: [{ x: 0.1, y: 0.2, w: 0.5, h: 0.015 }], side: 'right', y: 0.2, note: '@bart and then?', text: 'a', asks: [
       { id: 'a1', question: 'why?', answer: 'Because.', meta: { name: 'Sonnet', effort: 'high' }, pos: { x: -2, y: 0.9 } },
-      { id: 'a2', question: 'and then?', answer: 'Then.', pos: null },
+      { id: 'a2', question: 'and then?', answer: '**Then** it [settles](https://example.com/x#find=settles).', pos: null },
     ] }],
   });
-  view.props.pendingAsks = [{ askId: 'h1', markId: 'm1', page: 1, question: 'and then?' }];
   view.zoom = 1;
   await open(view);
   const cards = view.sheets[1].notes.querySelectorAll('[data-box]');
@@ -314,30 +315,67 @@ test('one card a highlight: its note, then each answer and each answer being wri
   const [card] = cards;
   assert.equal(card.style.border, undefined, 'nothing of the card to see: no edge');
   assert.equal(card.style.background, undefined, 'no fill');
-  const [note, a1, a2, run] = card.children;
-  assert.ok(note.dataset.cardNote, 'the note at the top, no grip over it');
-  assert.equal(card.querySelectorAll('[data-grip]').length, 0);
-  assert.deepEqual([a1.dataset.ask, a2.dataset.ask, run.dataset.askRun], ['a1', 'a2', 'h1'], 'the answers in order, then the one being written');
-  for (const sec of [a1, a2, run]) { assert.equal(sec.style.borderTop, undefined, 'no rule'); assert.equal(sec.style.marginTop, '10px', 'room instead'); }
-  assert.match(a1.innerHTML, />why\?</, 'an earlier question of the thread is shown');
-  assert.doesNotMatch(a1.innerHTML, /Sonnet/, 'the model is kept (meta) but not shown (MATH-70 build 3)');
-  assert.doesNotMatch(a2.innerHTML, />and then\?</, 'the note asks it now: not shown again');
-  assert.equal(run.querySelector('[data-run-question]').style.display, 'none', 'nor over the answer being written');
+  const [note, line] = card.children;
+  assert.ok(note.dataset.cardNote, 'the note at the top');
+  assert.equal(line.dataset.thread, 'm1', 'then the exchange, one line');
+  assert.equal(card.querySelectorAll('[data-ask]').length + card.querySelectorAll('[data-ask-run]').length + card.querySelectorAll('[data-ask-body]').length, 0, 'no answer in the card');
+  const title = line.querySelector('[data-thread-title]');
+  assert.equal(title.textContent, 'Then it settles.', 'what the last answer begins with, as plain words');
+  assert.equal(title.className, '', 'no wave: nothing is being written');
+  assert.match(line.style.color, /#0070f3/, 'the app\'s blue');
+  assert.match(line.style.font, /Caveat/, 'in the note\'s own type, not the app\'s sans');
+  assert.doesNotMatch(line.innerHTML + title.textContent, /Sonnet/, 'the model is kept (meta) but not shown (MATH-70 build 3)');
+  // A click opens the thread's popup; it is not a press on the card (no drag, no caret).
+  let stopped = 0;
+  line.onmousedown({ button: 0, stopPropagation() { stopped += 1; }, preventDefault() {} });
+  assert.equal(stopped, 1);
+  line.onclick({ preventDefault() {}, stopPropagation() {} });
+  assert.deepEqual(view.state.thread, { markId: 'm1', page: 1 });
   // The card is where its mark would be beside the page: a1's own place from before cards is not read.
   assert.equal(view.drawn[1].boxes.length, 1);
   assert.ok(view.drawn[1].boxes[0].left >= 0.9 * 612 - 1e-9 || view.drawn[1].boxes[0].left + view.drawn[1].boxes[0].width <= 612);
 });
 
-test('a card has a move handle at its lower right; a press on it drags the card (2026-10-16, later)', async () => {
+test('while Bart works the folded line says what he is doing as the wave, changed in place; no spinner (2026-11-11)', async () => {
+  const { view } = viewer({ 1: [{ id: 'm1', rects: [{ x: 0.1, y: 0.2, w: 0.5, h: 0.015 }], side: 'right', y: 0.2, note: '@bart why?', text: 'a' }] });
+  view.props.pendingAsks = [{ askId: 'h1', markId: 'm1', page: 1, question: 'why?' }];
+  view.zoom = 1;
+  await open(view);
+  const card = view.sheets[1].notes.querySelector('[data-box]'), line = card.querySelector('[data-thread]'), title = line.querySelector('[data-thread-title]');
+  assert.equal(title.textContent, 'Bart · Thinking');
+  assert.equal(title.className, 'eb-wave', 'the app\'s moving grey wave');
+  assert.doesNotMatch(JSON.stringify(card.children.map((c) => [c.style.animation, c.innerHTML])), /card-spin/, 'no spinner');
+  const draws = countDraws(view);
+  const tick = (patch) => { const before = view.props.pendingAsks; view.props.pendingAsks = [{ ...before[0], ...patch }]; view.syncPending(before); };
+  tick({ activity: 'Reading', log: ['Read tutortrace.pdf'] });
+  assert.equal(view.sheets[1].notes.querySelector('[data-thread]'), line, 'the same line');
+  assert.equal(title.textContent, 'Bart · Reading');
+  assert.equal(draws.n, 0, 'the page was not drawn again for it');
+  // It failed with no answer: the line says so, still, until the thread's × closes it.
+  tick({ error: 'The CLI quit.' });
+  const failed = view.sheets[1].notes.querySelector('[data-thread-title]');
+  assert.equal(failed.textContent, 'Bart · No answer');
+  assert.equal(failed.className, '');
+  // The answer lands: the run goes, the line is the answer's first words.
+  const before = view.props.pendingAsks;
+  view.props.pendingAsks = [];
+  view.addAsk(1, 'm1', { id: 'a1', question: 'why?', answer: 'Because of κ.', meta: {}, at: 'now' });
+  view.syncPending(before);
+  assert.equal(view.sheets[1].notes.querySelector('[data-thread-title]').textContent, 'Because of κ.');
+});
+
+test('a card has a move handle at its lower left and a resize handle at its lower right, each in its own container (2026-11-11)', async () => {
+  const { FREE_MIN } = await loadCanvas();
   const { view, host } = viewer({ 1: [{ id: 'f', rects: [], side: null, y: 0.5, note: 'typed', text: '', pos: { x: 0.3, y: 0.5 }, w: 150 }] });
   view.zoom = 1;
   await open(view);
-  const b = view.drawn[1].boxes[0], grip = b.el.querySelector('[data-move]');
-  assert.ok(grip, 'the handle');
-  assert.equal(b.el.lastElementChild, grip, 'after what the card holds');
-  assert.match(grip.innerHTML, /<svg/);
+  const b = view.drawn[1].boxes[0], grip = b.el.querySelector('[data-move]'), size = b.el.querySelector('[data-size]');
+  assert.ok(grip && size, 'both handles');
+  assert.deepEqual([grip.dataset.handle, size.dataset.handle], ['move', 'size']);
+  assert.deepEqual(b.el.children.slice(-2), [grip, size], 'after what the card holds');
+  assert.match(grip.innerHTML, /<svg/); assert.match(size.innerHTML, /<svg/);
   const startLeft = b.left, startTop = b.top;
-  b.el.getBoundingClientRect = () => ({ left: startLeft, top: startTop });
+  b.el.getBoundingClientRect = () => ({ left: startLeft, top: startTop, right: startLeft + b.width });
   grip.onmousedown({ button: 0, clientX: startLeft + 140, clientY: startTop + 40, stopPropagation() {}, preventDefault() {} });
   assert.ok(view.drag, 'dragging');
   view.drag.at = { x: startLeft + 140 - 60, y: startTop + 40 + 30 };
@@ -346,6 +384,26 @@ test('a card has a move handle at its lower right; a press on it drags the card 
   const at = laidOut(view, host).boxes.f;
   near(at.left, startLeft - 60, 1e-9, 'moved with the pointer');
   near(at.top, startTop + 30, 1e-9);
+  // Resized: as wide as the pointer is from its left edge, in note px; kept on the mark, its place unchanged.
+  const c = view.drawn[1].boxes[0], ns = laidOut(view, host).ns, m = view.marks[1][0];
+  c.el.getBoundingClientRect = () => ({ left: c.left, top: c.top, right: c.left + c.width });
+  c.el.querySelector('[data-size]').onmousedown({ button: 0, clientX: c.left + c.width, clientY: c.top + 50, stopPropagation() {}, preventDefault() {} });
+  assert.ok(view.sizing, 'resizing');
+  assert.equal(host.dataset.sizing, '1');
+  view.sizeTo({ clientX: c.left + 200 * ns });
+  assert.equal(m.w, 200);
+  assert.equal(m.wide, true, 'a width of its own, not its margin\'s');
+  near(laidOut(view, host).boxes.f.width, 200 * ns, 1e-9, 'laid out at it while dragged');
+  view.sizeTo({ clientX: c.left + 5 });
+  assert.equal(m.w, FREE_MIN, 'never narrower than a note is written');
+  view.sizeTo({ clientX: c.left + 180 * ns });
+  view.endSize();
+  assert.equal(view.sizing, null);
+  assert.equal(host.dataset.sizing, undefined);
+  const after = laidOut(view, host).boxes.f;
+  near(after.width, 180 * ns, 1e-9);
+  near(after.left, at.left, 1e-9, 'its left edge stays');
+  near(after.top, at.top, 1e-9);
 });
 
 test('a pinch out near the paper\'s top keeps page 1 at the pane\'s top: no white band above it, no jump when it settles', async (t) => {

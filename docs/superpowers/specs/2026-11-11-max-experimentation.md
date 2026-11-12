@@ -1,0 +1,146 @@
+# max-experimentation (2026-11-11)
+
+Branch `max-experimentation`, from `fix/bart-shift-enter` at 21104c4: the commit the Mac beta feed serves as 0.1.26
+(checked against `engelbart/beta/latest-mac.yml` on the day). `origin/testing` is 22 commits ahead of that base and
+reworks the Stage's web highlights (d8a6e3e and after); merging the two will conflict in `src/main/browser/`.
+
+Hudson's request had four parts: the Stage never gets past Cloudflare's check; search reads names, not contents; the
+"Annotations" note (PDFs); and its "Websites" and "UI" sections. This records what each became and what is not verified.
+
+## Annotations on PDFs
+
+| Hudson's item | What it is now | Where |
+|---|---|---|
+| "the white box overlapping text telling me to write a note or ask bart is annoying … select text, hit enter … or start typing and … see where it actually starts typing" | No card opens on a selection. Enter keeps it as a highlight; the first character typed keeps it with that character as its note, and the note opens in the margin beside its highlight with the keyboard in it. Escape or a click elsewhere drops it. David's empty card (2026-10-18) and its placement code are removed. | `PaperView.jsx` `pdfMouseUp`, `pendingSelKey` |
+| "There should be no spinner, it should be a gradient for bart" | What Bart is doing is said as the app's moving grey wave (`.eb-wave`), on the card's folded line and in the popup. No spinner is drawn anywhere in the viewer. | `threadLine`, `fillThreadLine`, `renderThread` |
+| "when i hover over a note I should be able to see a container, and this icon is way too small/without a container" | Pointing at a card shows a faint container, and two 22 px handles, each in a container of its own: move at the lower left, resize at the lower right. They keep their size at every zoom. | `LAYER_CSS` (`[data-box]::before`, `[data-handle]`), `cardBox` |
+| "expand the note by basically how i would resize an image … right corner for [resizing] … lower left for actually dragging" | Dragging the lower-right handle sets the card's width (80 note px up to the pane's width); the words wrap to it and the height follows. The width is kept on the mark (`w`, `wide`), and the card keeps the place it had (`pos`). Only the width is the person's: a note's height is its text's. | `startSize`, `sizeTo`, `endSize`, `arrangePages` |
+| "i hate that @bart and bart response is in a standard font" | `@bart` is in the note's own type, blue. An answer is in the note's type too (`answerType`). | `model/doc.js agentPlainHtml`, `noteSection`, `renderThread` |
+| "these things (except the sources) shouldn't show unless i hover" | Continue in project, Copy and Delete show only while the pointer is on their answer; Sources always show. Collapse is gone: see the next row. | `renderThread`, `LAYER_CSS [data-thread-acts]` |
+| "similar to how bart chats fold up in main canvas … clicking should open a popup modal thing instead of showing inline with the pdf" | Bart's exchange on a mark is one folded line under the note: the collapsed conversation's pointer and the last answer's first words, in blue, two lines at most. A click opens the whole exchange in a popup over the pane, with a field to ask again. Escape, × or a press outside closes it. No answer is drawn inline. | `threadLine`, `openThread`, `renderThread`, `threadClick`, `askMore` |
+| Colour, font, highlight colour and highlight style a paper; "should not retroactively change" | A mark made now takes the paper's style (`annotationStyle` prop) and keeps it as `mark.style`. A mark without one is drawn as before (Caveat over a blue zigzag). Highlights are drawn a style at a time: marker (rough.js zigzag), flat band, or underline. | `shared/annotation-style.cjs`, `addMark`, `renderMarks`, `drawBand` |
+| "detect the background color, which the pdf should do as well" | Each page's ground is read from its drawing the first time it is drawn (its outermost pixels, the middle one by brightness). On a dark page notes use their ink's light colour, highlights lighten instead of multiply, and the pane takes the page's colour. | `groundColor`, `readGround`, `groundOn` |
+| Show or hide Discover's suggested sections | `sections` prop: every passage is tinted at once (`pdf-guide`), lighter than the section a link asked for. Found from each page's text as read, so a section on a page not yet drawn is tinted when that page gets its text layer. | `guideSpans`, `paintGuide` |
+
+Found by the probe and fixed: on a page with too little text to measure a column (a title page, a slide), a highlight's
+note was hidden as soon as it lost the keyboard, because its margin counted as out of view (`arrangePages`, `known`).
+
+### How it was checked
+
+`npx electron scripts/probe-paper-notes.cjs <pdf> <out-dir>` drives PaperView alone, offscreen, with real input events,
+and saves a screenshot a step: a selection (no card), a note typed (lands in the margin, keyboard in it), hover
+(container, both handles at 22 px), a resize, an @bart ask (wave, 0 spinners), the folded line, the popup (actions at
+opacity 0, then 1 under the pointer), a mark in each preset beside the first (which keeps its style), two sections
+tinted then cleared, and a generated dark page (ground `dark`, ink `rgb(242,242,242)`). Run on the CHI '92 scan.
+
+Tests: `test/annotation-style.test.cjs` (new), `test/paper-canvas-zoom.test.cjs`, `test/paper-note-ask.test.cjs`,
+`test/paper-blank-arrows.test.cjs`, `test/paper-remove-mark.test.cjs` (updated to the folded thread).
+
+### Validity threats
+
+- The probe is offscreen on one scan with a narrow margin (91 px): a folded line holds two or three words there. Not
+  seen on Hudson's display or on a born-digital paper with wide margins.
+- The dark page is a generated one-page pdf, not a real dark-themed paper. A paper with a dark cover and white pages
+  takes the cover's colour for the pane when the cover is drawn first.
+- A popup's answer in Caveat was read at one length (two paragraphs). A long answer in handwriting was not judged.
+
+## Styles
+
+`src/shared/annotation-style.cjs`: a style is `{ font, ink, highlight, highlightStyle }`. Presets: Paper (Caveat, ink,
+blue marker: today's look), Academic (Times New Roman, ink, flat yellow), Light (grey sans, yellow underline).
+`src/main/store/annotation-settings.cjs` keeps `<data root>/annotations/settings.json`: a source's own style and
+whether its sections are hidden, by library row, else by address as ink is filed; the style picked last is the default
+for a source with none. IPC: `annotation-settings`, `set-annotation-style`, `set-sections-hidden`, and
+`engelbart:annotation-settings` to every window.
+
+## Annotations on web pages
+
+"Just make them like PDFs." A page's notes are now drawn in the page, beside their passages, all at once
+(`src/main/browser/page-preload.cjs`). This ends the rule that the page's DOM is never changed, for one inert element:
+`<engelbart-ink>` under `<html>`, with a closed shadow root. A separate native view over the page could not scroll with
+it and showed one card at a time.
+
+- A selection opens no card. Enter keeps it; a printable key keeps it and starts its note in place; Escape drops it.
+  Keys are taken only with a selection outside any field, with no ⌘/⌃/⌥, on a page whose ink is kept.
+- A note sits in the right margin of its text column, else the left, else under the passage's last line. Notes never
+  overlap. Hover shows the container, a move handle (lower left) and a resize handle (lower right); both save on the
+  mark (`pos`, `w`).
+- The ground is read behind the passage (background colours out to `html`), again when the page's colour scheme or the
+  classes on `html`/`body` change: light ink on a dark page.
+- Bart: Enter on an `@bart` note asks; the wave says what he is doing; an answer folds to one blue line; a click opens
+  the exchange in a popup (the card view's `thread` mode, `box-card/BoxCard.jsx ThreadCard`), actions on hover only.
+- A mark keeps `style`; one without is drawn as before (yellow band, yellow line under). A `marker` highlight is a
+  flat band on the web: CSS Custom Highlights cannot draw the zigzag.
+- Caveat is given to the page as bytes (`FontFace` + `document.fonts.add`), which a strict `font-src` does not block.
+- `api.browserSections(tabId, [{ label, find, to }])` tints every suggested section.
+
+Checked with `scripts/probe-web-notes.cjs` (offscreen views, local fixtures: a light article, a dark page, a strict-CSP
+page, a page with no margins; 21 screenshots) and `test/web-notes.test.cjs` (28 tests). Not verified: pages that scroll
+an inner element (notes are in document coordinates), IME composition, Trusted Types pages, page zoom other than 100%,
+a sidebar inside the free margin (a note can sit over one), a first character typed with Shift.
+
+## The Stage's menu and the suggested sections
+
+- A sliders button in the address field, left of Save / ✓, on a pdf or a page: Suggested sections (a switch, with
+  their count), three presets, annotation color, annotation font, highlight color, highlight style
+  (`workspace/AnnotationMenu.jsx`). A pick is written at once and is the default from then on.
+- A source's sections are every passage link to it in any @discover reply on disk, not only the guide whose link was
+  clicked (`src/main/store/guide-sections.cjs`, IPC `guide-sections`): the current project first, then the others;
+  workspaces, notes and cleared workspaces' archives. A source is matched by one key however it is spelled
+  (`arxiv:<id>` for abs, pdf and html addresses with or without a version; `doi:`; `path:`; else the address as ink is
+  filed), and through the library row that holds it, so a guide about `arxiv.org/abs/…` lights up the saved pdf.
+- Shown: a pdf tints them all and keeps the Sections menu for jumping; its × now hides them
+  (`setSectionsHidden`). Hidden: no tint, no menu; the switch brings them back.
+
+Open: a Discover answer written in the same window does not refresh a paper already open there until its tab comes
+forward again (`doc:changed` is not sent to the window that saved). `gather` stats every document under the data root
+on each call; not timed on a large root.
+
+## Search
+
+Root cause of Hudson's example, from a copy of his library: arXiv 2603.19504 was a pdf row whose text had been read
+(94,989 characters, "Irene Hou" at character 107) but whose name was "2603.19504v1". Three things failed together:
+text was loaded only for rows the open project holds; matching was one exact substring ("hau" ≠ "hou"); and the @ menu
+closes at the first space unless a name holds the words. Highlights, notes and answers were searched nowhere, and 251
+pages known by address had no text.
+
+- `src/main/store/search.cjs`: one search in the main process over a Postgres full-text document a row (PGlite,
+  `library_search`, added by the schema's `create table if not exists`): name, what is known about it (and the first
+  600 characters of its text, where titles and authors are), the person's ink, its text. Every word must match as the
+  start of a word, or as a typo of a word the library holds (1 edit for 3–5 letters, 2 for 6 or more). Ranked: words
+  adjacent as typed, adjacent with a typo, anywhere, anywhere with a typo; within each, name > about > notes > text.
+- `src/main/context/page-texts.cjs`: pages known by address are read once in the background through the Stage's
+  session (2 at a time, 20 s, 4 MB); a page loaded on the Stage also gives its text as drawn (`views.cjs readSoon`).
+- A web-saved pdf still named by its address takes its metadata Title (`library.cjs namedByAddress`): 6 rows on the
+  copy, among them "2603.19504v1" → "Beyond the Desk: …". `TITLE_RULES` is not bumped: that would rename about 140
+  imported notes to their first heading.
+- The @ menu stays open past a space while the search finds the words in a thing's name, what is known about it, or
+  its notes (`rail.js contentHolds`), never for running text alone, never after an agent's name, and only when the @
+  stands free.
+
+On the copy: "irene hau" → #1, "beyond the desk" → #1 by name, "voice notes" (a note) → #1. First index build about
+5.5 s for 1,775 rows; queries 4–130 ms. Not verified in the running app on real data: the background page reads and
+the indexer's timing. docx, xlsx and images are found by name and metadata only.
+
+## Cloudflare's check
+
+Not fixed, and its cause is not known. Two attempts to test the Stage against the check were refused by the session's
+safety classifier (the first clicked the checkbox by script, the second compared user-agent variants), so no variant
+was compared. Cloudflare lists "custom or heavily modified browser engines and embedded browsers" under limited
+support. What is in: when a site answers with `cf-mitigated: challenge`, the tab's state says so and the address row
+offers "Open in browser". Nothing about how the Stage identifies itself was changed.
+
+The untested hypotheses, in the order a person can test them by hand: the app's token in the user agent
+("Engelbart/0.1.26"); the unreduced Chrome version ("Chrome/152.0.7977.78", where Chrome sends "152.0.0.0"); Electron
+itself. The first two conflict with Google's sign-in, which refuses a user agent shaped exactly like Chrome's
+(`views.cjs cleanUserAgent`), so a fix there would have to be a host at a time.
+
+## The whole of it
+
+`npm test`: 2,380 pass, 1 fails (`run-step.test.cjs`, a Build's served page; it fails the same way on the base commit).
+`scripts/smoke-annotations.cjs` (new) runs the real app hidden on disposable data: a guide written first gives a page
+its sections; the sliders menu; Academic kept and made the default; a passage typed on becomes a note in that style;
+the page found by its text, by the note, and with a typo. `smoke-keys`, `smoke-page-sections`, `smoke-sidebar-add` and
+`smoke-quote-mention` pass; `smoke-sidebar` times out, as it does on the base commit.
+
+Nothing here was seen on Hudson's display or run on his data root.

@@ -12,6 +12,9 @@ const home = require('./store/home.cjs');
 const db = require('./store/db.cjs');
 const projects = require('./store/projects.cjs');
 const library = require('./store/library.cjs');
+const search = require('./store/search.cjs');
+const annotationSettings = require('./store/annotation-settings.cjs');
+const guideSections = require('./store/guide-sections.cjs');
 const folderFiles = require('./store/folder-files.cjs');
 const zoteroMirror = require('./zotero/mirror.cjs');
 const { expandDoc } = require('./context/expand-mentions.cjs');
@@ -275,7 +278,7 @@ function createStore({ homeDir, rootDir = null, fixturesDir, inspectPdf: readPdf
 // `overleafFor(win, stage)`: a window's Overleaf tabs for an @bart turn (MATH-65; overleaf/stage.cjs forTurn), or null.
 // `getUpdates()`: the updater (updates.cjs), made after this is registered; null until then, and in the tests.
 // `snapshotHtml(file, out)`: a picture of a page @create made (bart/created-preview.cjs); null in the tests.
-function registerEngelbartIpc({ ipcMain, trustedHandler, store, openExternal, revealItem, confirmReset, writeClipboard, writeImage = () => {}, bart, readModels, rememberModelChoice = () => null, nameChat = null, modelSettings = null, notify, pickPaths = async () => [], beforeContextChange = async () => {}, describe = createDescriber(), identifyRepo = createRepoIdentifier(), listRemoteFiles = createRemoteFileLister(), github = null, openGithubPage = () => {}, zotero = null, zoteroLibrary = null, tools = null, builds = null, sandbox = null, windowHandler = null, reply = null, announce = () => {}, pdfAdded = () => {}, fetchUrl = globalThis.fetch, savePageFor = null, stagePageFor = null, overleafFor = null, getUpdates = () => null, connect = null, connectors = null, appleNotes = null, connectSignedIn = async () => [], warmBrowsers = () => {}, onboarding: importFlow = null, scanner = null, agentMap = null, snapshotHtml = null, afterTestReset = async () => {} }) {
+function registerEngelbartIpc({ ipcMain, trustedHandler, store, openExternal, revealItem, confirmReset, writeClipboard, writeImage = () => {}, bart, readModels, rememberModelChoice = () => null, nameChat = null, modelSettings = null, notify, pickPaths = async () => [], beforeContextChange = async () => {}, describe = createDescriber(), identifyRepo = createRepoIdentifier(), listRemoteFiles = createRemoteFileLister(), github = null, openGithubPage = () => {}, zotero = null, zoteroLibrary = null, tools = null, builds = null, sandbox = null, windowHandler = null, reply = null, announce = () => {}, pdfAdded = () => {}, fetchUrl = globalThis.fetch, savePageFor = null, stagePageFor = null, overleafFor = null, getUpdates = () => null, connect = null, connectors = null, appleNotes = null, connectSignedIn = async () => [], warmBrowsers = () => {}, onboarding: importFlow = null, scanner = null, agentMap = null, snapshotHtml = null, afterTestReset = async () => {}, annotationSettingsChanged = () => {} }) {
   const handle = (channel, handler) => ipcMain.handle(`engelbart:${channel}`, trustedHandler(handler));
   const fromWindow = windowHandler || ((fn) => trustedHandler((...args) => fn(null, ...args)));
   const handleFor = (channel, handler) => ipcMain.handle(`engelbart:${channel}`, fromWindow(handler));
@@ -1097,6 +1100,9 @@ function registerEngelbartIpc({ ipcMain, trustedHandler, store, openExternal, re
   handle('library-for-project', withCtx((ctx, pid) => library.libraryForProject(ctx, str(pid, 'project id', 64))));
   // What the project's pdfs, notes and workspaces say, for the search and the @ menu to match (MATH-29); asked when one opens.
   handle('library-bodies', withCtx((ctx, pid) => (pid == null ? library.bodiesForLibrary(ctx) : library.bodiesForProject(ctx, str(pid, 'project id', 64)))));
+  // What a search finds by what things say (2026-11-11, store/search.cjs): the whole library, whichever project is open, by
+  // name, what is known, the person's notes and the text, best first, with typos; and with a project, its workspaces' documents.
+  handle('library-search', withCtx((ctx, pid, query) => search.searchLibrary(ctx, str(query, 'query', 2000), { projectId: pid == null ? null : str(pid, 'project id', 64) })));
   // Adding makes a new row or throws "Already in the library as …" (library.addItem). `options.name` names it (the Browser's Save card).
   // A GitHub repository's sandbox starts once the row is saved; a failure to start it leaves the row saved and says why.
   // A page row that may be a pdf (an arXiv paper, a .pdf address, any other page that might answer with one) is checked
@@ -1226,6 +1232,26 @@ function registerEngelbartIpc({ ipcMain, trustedHandler, store, openExternal, re
   // Ink on a pdf in the Browser pane, by its address (a link, or a file: address inside the home directory).
   handle('read-page-annotations', withCtx((ctx, input) => library.readPageAnnotations(ctx, str(input, 'address', 8192))));
   handle('write-page-annotations', withCtx((ctx, input, value) => library.writePageAnnotations(ctx, str(input, 'address', 8192), value)));
+  // How a source's new annotations look and whether its suggested sections show (2026-11-11, store/annotation-settings.cjs).
+  // `where` is { rowId } and / or { url }, as the Stage knows its tab. A change is told to every window
+  // (`engelbart:annotation-settings`, the caller's too: its other tabs on the same source) and to `annotationSettingsChanged`
+  // (the app passes the browser views', for a web page's highlights).
+  const sourceOf = (value) => {
+    const where = value && typeof value === 'object' ? value : {};
+    return { rowId: where.rowId == null ? null : str(where.rowId, 'library id', 64), url: where.url == null ? null : str(where.url, 'address', 8192) };
+  };
+  const settingsChanged = (where, settings) => {
+    if (!settings) return settings;
+    try { annotationSettingsChanged(where, settings); } catch { /* a window's views gone */ }
+    if (windowHandler) announce('engelbart:annotation-settings', { where, settings }); else if (notify) notify('engelbart:annotation-settings', { where, settings });
+    return settings;
+  };
+  handle('annotation-settings', withCtx((ctx, value) => annotationSettings.get(ctx, sourceOf(value))));
+  handle('set-annotation-style', withCtx((ctx, value, style) => { const where = sourceOf(value); return settingsChanged(where, annotationSettings.setStyle(ctx, where, style)); }));
+  handle('set-sections-hidden', withCtx((ctx, value, hidden) => { const where = sourceOf(value); return settingsChanged(where, annotationSettings.setSectionsHidden(ctx, where, hidden === true)); }));
+  // A source's suggested sections from every @discover guide the person has, this project's first (2026-11-11,
+  // store/guide-sections.cjs): [{ label, find, to }].
+  handle('guide-sections', withCtx((ctx, projectId, value) => guideSections.gather(ctx, projectId == null ? null : str(projectId, 'project id', 64), sourceOf(value))));
 
   // Git, Claude Code and Codex (src/main/tools/manager.cjs): the setup dialog's snapshot and its buttons. Installs,
   // updates and sign-ins answer at once and report through `engelbart:tools` as they go. Sign-out (Connections) answers

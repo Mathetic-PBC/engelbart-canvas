@@ -7,7 +7,8 @@
 //   <testRoot>/library.pglite    table `library`  — every mentionable thing, all projects; `sandbox_runs` and
 //                                `sandbox_environments` — a GitHub repository's E2B previews (src/main/sandbox);
 //                                `repo_runnables` — what runs in a repository, and how (src/main/build/runnables.cjs);
-//                                `library_text` — a pdf's extracted text, for search (src/main/context/sweeper.cjs)
+//                                `library_text` — a pdf's extracted text, or a page's, for search (src/main/context/sweeper.cjs,
+//                                src/main/context/page-texts.cjs); `library_search` — each row's full-text document (store/search.cjs)
 //   <project>/notes.pglite       table `notes`    — the notes created in that project
 
 const fs = require('node:fs');
@@ -160,6 +161,21 @@ create table if not exists library_text (
 );
 create unique index if not exists sandbox_runs_one_active on sandbox_runs (library_id)
   where status in ('starting', 'ready');
+-- What search reads (2026-11-11, Hudson: "irene hau" and "beyond the desk" found nothing of arXiv 2603.19504, a paper in
+-- his library he had annotated): one Postgres full-text document per row, built by store/search.cjs from its name (weight
+-- A), what is known about it (B: address, summary, source, place, date, the start of its text, where a paper prints its
+-- title and authors), the person's highlights, notes and answers on it (C) and its text (D: a pdf's or a page's kept in
+-- library_text, an md's, an html's or a data file's read from disk). 'simple', so no word is stemmed or dropped as a stop
+-- word, and every word is folded first (case, accents, curly quotes). stamp: what it was built from (store/search.cjs
+-- stampOf); a row is built again when that changes. Core Postgres only, no extension: a build from before it never
+-- reads it, and opens the library as it did. A table of its own: "select * from library" is what the renderer is sent.
+create table if not exists library_search (
+  library_id uuid primary key references library (id) on delete cascade,
+  doc tsvector not null,
+  stamp text not null,
+  indexed_at timestamptz not null default now()
+);
+create index if not exists library_search_doc on library_search using gin (doc);
 `;
 
 const NOTES_SCHEMA = `
@@ -327,7 +343,7 @@ async function openLibraryDb(testRoot) {
     await db.query('update sandbox_runs set build_milestones = $2::jsonb where id = $1 and build_milestones is null',
       [run.id, JSON.stringify(collectBuildMilestones(run.build_log))]);
   }
-  return {
+  return counted({
     dir,
     async insert(row) {
       const type = requireText(row.type, 'type');
@@ -525,6 +541,77 @@ async function openLibraryDb(testRoot) {
       );
       return new Map(result.rows.map((row) => [row.library_id, row.text]));
     },
+    // Search (store/search.cjs, 2026-11-11). What each row's document was built from: library id → stamp.
+    async searchStamps() {
+      const result = await db.query('select library_id, stamp from library_search');
+      return new Map(result.rows.map((row) => [row.library_id, row.stamp]));
+    },
+    // Row `id`'s document, from its fields as search.cjs folded them: name A, about B, notes C, body D. A tsvector holds
+    // at most 1 MB: a body that makes it larger is cut to a quarter, then left out, rather than leaving the row unfound.
+    // → whether it was written (false: the row went meanwhile).
+    async setSearchDoc(id, { name = '', about = '', notes = '', body = '' }, stamp) {
+      const sql = `insert into library_search (library_id, doc, stamp) values ($1,
+          setweight(to_tsvector('simple', $2), 'A') || setweight(to_tsvector('simple', $3), 'B')
+          || setweight(to_tsvector('simple', $4), 'C') || setweight(to_tsvector('simple', $5), 'D'), $6)
+        on conflict (library_id) do update set doc = excluded.doc, stamp = excluded.stamp, indexed_at = now()`;
+      const clean = (value) => String(value || '').replace(/\u0000/g, '');
+      const text = clean(body);
+      for (const cut of [...new Set([text.length, Math.floor(text.length / 4), 0])]) {
+        try {
+          await db.query(sql, [requireText(id, 'id', { max: 64 }), clean(name), clean(about), clean(notes), text.slice(0, cut), requireText(stamp, 'stamp', { max: 200 })]);
+          return true;
+        } catch (error) {
+          if (/foreign key/i.test(error.message)) return false;
+          if (!/too long|tsvector|exceeds/i.test(error.message) || cut === 0) throw error;
+        }
+      }
+      return false;
+    },
+    // How the parser cuts `text` into words, in order: [{ alias, token, lexemes }] (only what it indexes: no blanks).
+    async searchTokens(text) {
+      const result = await db.query("select alias, token, lexemes from ts_debug('simple', $1) where lexemes is not null and cardinality(lexemes) > 0", [String(text || '').slice(0, 2000)]);
+      return result.rows.map((row) => ({ alias: row.alias, token: row.token, lexemes: row.lexemes }));
+    },
+    // Every word the documents hold that is letters only (what a typo is looked up against), with how often it appears.
+    async searchTerms() {
+      const result = await db.query("select word, nentry from ts_stat('select doc from library_search') where char_length(word) between 3 and 40 and word !~ '[^[:alpha:]]'");
+      return result.rows.map((row) => ({ word: row.word, count: row.nentry }));
+    },
+    // The documents matching `any` (a tsquery, as text), best first: `phrases` and `exact` (tsqueries, either null) say
+    // how they matched, `tiers` [A, B, C] which field holds every word. → [{ id, tier, exact, phrase, fuzzyPhrase, score }]
+    async searchDocs({ any, exact, phrase = null, exactPhrase = null, tiers, limit }) {
+      const result = await db.query(
+        `select library_id as id,
+            case when doc @@ $2::tsquery then 0 when doc @@ $3::tsquery then 1 when doc @@ $4::tsquery then 2 else 3 end as tier,
+            doc @@ $5::tsquery as exact,
+            coalesce(doc @@ $6::tsquery, false) as phrase,
+            coalesce(doc @@ $7::tsquery, false) as exact_phrase,
+            ts_rank(doc, $1::tsquery) as score
+          from library_search where doc @@ $1::tsquery`,
+        [any, tiers[0], tiers[1], tiers[2], exact, phrase, exactPhrase],
+      );
+      return result.rows.map((row) => ({ id: row.id, tier: row.tier, exact: row.exact, phrase: row.phrase, exactPhrase: row.exact_phrase, score: Number(row.score) || 0 }))
+        .slice(0, Math.max(0, limit == null ? Infinity : limit));
+    },
+    // The stretch of each of `ids`' kept text around where `pattern` (a Postgres regular expression) first matches, or its
+    // start when it does not: library id → { text, before, after } (whether there is more on either side). Found with
+    // regexp_instr, then cut: a pattern that carries the stretch with it (.{0,60}…) backtracks at every character.
+    async textAround(ids, pattern, { before = 60, length = 170 } = {}) {
+      if (!Array.isArray(ids) || !ids.length) return new Map();
+      const result = await db.query(
+        `select library_id, substr(text, greatest(1, at - $3), $4) as near, at > $3 + 1 as cut, char_length(text) > greatest(1, at - $3) + $4 - 1 as more
+           from library_text, lateral (select regexp_instr(text, $2) as at) found
+          where library_id = any($1::uuid[]) and text <> ''`,
+        [ids.map((id) => requireText(id, 'id', { max: 64 })), String(pattern), requireCount(before), requireCount(length)],
+      );
+      return new Map(result.rows.map((row) => [row.library_id, { text: row.near || '', before: !!row.cut, after: !!row.more }]));
+    },
+    // The rows among `ids` (search's snippets: their names, addresses, summaries, files).
+    async rowsByIds(ids) {
+      if (!Array.isArray(ids) || !ids.length) return [];
+      const result = await db.query('select * from library where id = any($1::uuid[])', [ids.map((id) => requireText(id, 'id', { max: 64 }))]);
+      return result.rows.map(plain);
+    },
     // Escape hatch for tests and repairs.
     async query(sql, params = []) {
       const result = await db.query(sql, params);
@@ -544,7 +631,21 @@ async function openLibraryDb(testRoot) {
       return (result.affectedRows || 0) > 0;
     },
     close: () => closeDb(dir),
-  };
+  });
+}
+
+// What changes a row or its kept text (2026-11-11): each call counts, and `writes()` says how many there have been, so
+// search (store/search.cjs) knows whether a document may be out of date without looking at every row. `query`, the
+// escape hatch, counts too: it may write.
+const WRITES = ['insert', 'rename', 'updatePath', 'touch', 'recordEdit', 'setCharCount', 'setSummary', 'setCategory', 'settleUninferable', 'setTitle', 'fillAbout', 'setSource', 'updateRepo', 'adoptPdf', 'setText', 'query', 'rewritePathPrefix', 'remove'];
+function counted(api) {
+  let writes = 0;
+  for (const name of WRITES) {
+    const write = api[name];
+    api[name] = (...args) => { writes += 1; return write(...args); };
+  }
+  api.writes = () => writes;
+  return api;
 }
 
 async function openNotesDb(projectDir) {

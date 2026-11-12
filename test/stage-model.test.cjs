@@ -264,7 +264,8 @@ test('a guide\'s sections on the tab: given with the passage, the clicked one in
   const again = withPassage(landed, 'Scim colours', 'Our study', [{ label: '4 Faceted highlights', find: 'Scim colours', to: 'Our study' }]);
   assert.deepEqual([again.sections.map((s) => s.label), again.activeSection], [['4 Faceted highlights'], 0], 'a second link to the open paper: its sections replace the tab\'s');
   const plain = withPassage(landed, 'late interaction', '', undefined);
-  assert.deepEqual([plain.sections, plain.activeSection], [[], -1], 'a passage from outside a guide: no sections');
+  // 2026-11-11: a source's sections no longer go with the next passage; one from outside a guide is no section of them
+  assert.deepEqual([plain.sections, plain.activeSection], [landed.sections, -1], 'a passage from outside a guide: the sections stay, none of them in front');
   assert.equal(landingFinds(landTab({ ...plain, pdf: { seq: 1 } }, 'late interaction')), true, '…and the find card opens as before');
   assert.equal(landingFinds({ ...tab, pdf: null }), true, 'a page or a drawn file: the find card, sections or not');
   assert.equal(withPassage(landed, '', '', sections), landed, 'no passage (a title link): the tab as it was');
@@ -545,4 +546,45 @@ test('a quote reads the same with or without the space after its `>`, on the Sta
   const { parseLine } = await load('doc');
   assert.deepEqual(markdownBlocks('>tight\n> spaced'), [{ type: 'quote', text: 'tight spaced' }]);
   for (const line of ['>tight', '> tight']) assert.deepEqual(parseLine(line), { type: 'quote', text: 'tight' }, line);
+});
+
+// 2026-11-11: a source's suggested sections are every @discover guide's (main/store/guide-sections.cjs), kept on the tab
+// beside the clicked guide's; a source is what main keys a tab's annotation settings by.
+test('tabSource and sourceKey: a pdf by its row and address, a page in a view by its address; nothing else is a source', async () => {
+  const { tabSource, sourceKey, sameSource } = await load('stage');
+  assert.deepEqual(tabSource({ url: 'about:blank', pdf: { url: 'file:///Users/h/ColBERT.pdf', rowId: 'r1' } }), { rowId: 'r1', url: 'file:///Users/h/ColBERT.pdf' });
+  assert.equal(tabSource({ url: 'about:blank', pdf: { url: 'https://x.org/a.pdf', rowId: null, error: 'gone' } }), null, 'a pdf that failed');
+  assert.deepEqual(tabSource({ url: 'https://x.org/a', web: { url: 'https://www.x.org/a/' }, item: 'w1', row: { id: 'w1' } }), { rowId: 'w1', url: 'https://www.x.org/a/' }, 'where the page is now, and its row');
+  assert.deepEqual(tabSource({ url: 'file:///Users/h/page.html' }), { rowId: null, url: 'file:///Users/h/page.html' }, 'an html file in a view');
+  assert.equal(tabSource({ url: 'about:blank' }), null);
+  assert.equal(tabSource({ url: 'http://localhost:3000/' }), null, 'a local server');
+  assert.equal(tabSource({ url: 'about:blank', file: { kind: 'md', path: '/Users/h/n.md' } }), null, 'a file drawn here');
+  assert.equal(tabSource({ url: 'https://x.org', restore: { address: 'https://x.org' } }), null, 'a tab given back, not shown yet');
+  assert.equal(sourceKey({ rowId: null, url: 'https://www.x.org/a/' }), sourceKey({ rowId: null, url: 'http://x.org/a' }));
+  assert.equal(sourceKey(null), '');
+  assert.equal(sameSource({ rowId: 'r1', url: 'file:///a.pdf' }, { rowId: 'r1', url: null }), true, 'the same row');
+  assert.equal(sameSource({ rowId: null, url: 'https://www.x.org/a/' }, { url: 'http://x.org/a' }), true, 'the same address, however spelled');
+  assert.equal(sameSource({ rowId: 'r1', url: 'https://x.org/a' }, { rowId: 'r2', url: 'https://x.org/a' }), false, 'two rows');
+  assert.equal(sameSource(null, { url: 'https://x.org/a' }), false);
+});
+
+test('mergeSections and withFoundSections: every guide\'s sections first, the clicked guide\'s added; the one in front stays in front; another source drops the clicked ones', async () => {
+  const { mergeSections, withPassage, withFoundSections, sourceKey, tabSource, landingFinds } = await load('stage');
+  const a = { label: '2 Method', find: 'We trained', to: 'Results' }, b = { label: '5 Evaluation', find: 'We ran a study', to: '' }, c = { label: '8 Limits', find: 'Our study is small', to: '' };
+  assert.deepEqual(mergeSections([a, b], [b, c]), [a, b, c], 'each passage once');
+  assert.deepEqual(mergeSections(null, [{ ...b, label: 'again' }, b]), [{ ...b, label: 'again' }], 'by find and to, not by label');
+  const pdfTab = { id: 't', url: 'about:blank', pdf: { url: 'https://arxiv.org/pdf/2312.10893', rowId: null } };
+  const key = sourceKey(tabSource(pdfTab));
+  const clicked = withPassage(pdfTab, c.find, '', [c]);
+  assert.deepEqual([clicked.sections, clicked.activeSection], [[c], 0]);
+  const found = withFoundSections(clicked, key, [a, b]);
+  assert.deepEqual([found.sections, found.activeSection], [[a, b, c], 2], 'main\'s first; the clicked section still in front');
+  assert.equal(landingFinds(found), false, 'a section in front: no find card');
+  assert.equal(withFoundSections(found, key, [a, b]), found, 'the same again: the tab as it was');
+  assert.equal(withFoundSections(found, 'elsewhere', [a]), found, 'for a source the tab no longer shows: nothing');
+  const moved = { ...found, pdf: { url: 'https://example.org/other.pdf', rowId: null } };
+  const other = withFoundSections(moved, sourceKey(tabSource(moved)), [b]);
+  assert.deepEqual([other.sections, other.linkSections, other.activeSection], [[b], null, -1], 'another source: the clicked guide\'s go');
+  const plain = withPassage(found, 'late interaction', '', null);
+  assert.deepEqual([plain.sections, plain.activeSection, landingFinds(plain)], [[a, b, c], -1, true], 'a passage that is none of them: the find card, the sections kept');
 });

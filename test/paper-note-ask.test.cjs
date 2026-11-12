@@ -160,9 +160,10 @@ test('addAsk: a finished answer joins its mark once, is drawn and saved; again i
 
 /* ------------------------------------------------------------------------------------------------ follow-ups (2026-10-06) */
 
-const actClick = (what) => {
-  const act = { dataset: { act: what }, textContent: '', isConnected: true };
-  return { target: { closest: (sel) => (sel === '[data-act]' ? act : null) }, preventDefault() {} };
+// A click on one of an answer's buttons in the thread's popup (2026-11-11: threadClick; an answer's own box until then).
+const actClick = (what, askId = '') => {
+  const act = { dataset: { act: what, ask: askId }, textContent: '', isConnected: true };
+  return { target: { closest: (sel) => (sel === '[data-act]' ? act : null) }, preventDefault() {}, stopPropagation() {} };
 };
 
 test('@bart on a part of a selection across pages sends the whole passage, page by page; so does Continue in workspace', async () => {
@@ -176,7 +177,7 @@ test('@bart on a part of a selection across pages sends the whole passage, page 
   assert.equal(asked[0].quote, 'Cohen\'s κ was 0.79 overall\nacross 480 students');
   const a = { id: 'a1', question: 'what does this claim?', answer: 'That.', meta: { foot: 'Sonnet · high · 3 s' } };
   m.asks = [a];
-  view.askClick(actClick('continue'), m, a, 2);
+  view.threadClick(actClick('continue', 'a1'), m, 2);
   assert.equal(continued[0].quote, 'Cohen\'s κ was 0.79 overall\nacross 480 students');
 });
 
@@ -222,8 +223,8 @@ test('Delete hides an answer and ⌘Z brings it back; meanwhile the next questio
   ];
   const { view, m, ta, asked, drawn, saves } = viewer('@bart and after that?', { asks });
   const { body, inside, outside } = keyboard(view, ta);
-  view.askClick(actClick('delete'), m, asks[0], 2);
-  view.askClick(actClick('delete'), m, asks[1], 2);
+  view.threadClick(actClick('delete', 'a1'), m, 2);
+  view.threadClick(actClick('delete', 'a2'), m, 2);
   assert.deepEqual(m.asks.map((a) => [a.id, !!a.deleted]), [['a1', true], ['a2', true]], 'kept on the mark, not drawn');
   assert.deepEqual(drawn, [2, 2]);
   assert.equal(saves(), 2);
@@ -254,104 +255,74 @@ test('Delete hides an answer and ⌘Z brings it back; meanwhile the next questio
   view.onKeyCapture(ev);
   assert.ok(!ev.prevented && !ev.stopped, 'nothing left to bring back: the key is the app\'s');
   // One gone meanwhile is passed over.
-  view.askClick(actClick('delete'), m, asks[0], 2);
+  view.threadClick(actClick('delete', 'a1'), m, 2);
   m.asks = [asks[1]];
   ev = z(body);
   view.onKeyCapture(ev);
   assert.ok(!ev.prevented);
 });
 
-/* ------------------------------------------------------------------------------------------------ second pass (2026-10-06) */
+/* ------------------------------------------------------------------------------------------------ the thread (2026-11-11) */
 
-// A few lines of the DOM a box being written is made of (PaperView runBox): elements with their dataset, style (cssText
-// read into its properties), children, text and attributes, and querySelector / closest by a data attribute. innerHTML
-// is kept as given, and counted: a paragraph that reads the same is not given it again.
-class El {
-  constructor(tag) {
-    this.tagName = String(tag).toUpperCase(); this.dataset = {}; this.children = []; this.parentNode = null; this.attrs = {};
-    this.text = ''; this.html = ''; this.htmlSets = 0; this.title = ''; this.scrollTop = 0; this.clientHeight = 100; this.scrollHeight = 100;
-    const style = {};
-    Object.defineProperty(style, 'cssText', { get: () => '', set: (css) => { for (const decl of String(css).split(';')) { const at = decl.indexOf(':'); if (at > 0) style[decl.slice(0, at).trim().replace(/-([a-z])/g, (_, c) => c.toUpperCase())] = decl.slice(at + 1).trim(); } } });
-    this.style = style;
-  }
-  appendChild(el) { el.parentNode = this; this.children.push(el); return el; }
-  append(...els) { for (const el of els) this.appendChild(el); }
-  replaceChildren(...els) { for (const c of this.children) c.parentNode = null; this.children = []; this.append(...els); }
-  remove() { if (!this.parentNode) return; const list = this.parentNode.children; list.splice(list.indexOf(this), 1); this.parentNode = null; }
-  get firstElementChild() { return this.children[0] || null; }
-  get lastElementChild() { return this.children[this.children.length - 1] || null; }
-  get textContent() { return this.children.length ? this.children.map((c) => c.textContent).join('') : this.text; }
-  set textContent(value) { this.replaceChildren(); this.text = String(value); }
-  get innerHTML() { return this.html; }
-  set innerHTML(value) { this.replaceChildren(); this.html = String(value); this.htmlSets += 1; }
-  setAttribute(k, v) { this.attrs[k] = String(v); }
-  getAttribute(k) { return k in this.attrs ? this.attrs[k] : null; }
-  matches(sel) {
-    const m = String(sel).match(/^\[data-([\w-]+)(?:="([^"]*)")?\]$/);
-    if (!m) return false;
-    const k = m[1].replace(/-([a-z])/g, (_, c) => c.toUpperCase());
-    return k in this.dataset && (m[2] == null || this.dataset[k] === m[2]);
-  }
-  querySelector(sel) { for (const c of this.children) { if (c.matches(sel)) return c; const deep = c.querySelector(sel); if (deep) return deep; } return null; }
-  closest(sel) { for (let el = this; el; el = el.parentNode) if (el.matches(sel)) return el; return null; }
-  contains(el) { for (let at = el; at; at = at.parentNode) if (at === this) return true; return false; }
-}
-const click = (target) => ({ target, prevented: false, preventDefault() { this.prevented = true; }, stopPropagation() {} });
+// What Bart is doing is no box in the card any more (runBox, fillRun went 2026-11-11): the card has one folded line
+// (test/paper-canvas-zoom.test.cjs) and the whole exchange is the thread's popup, drawn by render. Its buttons:
+const tree = (node, out = []) => {
+  if (!node || typeof node !== 'object') return out;
+  if (Array.isArray(node)) { for (const each of node) tree(each, out); return out; }
+  out.push(node);
+  if (node.props) tree(node.props.children, out);
+  return out;
+};
+const withProp = (root, name, value) => tree(root).filter((el) => el.props && (value === undefined ? el.props[name] != null : el.props[name] === value));
 
-test('a box being written is filled in place as Bart works: Stop and "▸ steps" stay the same buttons, so a click between two ticks still lands', () => {
-  const stopped = [];
-  const { view, drawn } = viewer('@bart why?', { props: { onStopAsk: (id) => stopped.push(id), onOpenLink: () => {} } });
-  globalThis.document.createElement = (tag) => new El(tag);
-  view.arrange = () => {};
-  const p = { askId: 'h1', markId: 'm1', page: 2, question: 'why?' };
-  view.props.pendingAsks = [p];
-  const box = view.runBox(p, 2);
-  view.find1 = (sel) => (sel === '[data-ask-run="h1"]' ? box : null);
-  // What Bart is doing changes about every 100 ms, each a new list from the workspace (Workspace.jsx onBartProgress).
-  const tick = (patch) => { const before = view.props.pendingAsks; view.props.pendingAsks = [{ ...before[0], ...patch }]; view.syncPending(before); };
-  const label = () => box.querySelector('[data-run-label]').textContent;
-  const stop = box.querySelector('[data-act="stop"]'), toggle = box.querySelector('[data-act="log"]');
-  assert.equal(label(), 'Bart · Thinking');
-  assert.equal(box.querySelector('[data-run-steps]').style.display, 'none', 'no steps yet');
-
-  // Stop pressed, a tick, Stop let go: the click is on the button that was pressed, still in the box.
-  tick({ step: 1, name: 'Sonnet', effort: 'high', activity: 'Reading', log: ['Read tutortrace.pdf'] });
-  assert.equal(box.querySelector('[data-act="stop"]'), stop, 'the same Stop');
-  assert.ok(box.contains(stop));
-  assert.equal(label(), 'Bart · Reading');
-  assert.equal(toggle.textContent, '▸ 1 step');
-  assert.equal(box.querySelector('[data-run-steps]').style.display, '');
-  box.onclick(click(stop));
+test('the thread\'s popup shows the passage, the note, each answer and what is being written; Stop, steps and × are its buttons', () => {
+  const stopped = [], dismissed = [];
+  const asks = [{ id: 'a1', question: 'why?', answer: 'Because.', meta: {}, at: 'x' }];
+  const { view, m } = viewer('@bart and then?', { asks, props: { onStopAsk: (id) => stopped.push(id), onDismissAsk: (id) => dismissed.push(id), onCopyText: () => {}, onContinueAsk: () => {} } });
+  assert.equal(view.renderThread(), null, 'closed: nothing');
+  view.props.pendingAsks = [{ askId: 'h1', markId: 'm1', page: 2, question: 'and then?', activity: 'Reading', log: ['Read tutortrace.pdf'] }];
+  view.openThread('m1', 2);
+  let card = view.renderThread();
+  assert.equal(withProp(card, 'data-thread-quote').length, 1, 'the passage');
+  assert.equal(withProp(card, 'data-thread-note').length, 1, 'the note');
+  assert.deepEqual(withProp(card, 'data-thread-ask').map((el) => el.props['data-thread-ask']), ['a1']);
+  assert.deepEqual(withProp(card, 'data-act').map((el) => [el.props['data-act'], el.props['data-ask'] || '']), [['close', ''], ['continue', 'a1'], ['copy', 'a1'], ['delete', 'a1'], ['stop', 'h1'], ['log', 'h1']], 'no Collapse: the exchange is folded in the card already');
+  const label = withProp(card, 'data-run-label')[0];
+  assert.equal(label.props.className, 'eb-wave', 'what Bart is doing waves; no spinner');
+  assert.equal(label.props.children, 'Bart · Reading');
+  assert.doesNotMatch(JSON.stringify(tree(card).map((el) => el.props && el.props.style)), /card-spin/);
+  view.threadClick(actClick('stop', 'h1'), m, 2);
   assert.deepEqual(stopped, ['h1']);
-
-  // "▸ steps" pressed across a tick: the same button, and it opens them.
-  tick({ activity: 'Searching', log: ['Read tutortrace.pdf', 'Searched OpenAlex'] });
-  assert.equal(box.querySelector('[data-act="log"]'), toggle);
-  assert.equal(toggle.textContent, '▸ 2 steps');
-  box.onclick(click(toggle));
-  assert.equal(toggle.textContent, '▾ 2 steps');
-  assert.equal(toggle.getAttribute('aria-expanded'), 'true');
-  const list = box.querySelector('[data-run-log]');
-  assert.deepEqual([list.style.display, list.children.map((row) => row.innerHTML)], ['', ['Read tutortrace.pdf', 'Searched OpenAlex']]);
-
-  // The answer comes in: a paragraph that reads the same is left as it was, a changed one is given its text, a new one added.
-  tick({ activity: 'Writing', lines: ['It is **good**.', 'Cohen'] });
-  const body = box.querySelector('[data-run-body]'), first = body.children[0];
-  assert.equal(body.style.display, '');
-  assert.deepEqual(body.children.map((el) => el.innerHTML), ['It is <strong style="font-weight:600">good</strong>.', 'Cohen']);
-  tick({ lines: ['It is **good**.', 'Cohen\'s κ is 0.79,', 'on 480 students.'] });
-  assert.equal(body.children[0], first);
-  assert.equal(first.htmlSets, 1, 'not given its text again');
-  assert.deepEqual(body.children.map((el) => el.innerHTML), ['It is <strong style="font-weight:600">good</strong>.', 'Cohen\'s κ is 0.79,', 'on 480 students.']);
-  assert.equal(box.querySelector('[data-act="stop"]'), stop, 'Stop all the while');
-  assert.equal(label(), 'Bart · Writing');
-  assert.deepEqual(drawn, [], 'the page was not drawn again for any of it');
-
-  // A failure: × in Stop's place, why, and no answer.
-  tick({ error: 'The CLI quit.' });
-  assert.equal(box.querySelector('[data-act="stop"]'), null);
-  assert.ok(box.querySelector('[data-act="dismiss"]'));
-  assert.match(box.querySelector('[data-run-head]').textContent, /Bart · No answer/);
-  assert.deepEqual([box.querySelector('[data-run-error]').style.display, box.querySelector('[data-run-error]').textContent], ['', 'The CLI quit.']);
-  assert.equal(body.style.display, 'none');
+  // A failure: × in Stop's place, and why.
+  view.props.pendingAsks = [{ askId: 'h1', markId: 'm1', page: 2, question: 'and then?', error: 'The CLI quit.' }];
+  card = view.renderThread();
+  assert.deepEqual(withProp(card, 'data-act').map((el) => el.props['data-act']).slice(-1), ['dismiss']);
+  assert.ok(tree(card).some((el) => el.props && el.props.children === 'The CLI quit.'));
+  view.threadClick(actClick('dismiss', 'h1'), m, 2);
+  assert.deepEqual(dismissed, ['h1']);
+  // The last answer deleted with nothing being written: the popup closes.
+  view.props.pendingAsks = [];
+  view.threadClick(actClick('delete', 'a1'), m, 2);
+  assert.equal(view.state.thread, null);
+  // Escape closes it wherever the keyboard is, and the paper takes no other key while it is open.
+  view.openThread('m1', 2);
+  const back = { key: 'Backspace', prevented: false, preventDefault() { this.prevented = true; }, stopPropagation() {} };
+  view.onKeyCapture(back);
+  assert.ok(!back.prevented, 'not the paper\'s: the mark under the popup is not removed');
+  assert.deepEqual(view.marks[2], [m]);
+  view.onKeyCapture({ key: 'Escape', preventDefault() {}, stopPropagation() {} });
+  assert.equal(view.state.thread, null);
 });
+
+test('asking again from the thread\'s field sends the question with the exchange so far, the note left as it is', async () => {
+  const asks = [{ id: 'a1', question: 'why?', answer: 'Because.', meta: {}, at: new Date().toISOString() }];
+  const { view, m, asked } = viewer('@bart why?', { asks });
+  view.askMore(m, 2, '  and after that?  ');
+  await settle();
+  assert.deepEqual(asked.map((a) => [a.markId, a.page, a.note, a.question, a.turns]), [['m1', 2, '@bart why?', 'and after that?', [{ question: 'why?', answer: 'Because.' }]]]);
+  assert.equal(m.note, '@bart why?');
+  view.askMore(m, 2, '   ');
+  await settle();
+  assert.equal(asked.length, 1, 'nothing asked of nothing');
+});
+

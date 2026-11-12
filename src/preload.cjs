@@ -316,6 +316,8 @@ const engelbartAPI = Object.freeze({
   projectsForLibraryItem: invoke('projects-for-library-item'),
   libraryForProject: invoke('library-for-project'),
   libraryBodies: invoke('library-bodies'),
+  // (projectId | null, query) → { query, items: [{ id, field, fuzzy, snippet }], workspaces: [{ id, snippet }] } (store/search.cjs)
+  searchLibrary: invoke('library-search'),
   addLibraryItem: invoke('add-library-item'),
   addLibraryPdf: invoke('add-library-pdf'),
   // The Stage's Save of a web page (MATH-17): the tab's page kept as a copy with its address. (tabId, address, { name })
@@ -405,6 +407,8 @@ const engelbartAPI = Object.freeze({
   onBrowserBoxAsk: (callback) => subscribe('browser:box-ask', callback),
   onBrowserBoxStop: (callback) => subscribe('browser:box-stop', callback),
   browserBoxAsks: (list) => ipcRenderer.invoke('browser:box-asks', list),
+  // Continue in project from an answer in a web note's popup (2026-11-11): { tab, markId, url, title, quote, question, answer, foot }.
+  onBrowserBoxContinue: (callback) => subscribe('browser:box-continue', callback),
   onBrowserState: (callback) => subscribe('browser:state', callback),
   onBrowserClosed: (callback) => subscribe('browser:closed', callback),
   onBrowserLogin: (callback) => subscribe('browser:login', callback),
@@ -413,6 +417,9 @@ const engelbartAPI = Object.freeze({
   browserFind: (id, text, options) => ipcRenderer.invoke('browser:find', id, text, options),
   browserStopFind: (id) => ipcRenderer.invoke('browser:stop-find', id),
   browserSection: (id, text) => ipcRenderer.invoke('browser:section', id, text), // a guide's section tinted on the page (2026-10-15)
+  // A guide's suggested sections on tab `id`'s page (2026-11-11): [{ label, find, to }] each tinted, lighter than the one a
+  // link asked for; null or [] clears them. Kept with the page's document (again after it navigates within itself or reloads).
+  browserSections: (id, sections) => ipcRenderer.invoke('browser:sections', id, sections),
   onBrowserFound: (callback) => subscribe('browser:found', callback),
   // ⌘T / ⌘W from a page, and the Edit menu's Find items: { name, tab } (tab: the page that had the keyboard, else null).
   onBrowserShortcut: (callback) => subscribe('browser:shortcut', callback),
@@ -428,6 +435,14 @@ const engelbartAPI = Object.freeze({
   browserImport: (request) => ipcRenderer.invoke('browser:import', request),
   readPageAnnotations: invoke('read-page-annotations'),
   writePageAnnotations: invoke('write-page-annotations'),
+  // How a source's new annotations look ({ font, ink, highlight, highlightStyle }: shared/annotation-style.cjs) and whether
+  // its suggested sections show (2026-11-11). `where` is { rowId } and / or { url }. → { style, own, sectionsHidden }.
+  annotationSettings: invoke('annotation-settings'),
+  setAnnotationStyle: invoke('set-annotation-style'),
+  setSectionsHidden: invoke('set-sections-hidden'),
+  onAnnotationSettings: (callback) => subscribe('engelbart:annotation-settings', callback),
+  // A source's suggested sections from every @discover guide (2026-11-11): (projectId, where) → [{ label, find, to }].
+  guideSections: invoke('guide-sections'),
   postItsActivate: (projectId) => ipcRenderer.invoke('post-its:activate', projectId),
   postItsCreate: (projectId) => ipcRenderer.invoke('post-its:create', projectId),
   // The app's own open menus and dialogs (window CSS px): a card under one of them steps aside until it closes.

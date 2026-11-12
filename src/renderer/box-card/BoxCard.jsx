@@ -9,7 +9,7 @@ import { citationNumbers, citationSources, citationSourcesHtml, openCitationRun,
 import { noteQuestion, askedByNote, runningLabel } from '../pdf/canvas.js';
 import { NOTE_INK, NOTE_TYPE, ANSWER_FONT, ANSWER_INK, QUESTION_INK, ERROR_INK, ANSWER_GAP, CARD_GROUND, cardCss, styleOf } from '../pdf/card-look.js';
 import { WAVE_SPAN, keepWaves } from '../ui/wave.js';
-import { SEL_CARD_W, CARD_SHADE } from '../../shared/selection-card.cjs';
+import { CARD_SHADE } from '../../shared/selection-card.cjs';
 
 // The card beside a selected box on a web page (MATH-70 build 2, 2026-10-07): its own small view, one per window, which
 // main places beside the box and moves with it (src/main/browser/views.cjs `card`). The one component Hudson will replace:
@@ -22,15 +22,27 @@ import { SEL_CARD_W, CARD_SHADE } from '../../shared/selection-card.cjs';
 // with the trash.
 // The note is saved on the box's mark as it is typed; Enter in a note that starts with @bart asks (Shift+Enter is a new
 // line), and the answer comes in under it. Keys typed here are the card's: Backspace never removes the box.
-// A selection's card (2026-10-18, David: "the annotation card should appear by itself just under the selection, ready to
-// type into"), and a highlight's own: this view too, mode 'selection', drawn by SelectionCard below in its own look (David's
-// picture, 2026-10-18). Its field is the document's focused element from the start, and while the page keeps the keyboard
-// (⌘C there copies the selection) a caret is drawn where typing goes; a key typed in the page comes here (`typed`).
+// A selection's card (2026-10-18, David) is gone (Hudson, 2026-11-11: "having the white box overlapping text … is
+// annoying"): a web page's notes are drawn in the page itself (src/main/browser/page-preload.cjs). This view is now also
+// the popup a click on an answer's line in such a note opens (mode 'thread', ThreadCard below): the whole exchange,
+// centred over the page, its answers in the note's own type ("i hate that @bart and bart response is in a standard font");
+// Sources always shown, Continue in project, Copy and Delete only while the pointer is on that answer; what Bart is doing
+// in the wave, never a spinner. A box's card keeps its look; its note and answers take its mark's type too (`type`).
 
 const api = window.boxCardAPI;
 
 const NOTE_LOOK = styleOf(NOTE_TYPE);
 const ANSWER_LOOK = { ...styleOf(ANSWER_FONT), color: ANSWER_INK };
+/** How a mark's words look (main's `type`, 2026-11-11: its style's note and answer type on the card's white), else as
+ *  they always were: the note's Caveat, the answers' sans. → { note, answer, soft } as React style objects. */
+function looksOf(type) {
+  const t = type && typeof type === 'object' ? type : null;
+  return {
+    note: t && t.note ? { padding: '0 6px', ...styleOf(t.note) } : NOTE_LOOK,
+    answer: t && t.answer ? styleOf(t.answer) : ANSWER_LOOK,
+    soft: t && t.soft ? styleOf(t.soft) : { ...ANSWER_LOOK, color: QUESTION_INK },
+  };
+}
 const ASK_W = 320;
 // A card with no answers is only as wide as its note (David, 2026-10-07: "make the text box smaller"), from MIN_W to ASK_W:
 // its longest line, measured in the note's ink, and the field's padding and edge.
@@ -65,10 +77,11 @@ function answerParas(text) {
     return item ? `• ${inlineHtml(item[1], opts)}` : head ? `<strong>${inlineHtml(head[1], opts)}</strong>` : inlineHtml(line, opts);
   });
 }
-// and its sources under it (../model/cite.js citationSources)
+// and its sources under it (../model/cite.js citationSources), always shown; room above them, never a rule (2026-11-11:
+// no horizontal dividers)
 const answerHtml = (text) => {
   const sources = citationSources(String(text || ''));
-  return answerParas(text).map((inside) => `<p>${inside}</p>`).join('') + (sources.length ? `<div data-cite-sources="1" style="margin-top:8px;padding-top:8px;border-top:1px solid #eaeaea;font:12px/1.5 var(--font-sans)">${citationSourcesHtml(sources)}</div>` : '');
+  return answerParas(text).map((inside) => `<p>${inside}</p>`).join('') + (sources.length ? `<div data-cite-sources="1" style="margin-top:10px;font:12px/1.5 var(--font-sans)">${citationSourcesHtml(sources)}</div>` : '');
 };
 // a link in an answer never takes the card's page anywhere (main refuses it too)
 const noFollow = (event) => { if (openCitationRun(event.target) || (event.target.closest && event.target.closest('a[href]'))) event.preventDefault(); };
@@ -92,46 +105,46 @@ function fitField(ta) {
  *  field has been fitted to the text (BoxCard measures it in its own layout effect, which runs after this one): fitted on
  *  the text alone, a keystroke that widened the card left the field as tall as it was at the narrower width, where its
  *  last word had wrapped, a line too tall until the next keystroke (2026-10-17). Both passes come before the card is
- *  painted, so it is never seen at the wrong height. */
-function Note({ value, onChange, onKeyDown, fieldRef, width, refit }) {
+ *  painted, so it is never seen at the wrong height. `look`: its type (looksOf). */
+function Note({ value, onChange, onKeyDown, fieldRef, width, refit, look = NOTE_LOOK }) {
   const inked = noteQuestion(value) != null;
   React.useLayoutEffect(() => fitField(fieldRef.current), [value, width, refit, fieldRef]);
-  const field = { ...NOTE_LOOK, display: 'block', width: '100%', margin: 0, border: 0, background: 'transparent', resize: 'none', overflow: 'hidden', outline: 'none', ...(inked ? { position: 'relative', color: 'transparent', caretColor: NOTE_INK } : {}) };
+  const field = { ...look, display: 'block', width: '100%', margin: 0, border: 0, background: 'transparent', resize: 'none', overflow: 'hidden', outline: 'none', ...(inked ? { position: 'relative', color: 'transparent', caretColor: look.color || NOTE_INK } : {}) };
   return (
     <div style={{ flex: 'none', paddingBottom: 4, position: 'relative' }}>
-      {inked && <div aria-hidden="true" style={{ ...NOTE_LOOK, position: 'absolute', inset: 0, margin: 0, whiteSpace: 'pre-wrap', overflowWrap: 'break-word', overflow: 'hidden', pointerEvents: 'none' }} dangerouslySetInnerHTML={{ __html: noteInkHtml(value) }} />}
+      {inked && <div aria-hidden="true" style={{ ...look, position: 'absolute', inset: 0, margin: 0, whiteSpace: 'pre-wrap', overflowWrap: 'break-word', overflow: 'hidden', pointerEvents: 'none' }} dangerouslySetInnerHTML={{ __html: noteInkHtml(value) }} />}
       <textarea ref={fieldRef} rows={1} value={value} placeholder={PLACEHOLDER} spellCheck={false} onChange={(event) => onChange(event.target.value)} onKeyDown={onKeyDown} style={field} />
     </div>
   );
 }
 
-/** A finished answer: its question in grey when it is not what the note asks now, then the answer. The model that wrote it
- *  (ask.meta) is kept but not shown (MATH-70 build 3). */
-function Answer({ ask, note, divided }) {
+/** A finished answer: its question in grey when it is not what the note asks now, then the answer, in the mark's type
+ *  (`looks`). The model that wrote it (ask.meta) is kept but not shown (MATH-70 build 3). */
+function Answer({ ask, note, divided, looks = looksOf(null) }) {
   const asked = askedByNote(ask.question, note) ? '' : String(ask.question || '');
   return (
-    <div data-ask={ask.id} style={{ ...(divided ? GAP : {}), flex: 'none', display: 'flex', flexDirection: 'column', ...ANSWER_LOOK }}>
-      {asked && <div title={asked} style={{ flex: 'none', padding: '0 6px 6px', color: QUESTION_INK, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{asked}</div>}
+    <div data-ask={ask.id} style={{ ...(divided ? GAP : {}), flex: 'none', display: 'flex', flexDirection: 'column', ...looks.answer }}>
+      {asked && <div title={asked} style={{ flex: 'none', padding: '0 6px 6px', ...looks.soft, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{asked}</div>}
       <div data-ask-body="1" onClick={noFollow} style={{ flex: 'none', maxHeight: ANSWER_MAX, overflow: 'auto', padding: '0 6px 2px', overflowWrap: 'anywhere' }} dangerouslySetInnerHTML={{ __html: answerHtml(ask.answer) }} />
     </div>
   );
 }
 
 /** An answer being written: what Bart is doing, in the wave, and Stop, then the answer as it comes; a failure says why, with ×. */
-function Running({ run, note, divided }) {
+function Running({ run, note, divided, looks = looksOf(null), max = ANSWER_MAX }) {
   const failed = run.error != null;
   const lines = !failed && run.activity === 'Writing' && Array.isArray(run.lines) ? run.lines : [];
   const asked = askedByNote(run.question, note) ? '' : String(run.question || '');
   return (
-    <div data-ask-run={run.askId} style={{ ...(divided ? GAP : {}), flex: 'none', display: 'flex', flexDirection: 'column', ...ANSWER_LOOK }}>
+    <div data-ask-run={run.askId} style={{ ...(divided ? GAP : {}), flex: 'none', display: 'flex', flexDirection: 'column', ...looks.answer }}>
       <div style={{ flex: 'none', display: 'flex', alignItems: 'center', gap: 8, padding: '0 0 4px 6px' }}>
-        {failed ? <span style={{ flex: 1, minWidth: 0, fontWeight: 500, color: ANSWER_INK }}>Bart · No answer</span>
+        {failed ? <span style={{ flex: 1, minWidth: 0, color: looks.answer.color || ANSWER_INK }}>Bart · No answer</span>
           : <span style={{ flex: 1, minWidth: 0, overflow: 'hidden' }}><span className="eb-wave" style={WAVE}>{runningLabel(run)}</span></span>}
         <button type="button" aria-label={failed ? 'Close' : 'Stop'} onClick={() => api.stop(run.askId)}>{failed ? '×' : 'Stop'}</button>
       </div>
-      {asked && <div title={asked} style={{ flex: 'none', padding: '0 6px 6px', color: QUESTION_INK, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{asked}</div>}
+      {asked && <div title={asked} style={{ flex: 'none', padding: '0 6px 6px', ...looks.soft, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{asked}</div>}
       {failed && <div style={{ flex: 'none', padding: '0 6px 8px', color: ERROR_INK, overflowWrap: 'anywhere' }}>{run.error || 'The run failed.'}</div>}
-      {lines.length > 0 && <div data-run-body="1" onClick={noFollow} style={{ flex: 'none', maxHeight: ANSWER_MAX, overflow: 'auto', padding: '0 6px 8px', color: QUESTION_INK, overflowWrap: 'anywhere' }} dangerouslySetInnerHTML={{ __html: answerHtml(lines.join('\n')) }} />}
+      {lines.length > 0 && <div data-run-body="1" onClick={noFollow} style={{ flex: 'none', maxHeight: max, overflow: 'auto', padding: '0 6px 8px', ...looks.soft, overflowWrap: 'anywhere' }} dangerouslySetInnerHTML={{ __html: answerHtml(lines.join('\n')) }} />}
     </div>
   );
 }
@@ -140,12 +153,11 @@ const NOTE_SAVE_MS = 300;
 
 /** A box's card: its note saved as it is typed, Enter in an @bart note asks; `msg`, what main last said. */
 function BoxCard({ msg }) {
-  const [state, setState] = React.useState(null); // { mark: { id, note, asks }, running }
+  const [state, setState] = React.useState(null); // { mark: { id, note, asks }, running, type }
   const [note, setNote] = React.useState('');
   const [noteW, setNoteW] = React.useState(0);
   const [fonts, setFonts] = React.useState(0); // a font loaded: the note measured again (Caveat may come after the first draw)
   const field = React.useRef(null), mirror = React.useRef(null), shown = React.useRef(null), timer = React.useRef(0), unsaved = React.useRef(null);
-  const [take, setTake] = React.useState(0); // a turn to take the field (a note begun by a key in the page)
 
   const flush = React.useCallback(() => {
     clearTimeout(timer.current);
@@ -161,7 +173,6 @@ function BoxCard({ msg }) {
     if (shown.current !== next.mark.id) { flush(); shown.current = next.mark.id; setNote(next.mark.note || ''); }
     else if (document.activeElement !== field.current && unsaved.current == null) setNote(next.mark.note || '');
     setState(next);
-    if (next.typed) setTake((n) => n + 1);
   }, [msg, flush]);
   React.useEffect(() => () => flush(), [flush]);
   React.useEffect(() => {
@@ -169,14 +180,6 @@ function BoxCard({ msg }) {
     window.addEventListener('blur', off);
     return () => window.removeEventListener('blur', off);
   }, [flush]);
-  // the field taken, its caret after what it has
-  React.useEffect(() => {
-    const el = field.current;
-    if (!take || !el) return;
-    el.focus({ preventScroll: true });
-    const n = el.value.length;
-    try { el.setSelectionRange(n, n); } catch { /* not a field that has one */ }
-  }, [take]);
   React.useEffect(() => {
     const set = document.fonts;
     if (!set || typeof set.addEventListener !== 'function') return undefined;
@@ -184,13 +187,14 @@ function BoxCard({ msg }) {
     set.addEventListener('loadingdone', again);
     return () => set.removeEventListener('loadingdone', again);
   }, []);
+  const looks = looksOf(state && state.type);
   // the note's longest line (the placeholder's while it is empty), for the card's width; the field is fitted again at it
   React.useLayoutEffect(() => {
     const el = mirror.current;
     if (!el) return;
     el.textContent = note || PLACEHOLDER;
     setNoteW(el.getBoundingClientRect().width);
-  }, [note, fonts]);
+  }, [note, fonts, state && state.type && state.type.note]);
 
   const change = (value) => {
     setNote(value);
@@ -213,117 +217,90 @@ function BoxCard({ msg }) {
   const width = noteWidth(noteW, asks.length > 0 || running.length > 0);
   return (
     <div style={{ padding: 8, width: width + 16 }}>
-      <span ref={mirror} aria-hidden="true" style={{ ...NOTE_LOOK, padding: 0, position: 'absolute', left: -9999, top: 0, visibility: 'hidden', whiteSpace: 'pre' }} />
+      <span ref={mirror} aria-hidden="true" style={{ ...looks.note, padding: 0, position: 'absolute', left: -9999, top: 0, visibility: 'hidden', whiteSpace: 'pre' }} />
       <div data-card="1" style={{ width, display: 'flex', flexDirection: 'column', background: CARD_GROUND, paddingBottom: 4 }}>
         <div style={GRIP}>
           <button type="button" data-trash="1" title="Remove box" aria-label="Remove box" onMouseDown={(event) => event.preventDefault()} onClick={() => api.remove()} style={TRASH}>{TRASH_SVG}</button>
         </div>
-        <Note value={note} onChange={change} onKeyDown={key} fieldRef={field} width={width} refit={fonts} />
+        <Note value={note} onChange={change} onKeyDown={key} fieldRef={field} width={width} refit={fonts} look={looks.note} />
         {/* the note is first: every answer comes with room above it */}
-        {asks.map((ask, i) => <Answer key={ask.id || `ask-${i}`} ask={ask} note={note} divided />)}
-        {running.map((run) => <Running key={run.askId} run={run} note={note} divided />)}
+        {asks.map((ask, i) => <Answer key={ask.id || `ask-${i}`} ask={ask} note={note} looks={looks} divided />)}
+        {running.map((run) => <Running key={run.askId} run={run} note={note} looks={looks} divided />)}
       </div>
     </div>
   );
 }
 
-// A selection's or a highlight's card on a web page (2026-10-18, David's picture): a plain white card with rounded corners,
-// a hairline edge and a soft shadow, SEL_CARD_W wide, in the view's CARD_SHADE of room for the shadow. The note is typed in
-// the app's sans, not the pdf's Caveat; under it, Cancel and a blue Save. Nothing is kept until Save (or ⌘Enter): then
-// the note is the highlight's, and the card closes, unless the note starts with @bart: that is asked, and the answer comes
-// in under it in the answers' type while Bart's work waves. Enter is a new line; Cancel or Esc closes the card unsaved (a
-// new selection leaves no highlight). A highlight's own card (its text or its symbol clicked, or a selection inside it)
-// has its note in the field and Remove at the bottom left. Save is there for an empty field only where it clears a note.
-const SEL_INK = '#1f2633';
-const SEL_FIELD = { display: 'block', width: '100%', margin: 0, padding: 0, border: 0, background: 'transparent', resize: 'none', overflow: 'hidden', outline: 'none', font: '15px/1.5 var(--font-sans)', color: SEL_INK };
-const SEL_CSS = `
-@keyframes sel-caret{50%{opacity:0}}
-[data-sel-card] textarea::placeholder{color:#9a9a9a;opacity:1}
-[data-sel-card] [data-sel-cancel],[data-sel-card] [data-sel-remove]{border:0;background:transparent;padding:6px 8px;border-radius:999px;font:14px/1.2 var(--font-sans);color:#6b6b6b;cursor:pointer}
-[data-sel-card] [data-sel-remove]{font-size:13px;color:#8f8f8f;margin-left:-8px}
-[data-sel-card] [data-sel-cancel]:hover,[data-sel-card] [data-sel-remove]:hover{background:#f2f2f2;color:#171717}
-[data-sel-card] [data-sel-save]{border:0;background:#0070f3;padding:6px 16px;border-radius:999px;font:500 14px/1.2 var(--font-sans);color:#fff;cursor:pointer}
-[data-sel-card] [data-sel-save]:hover:not(:disabled){background:#0060d1}
-[data-sel-card] [data-sel-save]:disabled{opacity:.4;cursor:default}
-${cardCss('[data-sel-answers]')}
+// A note's exchange in a popup over its page (2026-11-11, Hudson: "similar to how bart chats fold up in main canvas … the
+// same should happen for the note and then clicking should open a popup modal thing instead of showing inline"): a white
+// card with rounded corners, a hairline edge and a soft shadow, THREAD_W wide (narrower on a narrow page), in the view's
+// CARD_SHADE of room. The passage it is on in grey, then the note in its own type (a leading @bart in blue), each answer in
+// the note's type with its Sources always under it, and Continue in project, Copy and Delete only while the pointer is
+// on that answer (THREAD_CSS); an answer being written says what Bart is doing in the wave, with Stop. No rule anywhere.
+// The answer clicked is scrolled into view. × or Escape (main's) closes it, and so does a click anywhere else.
+const THREAD_W = 560;
+const THREAD_CSS = `
+[data-thread] [data-acts]{opacity:0;transition:opacity .12s}
+[data-thread] [data-thread-ask]:hover [data-acts],[data-thread] [data-acts]:focus-within{opacity:1}
+[data-thread] [data-close]{border:0;background:transparent;width:24px;height:24px;padding:0;border-radius:6px;color:#8f8f8f;cursor:pointer;font:18px/1 var(--font-sans)}
+[data-thread] [data-close]:hover{background:#f2f2f2;color:#171717}
+${cardCss('[data-thread]')}
 `;
 
-/** Whether Save can be pressed: a note to keep, or (a highlight's) one to clear. */
-function canSave(note, saved, kept) {
-  return String(note || '').trim() !== '' || (!!kept && String(saved || '').trim() !== '');
+/** The note at the popup's top, as the page draws it: a leading @bart in blue in the note's own type (not the document's
+ *  sans label), the rest in its ink. */
+function ThreadNote({ note, look }) {
+  const m = String(note || '').match(/^(\s*)(@bart)(?=\s|$)/i);
+  return (
+    <div data-thread-note="1" style={{ flex: 'none', ...look, whiteSpace: 'pre-wrap', overflowWrap: 'break-word' }}>
+      {m ? <><span style={{ color: '#0070f3' }}>{m[2]}</span>{String(note).slice(m[0].length)}</> : note}
+    </div>
+  );
 }
 
-function SelectionCard({ msg }) {
-  const [view, setView] = React.useState(null); // { mark, running }
-  const [note, setNote] = React.useState('');
-  const field = React.useRef(null), offer = React.useRef(null), markId = React.useRef(null), saved = React.useRef(''), typedNote = React.useRef('');
-  const [take, setTake] = React.useState(0);
-  const [focused, setFocused] = React.useState(() => document.hasFocus());
-  const set = (value) => { typedNote.current = value; setNote(value); };
-  // whether this card has the keyboard: without it, an empty card draws its caret where typing goes
-  React.useEffect(() => {
-    const on = () => setFocused(true), off = () => setFocused(false);
-    window.addEventListener('focus', on);
-    window.addEventListener('blur', off);
-    return () => { window.removeEventListener('focus', on); window.removeEventListener('blur', off); };
-  }, []);
-  React.useEffect(() => {
-    const next = msg;
-    if (!next) return;
-    const mark = next.mark || null;
-    if (next.offer !== offer.current) {
-      // a new card: empty, or the highlight's note
-      offer.current = next.offer;
-      markId.current = mark ? mark.id : null;
-      saved.current = mark ? mark.note || '' : '';
-      set(saved.current);
-      setTake((n) => n + 1);
-    } else if (mark) {
-      // the highlight read from its ink (opened, saved, answered): its note, unless something else has been typed since
-      const dirty = typedNote.current !== saved.current;
-      markId.current = mark.id;
-      saved.current = mark.note || '';
-      if (!dirty) set(saved.current);
-    }
-    // a key typed in the page: the note's, and the field has the keyboard
-    if (typeof next.typed === 'string') { set(typedNote.current + next.typed); setTake((n) => n + 1); return; }
-    setView({ mark, running: Array.isArray(next.running) ? next.running : [] });
-  }, [msg]);
-  React.useEffect(() => {
-    const el = field.current;
-    if (!take || !el) return;
-    el.focus({ preventScroll: true });
-    const n = el.value.length;
-    try { el.setSelectionRange(n, n); } catch { /* not a field that has one */ }
-  }, [take]);
-  React.useLayoutEffect(() => fitField(field.current), [note]);
+/** One answer in the popup: its question in grey when the note does not ask it now, the answer, its sources, and the
+ *  actions shown on hover. */
+function ThreadAnswer({ ask, note, looks }) {
+  const asked = askedByNote(ask.question, note) ? '' : String(ask.question || '');
+  const [said, setSaid] = React.useState(null);
+  const say = (what) => { setSaid(what); setTimeout(() => setSaid(null), 1400); };
+  return (
+    <div data-thread-ask={ask.id} style={{ ...GAP, flex: 'none', display: 'flex', flexDirection: 'column', ...looks.answer }}>
+      {asked && <div style={{ flex: 'none', padding: '0 6px 6px', ...looks.soft, overflowWrap: 'anywhere' }}>{asked}</div>}
+      <div data-ask-body="1" onClick={noFollow} style={{ flex: 'none', padding: '0 6px 2px', overflowWrap: 'anywhere' }} dangerouslySetInnerHTML={{ __html: answerHtml(ask.answer) }} />
+      <div data-acts="1" style={{ flex: 'none', display: 'flex', flexWrap: 'wrap', gap: 2, padding: '2px 0 0' }}>
+        <button type="button" data-act="continue" onClick={() => { api.continueAsk(ask.id); say('continue'); }}>{said === 'continue' ? 'Added' : 'Continue in project'}</button>
+        <button type="button" data-act="copy" onClick={() => { api.copy(ask.answer || ''); say('copy'); }}>{said === 'copy' ? 'Copied' : 'Copy'}</button>
+        <button type="button" data-act="delete" onClick={() => api.deleteAsk(ask.id)}>Delete</button>
+      </div>
+    </div>
+  );
+}
 
-  const kept = !!(view && view.mark);
-  const ready = canSave(note, saved.current, kept);
-  const save = () => { if (!ready) return; saved.current = note; api.save(note); };
-  const key = (event) => {
-    if (event.key === 'Enter' && (event.metaKey || event.ctrlKey) && !event.nativeEvent.isComposing) { event.preventDefault(); save(); }
-  };
-  const asks = kept ? view.mark.asks || [] : [];
-  const running = view ? view.running : [];
+function ThreadCard({ msg }) {
+  const body = React.useRef(null);
+  const mark = (msg && msg.mark) || { id: '', note: '', quote: '', asks: [] };
+  const looks = looksOf(msg && msg.type);
+  const running = msg && Array.isArray(msg.running) ? msg.running : [];
+  const maxHeight = Math.max(120, Number(msg && msg.maxHeight) || 600) - CARD_SHADE.top - CARD_SHADE.bottom - 16;
+  // the answer clicked in the page, in view
+  React.useEffect(() => {
+    const el = body.current, at = msg && msg.focusAsk;
+    if (!el || !at) return;
+    const one = [...el.querySelectorAll('[data-thread-ask],[data-ask-run]')].find((node) => (node.dataset.threadAsk || node.dataset.askRun) === at);
+    if (one && typeof one.scrollIntoView === 'function') one.scrollIntoView({ block: 'nearest' });
+  }, [msg && msg.focusAsk, mark.id]);
   return (
     <div style={{ padding: `${CARD_SHADE.top}px ${CARD_SHADE.side}px ${CARD_SHADE.bottom}px` }}>
-      <div data-sel-card="1" style={{ width: SEL_CARD_W, display: 'flex', flexDirection: 'column', background: CARD_GROUND, borderRadius: 12, border: '1px solid #ececec', boxShadow: '0 6px 24px rgba(0,0,0,.12)', padding: '16px 18px 14px' }}>
-        <div style={{ position: 'relative' }}>
-          {!focused && !note && <div aria-hidden="true" data-sel-caret="1" style={{ ...SEL_FIELD, position: 'absolute', inset: 0, pointerEvents: 'none', color: 'transparent' }}><span style={{ display: 'inline-block', width: 1.5, height: '1.2em', verticalAlign: 'text-bottom', background: SEL_INK, animation: 'sel-caret 1.06s steps(1) infinite' }} /></div>}
-          <textarea ref={field} rows={1} value={note} placeholder={PLACEHOLDER} spellCheck={false} onChange={(event) => set(event.target.value)} onKeyDown={key} style={SEL_FIELD} />
+      <div data-thread="1" style={{ width: Math.max(240, Math.min(THREAD_W, Number(msg && msg.width) || THREAD_W)), maxHeight, display: 'flex', flexDirection: 'column', background: CARD_GROUND, borderRadius: 12, border: '1px solid #ececec', boxShadow: '0 6px 24px rgba(0,0,0,.12)', padding: '12px 12px 14px 12px' }}>
+        <div style={{ flex: 'none', display: 'flex', alignItems: 'flex-start', gap: 8, padding: '0 0 6px 6px' }}>
+          <div style={{ flex: 1, minWidth: 0, font: '13px/1.45 var(--font-sans)', color: QUESTION_INK, display: '-webkit-box', WebkitLineClamp: 2, WebkitBoxOrient: 'vertical', overflow: 'hidden' }}>{mark.quote ? `“${mark.quote}”` : ''}</div>
+          <button type="button" data-close="1" aria-label="Close" title="Close" onClick={() => api.close()}>×</button>
         </div>
-        {(asks.length > 0 || running.length > 0) && (
-          <div data-sel-answers="1" style={{ display: 'flex', flexDirection: 'column', margin: '0 -6px' }}>
-            {asks.map((ask, i) => <Answer key={ask.id || `ask-${i}`} ask={ask} note={note} divided />)}
-            {running.map((run) => <Running key={run.askId} run={run} note={note} divided />)}
-          </div>
-        )}
-        <div style={{ display: 'flex', alignItems: 'center', gap: 14, marginTop: 14 }}>
-          {kept && <button type="button" data-sel-remove="1" onMouseDown={(event) => event.preventDefault()} onClick={() => api.remove()}>Remove</button>}
-          <span style={{ flex: 1 }} />
-          <button type="button" data-sel-cancel="1" onMouseDown={(event) => event.preventDefault()} onClick={() => api.cancel()}>Cancel</button>
-          <button type="button" data-sel-save="1" disabled={!ready} title="Save (⌘↩)" onMouseDown={(event) => event.preventDefault()} onClick={save}>Save</button>
+        <div ref={body} style={{ flex: '1 1 auto', minHeight: 0, overflow: 'auto', display: 'flex', flexDirection: 'column' }}>
+          {mark.note && <ThreadNote note={mark.note} look={looks.note} />}
+          {(mark.asks || []).map((ask, i) => <ThreadAnswer key={ask.id || `ask-${i}`} ask={ask} note={mark.note} looks={looks} />)}
+          {running.map((run) => <Running key={run.askId} run={run} note={mark.note} looks={looks} max={100000} divided />)}
         </div>
       </div>
     </div>
@@ -349,15 +326,15 @@ function CardPage() {
     observer.observe(el);
     return () => observer.disconnect();
   }, []);
-  const selection = !!(msg && msg.mode === 'selection');
+  const thread = !!(msg && msg.mode === 'thread');
   return (
     <div ref={root} style={{ display: 'inline-block', verticalAlign: 'top' }}>
-      <style>{CSS}{SEL_CSS}{CITE_CSS}</style>
-      {selection ? <SelectionCard msg={msg} /> : <BoxCard msg={msg} />}
+      <style>{CSS}{THREAD_CSS}{CITE_CSS}</style>
+      {thread ? <ThreadCard msg={msg} /> : <BoxCard msg={msg} />}
     </div>
   );
 }
 
-export { answerHtml, noteWidth, fitField, canSave, Running, SelectionCard, PLACEHOLDER, ASK_W, MIN_W, SEL_CSS }; // for test/math.test.cjs and test/box-card.test.cjs
+export { answerHtml, noteWidth, fitField, looksOf, Running, ThreadCard, ThreadAnswer, PLACEHOLDER, ASK_W, MIN_W, THREAD_W, THREAD_CSS }; // for test/math.test.cjs and test/box-card.test.cjs
 
 createRoot(document.getElementById('root')).render(<CardPage />);

@@ -17,7 +17,7 @@ import { findWorkspaces } from '../model/nav.js';
 import { countLabel, sinceWords, sourceIcon, shortcutProjects, versionsOf, buildInProgress } from '../model/sidebar.js';
 import { failureReason, sandboxStatus } from '../model/sandbox-notifications.js';
 import { usePlaced } from '../ui/usePlaced.js';
-import { useBodies } from './useBodies.js';
+import { useContentSearch } from './useContentSearch.js';
 import { useAddRun } from './useAddRun.js';
 import GithubPane from './GithubPane.jsx';
 import { ItemPeek } from '../screens/Home.jsx';
@@ -451,7 +451,7 @@ export function LibraryPanel({ anchor, chip: openOn = 'all', projectId, library,
     return () => { live = false; clearTimeout(timer); };
   }, [addable, typed]);
   const answer = addable && found && found.query === typed ? found.result : undefined;
-  const bodies = useBodies(projectId, true);
+  const bodies = useContentSearch(projectId, typed); // what things say, the whole library's (main's search, 2026-11-11)
   const counts = React.useMemo(() => libraryCounts(library), [library]); // a pasted picture is its document's: under no chip
   // Which kind is shown: kept while the panel is open, All again each time it opens (or the tab the Welcome walkthrough's
   // step 1 opened it on, `chip`); a chip emptied meanwhile is All.
@@ -1037,7 +1037,7 @@ export function SearchDialog({ projectId, workspaces, rows, library, inRail, onG
     return () => { live = false; clearTimeout(timer); };
   }, [addable, typed]);
   const answer = addable && found && found.query === typed ? found.result : undefined;
-  const bodies = useBodies(projectId, true);
+  const bodies = useContentSearch(projectId, typed); // what things say, the whole library's (main's search, 2026-11-11)
   const sections = React.useMemo(() => {
     if (!typed) return [];
     const out = [];

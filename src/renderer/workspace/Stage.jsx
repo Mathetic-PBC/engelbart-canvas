@@ -9,11 +9,12 @@ import { usePreviewTouch, useSandboxes } from '../ui/SandboxProgress.jsx';
 import { previewLibraryId } from '../model/sandbox-notifications.js';
 import { KindGlyph, SEARCH, FOLDER, Expand, Collapse } from '../ui/Icons.jsx';
 import { kindOf, stripScheme, OPEN_IN_BROWSER } from '../model/address.js';
-import { MAX_TABS, SAVE_LABEL, TAB_ICON_SIDE_W, tabLook, tabWidth, WAKE_RETRY_MS, addressKey, afterClose, landTab, landingFinds, linkPlan, looksLikePlace, onStage, placeTab, previewName, previewWait, restoreTabs, stageRows, stageSnapshot, tabKey, tabPlace, parseTable, withPassage } from '../model/stage.js';
+import { MAX_TABS, SAVE_LABEL, TAB_ICON_SIDE_W, tabLook, tabWidth, WAKE_RETRY_MS, addressKey, afterClose, landTab, landingFinds, linkPlan, looksLikePlace, onStage, placeTab, previewName, previewWait, restoreTabs, stageRows, stageSnapshot, tabKey, tabPlace, parseTable, withPassage, withFoundSections, tabSource, sourceKey, sameSource } from '../model/stage.js';
 import { markdownBlocks, inlineRuns } from '../model/markdown.js';
 import PaperView from '../pdf/PaperView.jsx';
 import { withAsk } from '../pdf/canvas.js';
 import ImportSignins from './ImportSignins.jsx';
+import AnnotationMenu, { SlidersGlyph } from './AnnotationMenu.jsx';
 import FindCard from '../ui/FindCard.jsx';
 import { ContextMenu } from './SidebarPanels.jsx';
 
@@ -43,6 +44,13 @@ const IS_MAC = typeof navigator !== 'undefined' && /Mac/i.test(navigator.platfor
 // A link in an @discover guide (2026-10-03) brings the guide's other sections for the same paper (DocEditor, model/stage.js
 // guideSections), kept on the tab as `sections` with the clicked one `activeSection`. In a pdf it opens no find card: the
 // section is scrolled to and tinted, and a Sections menu where the find card sits shows another, or clears it (×).
+// Since 2026-11-11 a source's sections are not the clicked guide's alone, nor do they go with the tab: main reads every
+// @discover guide the person has for them (api.guideSections, main/store/guide-sections.cjs; `foundSections`), on open,
+// once a page's address settles, and again a moment after any document changes; the clicked guide's (`linkSections`)
+// are added to them. Shown, a pdf's viewer tints them all (PaperView `sections`) and a web page is given them
+// (api.browserSections); the Sections menu's × hides them, and the sliders button in the address field (AnnotationMenu)
+// shows them again. The same button picks how the source's new annotations look (`annotationStyle`, PaperView's), kept by
+// main per source (api.annotationSettings; the tab's `annot`).
 // A pdf's margin notes mention library items (MATH-21): `@` in a note opens the workspace's @ menu (`mentionItems`, its
 // library rows only), and a mention clicked in a note opens its row as the sidebar does (`onOpenItem`).
 // @bart on a highlight (MATH-27): a note on a pdf's highlight that starts with @bart asks through `onAsk`, given which pdf
@@ -78,8 +86,10 @@ const STAGE_SAVE_MS = 150; // the tabs are kept this long after they last change
 const REMOVED_MS = 5000; // how long "Box removed · Undo" stays (as a pdf's "Highlight removed")
 const HOVER_MS = 650; // a tab's card, the first time; then quickly while moving along the strip
 const newId = () => (window.crypto && window.crypto.randomUUID ? window.crypto.randomUUID() : String(Date.now() + Math.random()));
-const blankTab = () => ({ id: newId(), url: 'about:blank', web: null, item: null, file: null, pdf: null, pendingFind: null, pendingTo: null, pendingPage: null, sections: null, activeSection: -1 });
-const noSections = (t) => (t.sections && t.sections.length ? { ...t, sections: null, activeSection: -1 } : t);
+const blankTab = () => ({ id: newId(), url: 'about:blank', web: null, item: null, file: null, pdf: null, pendingFind: null, pendingTo: null, pendingPage: null, sections: null, activeSection: -1, linkSections: null, foundSections: null, sectionsKey: '', annot: null });
+// Another paper or page in the tab: none of the last one's sections (main's for the new one come with its source).
+const noSections = (t) => ((t.sections && t.sections.length) || t.linkSections || t.foundSections ? { ...t, sections: null, activeSection: -1, linkSections: null, foundSections: null, sectionsKey: '' } : t);
+const SECTIONS_RELOAD_MS = 600; // after a document changes, how long before a source's guide sections are read again
 const isPage = (k) => k.kind === 'web' || k.kind === 'local' || k.kind === 'disk';
 const hasScheme = (input) => /^https?:\/\//i.test(input);
 const quiet = (promise) => promise.catch(() => {});
@@ -203,7 +213,9 @@ function SaveCard({ title, onSave, onClose, cardRef }) {
 // ⌘F's card is ui/FindCard.jsx (shared with the middle canvas's find since 2026-10-16).
 
 // The sections an @discover guide suggested for the paper in front (2026-10-03), where the find card sits, and under it
-// while it is open: the one shown, a list of them all to show another, and × to clear the tint and the menu.
+// while it is open: the one shown, a list of them all to show another, and × to clear the tint and the menu. Since
+// 2026-11-11 they are every guide's for the paper, shown whenever it opens: with none chosen yet the button says how many
+// there are, and × hides them for the paper (the sliders menu in the address field shows them again).
 function SectionsMenu({ sections, active, below, onPick, onClose }) {
   const [open, setOpen] = React.useState(false);
   const boxRef = React.useRef(null);
@@ -220,11 +232,11 @@ function SectionsMenu({ sections, active, below, onPick, onClose }) {
       <div style={{ display: 'flex', alignItems: 'center', gap: 2, height: 34, boxSizing: 'border-box', padding: '0 4px', background: '#fff', border: '1px solid #c9c9c9', borderRadius: 8, animation: `rise 160ms ${EASE}` }}>
         <button type="button" className="hov-wash" data-sections-button="1" aria-haspopup="listbox" aria-expanded={open} title="The sections the guide suggested" onClick={() => setOpen((o) => !o)} style={{ flex: 1, minWidth: 0, display: 'flex', alignItems: 'center', gap: 8, height: 26, padding: '0 6px 0 8px', border: 0, borderRadius: 6, background: open ? '#f2f2f2' : 'transparent', cursor: 'pointer', textAlign: 'left' }}>
           <span style={{ flex: 'none', font: '500 9px/1 var(--font-sans)', letterSpacing: '1.6px', textTransform: 'uppercase', color: '#8f8f8f' }}>Sections</span>
-          <span style={{ flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', font: '13px/1.4 var(--font-sans)', color: '#171717' }}>{current ? current.label : ''}</span>
+          <span style={{ flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', font: '13px/1.4 var(--font-sans)', color: current ? '#171717' : '#8f8f8f' }}>{current ? current.label : `${sections.length} suggested`}</span>
           <span aria-hidden="true" style={{ flex: 'none', font: '10px/1 var(--font-sans)', color: '#8f8f8f' }}>▾</span>
         </button>
         <span style={{ flex: 'none', width: 1, height: 16, margin: '0 2px', background: '#eaeaea' }} />
-        <button type="button" className="hov-ink-wash" data-sections-close="1" onClick={onClose} aria-label="Clear the section" title="Clear the section" style={small}>×</button>
+        <button type="button" className="hov-ink-wash" data-sections-close="1" onClick={onClose} aria-label="Hide the suggested sections" title="Hide the suggested sections" style={small}>×</button>
       </div>
       {open && (
         <div role="listbox" aria-label="Sections" style={{ marginTop: 6, maxHeight: 320, overflowY: 'auto', boxSizing: 'border-box', padding: 4, background: '#fff', border: '1px solid #eaeaea', borderRadius: 8, boxShadow: '0 12px 32px rgba(0,0,0,.06)', animation: `rise 160ms ${EASE}` }}>
@@ -534,6 +546,98 @@ const Stage = React.forwardRef(function Stage({ projectId, visible, full, onFull
     else if (saveState === 'lib') save.onLink().catch(() => {});
   };
 
+  /* ------------------------------------------- a source's annotation settings and guide sections (2026-11-11) */
+  // What the tab in front shows that can be annotated (model/stage.js tabSource: a pdf, a page in a native view) and the
+  // one string it is known by here; a page's is read once its address has settled (not while it loads or redirects).
+  const source = tabSource(tab);
+  const srcKey = sourceKey(source);
+  const loadKey = source && !(page && web && web.loading) ? srcKey : '';
+  const annot = tab.annot && tab.annot.key === srcKey ? tab.annot : null; // { key, style, own, sectionsHidden }
+  const sectionsHere = tab.sections && tab.sections.length && (!tab.sectionsKey || tab.sectionsKey === srcKey) ? tab.sections : null;
+  const sectionsShown = !!sectionsHere && !(annot && annot.sectionsHidden);
+  const [annotMenu, setAnnotMenu] = React.useState(null); // { x, y }: the sliders button's right and bottom, while its menu is open
+  const slidersRef = React.useRef(null);
+  const [sectionsTick, setSectionsTick] = React.useState(0); // bumped a moment after a document changes
+  const [settingsTick, setSettingsTick] = React.useState(0); // bumped when any window changes a source's settings
+  React.useEffect(() => {
+    if (!loadKey || !visible || typeof api.guideSections !== 'function') return undefined;
+    let live = true;
+    const id = tab.id;
+    Promise.resolve(api.guideSections(projectId, source)).catch(() => null).then((list) => {
+      if (live && Array.isArray(list)) update(id, (t) => withFoundSections(t, loadKey, list));
+    });
+    return () => { live = false; };
+  }, [loadKey, tab.id, visible, sectionsTick, projectId]); // eslint-disable-line react-hooks/exhaustive-deps
+  const takeSettings = React.useCallback((id, key, settings) => {
+    if (!settings || typeof settings !== 'object') return;
+    const annot = { key, style: settings.style || null, own: !!settings.own, sectionsHidden: !!settings.sectionsHidden };
+    update(id, (t) => (sourceKey(tabSource(t)) === key ? { ...t, annot } : t));
+  }, [update]);
+  React.useEffect(() => {
+    if (!loadKey || typeof api.annotationSettings !== 'function') return undefined;
+    let live = true;
+    const id = tab.id;
+    Promise.resolve(api.annotationSettings(source)).catch(() => null).then((settings) => { if (live) takeSettings(id, loadKey, settings); });
+    return () => { live = false; };
+  }, [loadKey, tab.id, settingsTick, takeSettings]); // eslint-disable-line react-hooks/exhaustive-deps
+  // Any window's change to a source's settings: every tab holding that source takes them, and the tab in front reads its
+  // own again (a new style is the default for every source with none of its own).
+  React.useEffect(() => {
+    if (typeof api.onAnnotationSettings !== 'function') return undefined;
+    return api.onAnnotationSettings((change) => {
+      const { where, settings } = change || {};
+      if (!where || !settings || typeof settings !== 'object') return;
+      setTabs((current) => {
+        let changed = false;
+        const next = current.map((t) => {
+          const mine = tabSource(t);
+          if (!sameSource(mine, where)) return t;
+          changed = true;
+          return { ...t, annot: { key: sourceKey(mine), style: settings.style || null, own: !!settings.own, sectionsHidden: !!settings.sectionsHidden } };
+        });
+        return changed ? next : current;
+      });
+      setSettingsTick((n) => n + 1);
+    });
+  }, []);
+  // A guide written or edited anywhere (another window's save, an answer arriving, Clear, a project changed): the sections
+  // are read again once the documents have been still for SECTIONS_RELOAD_MS.
+  React.useEffect(() => {
+    let timer = 0;
+    const later = () => { clearTimeout(timer); timer = setTimeout(() => setSectionsTick((n) => n + 1), SECTIONS_RELOAD_MS); };
+    const offDoc = typeof api.onDocChanged === 'function' ? api.onDocChanged(later) : null;
+    const offProject = typeof api.onProjectChanged === 'function' ? api.onProjectChanged(later) : null;
+    return () => { clearTimeout(timer); if (typeof offDoc === 'function') offDoc(); if (typeof offProject === 'function') offProject(); };
+  }, []);
+  // A web page is given its sections to tint (main's browser views, api.browserSections), [] while they are hidden or it
+  // has none; again whenever it has loaded, as a new document drops what the last one was given.
+  const pageSections = page && loadKey && web && web.url && !web.loading ? JSON.stringify(sectionsShown ? sectionsHere : []) : '';
+  React.useEffect(() => {
+    if (!pageSections || typeof api.browserSections !== 'function') return;
+    quiet(Promise.resolve(api.browserSections(tab.id, JSON.parse(pageSections))));
+  }, [tab.id, pageSections, web && web.url]); // eslint-disable-line react-hooks/exhaustive-deps
+  React.useEffect(() => { setAnnotMenu(null); }, [tab.id, srcKey]);
+  const closeAnnotMenu = React.useCallback(() => setAnnotMenu(null), []);
+  // A style picked in the menu: the tab's at once, then main's answer (which every window hears).
+  const pickStyle = (style) => {
+    if (!source) return;
+    const id = tab.id, key = srcKey, where = source;
+    update(id, (t) => ({ ...t, annot: { key, sectionsHidden: !!(t.annot && t.annot.key === key && t.annot.sectionsHidden), style, own: true } }));
+    Promise.resolve(api.setAnnotationStyle(where, style)).then((settings) => takeSettings(id, key, settings), (error) => { if (onError) onError(error); });
+  };
+  // The suggested sections shown or hidden, for the source wherever it is open (main keeps it: set-sections-hidden).
+  const showSections = (on) => {
+    if (!source) return;
+    const id = tab.id, key = srcKey, where = source;
+    update(id, (t) => ({ ...t, annot: { key, own: false, style: null, ...(t.annot && t.annot.key === key ? t.annot : {}), sectionsHidden: !on } }));
+    if (pdf && paperRef.current) {
+      const active = sectionsHere && tab.activeSection >= 0 ? sectionsHere[tab.activeSection] : null;
+      if (!on) paperRef.current.clearSection();
+      else if (active) paperRef.current.showSection(active.find, active.to);
+    }
+    Promise.resolve(api.setSectionsHidden(where, !on)).then((settings) => takeSettings(id, key, settings), (error) => { if (onError) onError(error); });
+  };
+
   React.useEffect(() => {
     if (!menu) return undefined;
     const close = (event) => { if (menuRef.current && !menuRef.current.contains(event.target)) setMenu(null); };
@@ -789,7 +893,7 @@ const Stage = React.forwardRef(function Stage({ projectId, visible, full, onFull
   }, []);
   // A box's card (MATH-70 build 2): its asks and Stops, through what the workspace gave; what runs goes back to main.
   const boxHandlers = React.useRef(null);
-  boxHandlers.current = { onAsk, onStopAsk, onDismissAsk, pendingAsks };
+  boxHandlers.current = { onAsk, onStopAsk, onDismissAsk, pendingAsks, onContinueAsk };
   React.useEffect(() => {
     if (!api.onBrowserBoxAsk) return undefined;
     // a highlight's card (2026-10-18, a selection's) sends its quote and the page's text around it; a box's has none
@@ -801,7 +905,13 @@ const Stage = React.forwardRef(function Stage({ projectId, visible, full, onFull
       const h = boxHandlers.current, held = (h.pendingAsks || []).find((p) => p && p.askId === askId);
       if (held && held.error != null) { if (h.onDismissAsk) h.onDismissAsk(askId); } else if (h.onStopAsk && askId) h.onStopAsk(askId);
     });
-    return () => { offAsk(); offStop(); };
+    // Continue in project from a page note's popup (2026-11-11, main's browser/views.cjs `browser:box-continue`): as a
+    // pdf's answer continues, its paper the page.
+    const offContinue = api.onBrowserBoxContinue ? api.onBrowserBoxContinue(({ markId, url, title, quote, question, answer, foot }) => {
+      const h = boxHandlers.current;
+      if (h.onContinueAsk && markId) h.onContinueAsk({ markId, quote: quote || '', question: question || '', answer: answer || '', foot: foot || '', paper: { name: title || '', rowId: null, url: url || null } });
+    }) : () => {};
+    return () => { offAsk(); offStop(); offContinue(); };
   }, []);
   const boxAsks = React.useMemo(() => (pendingAsks || []).filter((p) => p && p.source === 'web' && p.askId && p.markId), [pendingAsks]);
   React.useEffect(() => { if (api.browserBoxAsks) quiet(api.browserBoxAsks(boxAsks)); }, [boxAsks]);
@@ -1135,18 +1245,16 @@ const Stage = React.forwardRef(function Stage({ projectId, visible, full, onFull
     setFinding(true);
     setMatches(found);
   };
-  // The Sections menu: another section shown, or none (× takes the menu too).
-  const sectionsOn = !!(pdf && tab.sections && tab.sections.length);
+  // The Sections menu: another section shown, or (×, 2026-11-11) the suggested sections hidden for the source, until the
+  // sliders menu shows them again. It shows while a pdf has any and they are not hidden.
+  const sectionsOn = !!(pdf && sectionsShown);
   const pickSection = (i) => {
-    const section = tab.sections && tab.sections[i];
+    const section = sectionsHere && sectionsHere[i];
     if (!section) return;
     update(tab.id, (t) => ({ ...t, activeSection: i }));
     if (paperRef.current) paperRef.current.showSection(section.find, section.to);
   };
-  const closeSections = () => {
-    update(tab.id, noSections);
-    if (paperRef.current) paperRef.current.clearSection();
-  };
+  const closeSections = () => showSections(false);
   // A page or a drawn file: the passage is found and scrolled to without the card (2026-10-03). Chromium keeps a page's
   // highlight until stopFindInPage and a file's stays painted until clearRanges, and only the card's closing does either.
   // With the card open already its query becomes the passage, as before; ⌘F later opens it with the last one typed.
@@ -1417,7 +1525,7 @@ const Stage = React.forwardRef(function Stage({ projectId, visible, full, onFull
         <button type="button" className="hov-wash" onClick={back} aria-label="Back" style={{ ...ICON_BUTTON, color: canBack ? '#171717' : '#c9c9c9' }}>←</button>
         <button type="button" className="hov-wash" onClick={forward} aria-label="Forward" style={{ ...ICON_BUTTON, color: canForward ? '#171717' : '#c9c9c9' }}>→</button>
         <button type="button" className="hov-wash" onClick={reload} aria-label={loading ? 'Stop' : 'Reload'} style={{ ...ICON_BUTTON, color: '#4d4d4d' }}>{loading ? '×' : '↻'}</button>
-        <div style={{ flex: 1, minWidth: 0, display: 'flex', alignItems: 'center', gap: 8, height: 30, boxSizing: 'border-box', padding: saveState && !typing ? '0 3px 0 10px' : '0 10px', border: `1px solid ${typing ? '#c9c9c9' : 'transparent'}`, borderRadius: 8, background: '#fafafa', transition: 'border-color 120ms' }}>
+        <div style={{ flex: 1, minWidth: 0, display: 'flex', alignItems: 'center', gap: 8, height: 30, boxSizing: 'border-box', padding: (saveState || source) && !typing ? '0 3px 0 10px' : '0 10px', border: `1px solid ${typing ? '#c9c9c9' : 'transparent'}`, borderRadius: 8, background: '#fafafa', transition: 'border-color 120ms' }}>
           <KindGlyph item={glyphItem(tab, rowOf)} box={14} color="#8f8f8f" />
           {made && save.crumb && !typing && (
             <span data-stage-crumb="1" onMouseDown={(event) => { event.preventDefault(); setTyping(true); setTimeout(() => { if (addressRef.current) { addressRef.current.focus(); addressRef.current.select(); } }, 0); }} style={{ flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', font: '400 13px/1.4 var(--font-sans)', color: '#171717', cursor: 'text' }}>{save.crumb}</span>
@@ -1433,6 +1541,20 @@ const Stage = React.forwardRef(function Stage({ projectId, visible, full, onFull
             aria-label="Open on stage"
             style={{ flex: 1, minWidth: 0, padding: 0, border: 0, outline: 'none', background: 'transparent', font: '400 13px/1.4 var(--font-sans)', color: '#171717', textAlign: 'left', ...(made && save.crumb && !typing ? { position: 'absolute', width: 1, opacity: 0, pointerEvents: 'none' } : {}) }}
           />
+          {source && !typing && (
+            <button
+              ref={slidersRef}
+              type="button"
+              className="hov-ink-wash"
+              data-annotation-button="1"
+              aria-label="Annotations and suggested sections"
+              title="Annotations and suggested sections"
+              aria-haspopup="dialog"
+              aria-expanded={!!annotMenu}
+              onClick={(event) => { const r = event.currentTarget.getBoundingClientRect(); setAnnotMenu((open) => (open ? null : { x: r.right, y: r.bottom })); }}
+              style={{ flex: 'none', width: 24, height: 24, padding: 0, border: 0, borderRadius: 5, background: annotMenu ? '#eaeaea' : 'transparent', cursor: 'pointer', display: 'flex', alignItems: 'center', justifyContent: 'center', color: annotMenu ? '#171717' : '#8f8f8f', transition: 'background 120ms, color 120ms' }}
+            ><SlidersGlyph /></button>
+          )}
           {saveState && !typing && (
             <button
               ref={saveButton}
@@ -1446,6 +1568,15 @@ const Stage = React.forwardRef(function Stage({ projectId, visible, full, onFull
             >{saveState === 'made' ? <><FolderPlus />{save.busy ? 'Saving…' : 'Save'}</> : saveState === 'made-saved' ? '✓ Saved' : SAVE_LABEL[saveState]}</button>
           )}
         </div>
+        {/* The site answered with Cloudflare's check (2026-11-11, main: `cf-mitigated: challenge`). Cloudflare lists embedded
+            browsers as limited support, and the check may not accept this one however the box is pressed: the page is
+            offered in the person's own browser, beside the page and never over it. */}
+        {web && web.challenge && !pdf && !typing && (
+          <div data-stage-challenge="1" role="status" style={BOX_TOAST} onMouseDown={(event) => event.preventDefault()}>
+            <span>Stuck on the check?</span>
+            <button type="button" data-stage-challenge-open="1" style={BOX_TOAST_UNDO} onClick={() => quiet(api.openExternal(web.url || tab.url))}>Open in browser</button>
+          </div>
+        )}
         {boxRemoved && boxRemoved.id === tab.id && (
           <div data-box-removed="1" role="status" style={BOX_TOAST} onMouseDown={(event) => event.preventDefault()}>
             <span>Box removed</span>
@@ -1455,6 +1586,9 @@ const Stage = React.forwardRef(function Stage({ projectId, visible, full, onFull
         )}
         {boxable && (
           <button type="button" className="hov-wash" data-stage-box={boxing === tab.id ? 'on' : 'off'} aria-pressed={boxing === tab.id} onClick={() => quiet(api.browserBox(tab.id))} aria-label="Box part of the page" title="Box part of the page (or hold ⌥ and drag)" style={{ ...ICON_BUTTON, display: 'flex', alignItems: 'center', justifyContent: 'center', background: boxing === tab.id ? '#f2f2f2' : 'transparent', color: boxing === tab.id ? '#0070f3' : '#4d4d4d' }}><BoxGlyph /></button>
+        )}
+        {annotMenu && source && !typing && (
+          <AnnotationMenu at={annotMenu} anchor={slidersRef} settings={annot} sections={sectionsHere ? sectionsHere.length : 0} onStyle={pickStyle} onSections={showSections} onClose={closeAnnotMenu} />
         )}
         {saving && saveState === 'none' && <SaveCard key={pageInput} title={pageTitle || stripScheme(pageInput)} onSave={save.onSave} onClose={() => setSaving(false)} cardRef={saveCard} />}
         <div style={{ position: 'relative' }} ref={menuRef}>
@@ -1508,7 +1642,7 @@ const Stage = React.forwardRef(function Stage({ projectId, visible, full, onFull
 
       <div style={{ flex: 1, minHeight: 0, position: 'relative', display: 'flex', flexDirection: 'column', background: pdf ? '#fff' : '#fafafa' }}>
         {finding && <FindCard inputRef={findRef} text={findText} found={matches} onText={setFindText} onStep={(step) => runFind(findText, step)} onClose={closeFind} />}
-        {sectionsOn && pdfReady && <SectionsMenu key={tab.id} sections={tab.sections} active={tab.activeSection} below={finding} onPick={pickSection} onClose={closeSections} />}
+        {sectionsOn && pdfReady && <SectionsMenu key={tab.id} sections={sectionsHere} active={tab.activeSection} below={finding} onPick={pickSection} onClose={closeSections} />}
         {/* a page sits under a band while the find card is open: a native view would cover it */}
         {finding && page && <div style={{ flex: 'none', height: 54 }} />}
 
@@ -1522,7 +1656,9 @@ const Stage = React.forwardRef(function Stage({ projectId, visible, full, onFull
               target={tab.pendingFind || null}
               targetTo={tab.pendingTo || null}
               targetPage={tab.pendingPage || null}
-              initialSection={sectionsOn ? tab.sections[tab.activeSection] || null : null}
+              initialSection={sectionsOn ? sectionsHere[tab.activeSection] || null : null}
+              sections={sectionsShown ? sectionsHere : null}
+              annotationStyle={annot ? annot.style : null}
               view={pdf.view || null}
               onView={(view) => { const { seq } = pdf; update(tab.id, (t) => (t.pdf && t.pdf.seq === seq ? { ...t, pdf: { ...t.pdf, view } } : t)); }}
               onTarget={(text, result) => landed(tab.id, text, result)}

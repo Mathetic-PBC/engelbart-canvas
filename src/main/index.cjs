@@ -22,6 +22,8 @@ const { createScanner, accessSpec } = require('./connect/offthread.cjs');
 const { SessionManager } = require('./terminal/session-manager.cjs');
 const { environmentForSessions } = require('./shell-rc.cjs');
 const { createSweeper } = require('./context/sweeper.cjs');
+const { createSearchIndexer } = require('./store/search.cjs');
+const { readPageTexts, keepRenderedText, knowsPage } = require('./context/page-texts.cjs');
 const { inspectPdf, pdfTitle } = require('./context/pdf-kind.cjs');
 const { createCliSummarizer, createFakeSummarizer } = require('./context/summarizer.cjs');
 const { createBart, createFakeBart, createThreads, BRAINSTORM_IDLE_MS, DISCOVER_IDLE_MS } = require('./bart/ask.cjs');
@@ -32,6 +34,7 @@ const { modelsInForce, createModelSettings } = require('./bart/settings.cjs');
 const { resolveShell } = require('./terminal/launch.cjs');
 const home = require('./store/home.cjs');
 const library = require('./store/library.cjs');
+const annotationSettings = require('./store/annotation-settings.cjs'); // the style a web page's new marks get (2026-11-11)
 const { createRunner } = require('./tools/run.cjs');
 const { detectTools } = require('./tools/detect.cjs');
 const { findBundledGit } = require('./tools/bundled-git.cjs');
@@ -137,6 +140,7 @@ let scanner = null;
 let relaunchWanted = false;
 let store = null;
 let sweeper = null;
+let searchIndexer = null; // what search reads, kept current (./store/search.cjs)
 let zoteroLibrary = null; // the Zotero library's mirror (src/main/zotero/sync.cjs), made with the Zotero sign-in
 let bart = null;
 let nameChat = null;
@@ -260,6 +264,7 @@ async function requestQuit({ update = false, relaunch = false } = {}) {
   saveWindows(true); // every window, as it is now, before any closes
   try {
     if (sweeper) await sweeper.stop();
+    if (searchIndexer) searchIndexer.stop();
     if (bart) bart.stopAll();
     if (connect) connect.suspendAll(); // saved to go on at the next launch (resume); its agents and their hidden windows go
     if (builds) await builds.stopAll(); // each running turn stops, saves a checkpoint and is marked interrupted
@@ -628,7 +633,7 @@ if (!hasSingleInstanceLock) {
     // downloaded in the background with the Stage's cookies (a paper behind a sign-in comes too). A page row added while
     // the app is open is checked straight away (`again`: store.recheck). ENGELBART_WEB_PDFS=off disables it (scripted runs).
     let changedTimer = null;
-    const libraryChanged = () => { clearTimeout(changedTimer); changedTimer = setTimeout(() => sendToWindow('engelbart:library-changed', {}), 400); };
+    const libraryChanged = () => { clearTimeout(changedTimer); changedTimer = setTimeout(() => sendToWindow('engelbart:library-changed', {}), 400); if (searchIndexer) searchIndexer.soon(); };
     // A pdf just came into the library (added from disk, saved from the web, or a page row that became one): its text
     // is read for search within seconds (the sweeper's text pass), not at the next beat.
     const pdfAdded = () => { if (sweeper) sweeper.sweepSoon(); };
@@ -705,6 +710,17 @@ if (!hasSingleInstanceLock) {
       : createNameChat({ readModels: bartModels, runDirectory: path.join(app.getPath('userData'), 'name-runs'), codexHome: path.join(app.getPath('userData'), 'codex-home-name'), tools });
     sweeper.start();
     powerMonitor.on('resume', () => sweeper.sweepSoon());
+    // Search (2026-11-11, ./store/search.cjs): every row's document, built once after an upgrade (a few seconds) and kept
+    // current after each change to the library and every few minutes. Alongside, the words of pages known by their address
+    // alone are read through the Stage's session, as a pdf saved as a link is (./context/page-texts.cjs).
+    // ENGELBART_PAGE_TEXTS=off leaves pages unread (scripted runs).
+    const stageFetch = (url, init) => electronSession.fromPartition(BROWSER_PARTITION).fetch(url, init);
+    searchIndexer = createSearchIndexer({
+      getContext: () => store.context(),
+      alongside: process.env.ENGELBART_PAGE_TEXTS === 'off' ? null : (ctx, { onChange }) => readPageTexts(ctx, { fetch: stageFetch, onChange, log: (line) => console.warn(`[engelbart] ${line}`) }),
+      log: (line) => console.warn(`[engelbart] ${line}`),
+    });
+    searchIndexer.start();
     // Build (src/main/build): a workspace handed to Claude Code or Codex in a git worktree of its own, writing only there.
     // Git is the one the tool check found; a scripted run with the check off (ENGELBART_TOOLS=off) uses PATH's.
     // ENGELBART_BUILD_FAKE=1 runs the fake agent (git and records stay real), for scripted runs only.
@@ -789,6 +805,14 @@ if (!hasSingleInstanceLock) {
           fileRoot: () => homeDir,
           onLayerChange: () => postItViews.raise(),
           partition: BROWSER_PARTITION,
+          // A loaded page's words as drawn, kept for search when the library holds the page by its address (2026-11-11,
+          // context/page-texts.cjs): the page is asked for them only then.
+          pageText: async (url, read) => {
+            const held = await store.context();
+            if (!(await knowsPage(held, url))) return;
+            const text = await read();
+            if (text) await keepRenderedText(held, url, text);
+          },
           // A page's web highlights (MATH-54 build 2) and boxes (MATH-70): its ink as the library keeps it, the "web" list
           // in it; a box's pictures go and come back with it.
           pageMarks: {
@@ -798,6 +822,14 @@ if (!hasSingleInstanceLock) {
             restore: async (url, removed) => library.restoreWebMark(await store.context(), url, removed),
             // a box resized, or a note written on its card (MATH-70 build 2): → the mark as written, or null
             update: async (url, markId, patch, extra) => library.updateWebMark(await store.context(), url, markId, patch, extra),
+            // the style a page's new marks get (2026-11-11): its source's (its library row's, else its address's), else
+            // the one picked last (store/annotation-settings.cjs)
+            style: async (url) => {
+              const ctx = await store.context();
+              let rowId = null;
+              try { const found = await library.lookupItem(ctx, url); rowId = found && found.row ? found.row.id : null; } catch { rowId = null; }
+              return annotationSettings.get(ctx, { rowId, url }).style;
+            },
           },
         });
         return { browserViews, postItViews };
@@ -1240,6 +1272,8 @@ if (!hasSingleInstanceLock) {
       // sign-ins come back: the sign-in answers in memory, a pretend machine's installs, and (a copy run from a checkout,
       // whose browser is its own) the sign-ins copied into Engelbart's browser. A packaged copy's browser is left alone: it
       // may be the one the person works in.
+      // A source's annotation style changed (2026-11-11): every window's open pages give their next marks the new one.
+      annotationSettingsChanged: () => { for (const ctx of windows.all()) if (ctx.browserViews) void ctx.browserViews.styleChanged().catch(() => {}); },
       afterTestReset: async () => {
         try { if (webSignIn && webSignIn.forget) webSignIn.forget(); } catch { /* nothing kept */ }
         if (toolsFake && toolsFake.reset) { toolsFake.reset(); try { await tools.check(); } catch { /* checked again later */ } }
