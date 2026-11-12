@@ -384,10 +384,13 @@ function marksForPage(list) {
 
 /** A web highlight as its page is given it (marksForPage), or null for one with no quote that holds. */
 function forPage(m) {
-  if (!m || typeof m.id !== 'string' || m.id.length > 64 || !m.quote) return null;
-  const quote = quoteInput({ exact: m.quote.exact, prefix: String(m.quote.prefix || '').slice(-PAGE.MAX_AFFIX), suffix: String(m.quote.suffix || '').slice(0, PAGE.MAX_AFFIX) });
-  if (!quote) return null;
-  const out = { id: m.id, quote };
+  if (!m || typeof m.id !== 'string' || m.id.length > 64) return null;
+  // a note with no passage (2026-11-11): where it was typed (page-preload.cjs spotInput)
+  const spot = !m.quote ? PAGE.spotInput(m.spot) : null;
+  if (!m.quote && !spot) return null;
+  const quote = spot ? null : quoteInput({ exact: m.quote.exact, prefix: String(m.quote.prefix || '').slice(-PAGE.MAX_AFFIX), suffix: String(m.quote.suffix || '').slice(0, PAGE.MAX_AFFIX) });
+  if (!quote && !spot) return null;
+  const out = spot ? { id: m.id, spot } : { id: m.id, quote };
   const style = STYLE.cleanStyle(m.style);
   if (style) out.style = style;
   if (typeof m.note === 'string' && m.note.trim()) out.note = m.note.slice(0, NOTE_MAX);
@@ -1302,12 +1305,15 @@ function createBrowserViews({ electron, getWindow, send, appName, fileRoot, onLa
   async function keepFromPage(id, entry, value) {
     const contents = entry.view.webContents;
     const quote = value && typeof value === 'object' ? quoteInput(value.quote) : null;
-    if (!quote || !pageMarks || contents.isDestroyed()) return null;
+    // a note typed at an empty place of the page (2026-11-11): no passage, only where it is
+    const spot = !quote && value && typeof value === 'object' ? PAGE.spotInput(value.spot) : null;
+    if ((!quote && !spot) || !pageMarks || contents.isDestroyed()) return null;
     const note = typeof value.note === 'string' && value.note.length <= NOTE_MAX ? value.note : '';
     const url = contents.getURL();
     if (!fileablePage(url)) return null;
     const style = await styleFor(url);
     const filed = entry.saving.then(async () => {
+      if (spot) { const mark = { id: newId(), spot, note: note || null, at: new Date().toISOString(), ...(style ? { style } : {}) }; return (await pageMarks.add(url, mark)) ? mark : null; }
       let list = [];
       try { list = await pageMarks.list(url); } catch { list = []; }
       const twin = (Array.isArray(list) ? list : []).find((m) => m && !BOX.isBox(m) && sameQuote(m.quote, quote));

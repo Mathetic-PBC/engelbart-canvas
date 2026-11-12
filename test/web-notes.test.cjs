@@ -563,3 +563,15 @@ test('a question from an annotation starts on Sonnet high, or Sol high on Codex,
   const other = { provider: 'local', providers: { local: { models: { a: {} }, efforts: ['high'] } } };
   assert.equal(forAnnotation(other), other, 'a provider with no such step keeps its own');
 });
+
+test('a note with no passage: typing after a click on an empty place starts one; where it is, is three numbers', () => {
+  const key = (k, at) => PAGE.pageKey({ key: k, meta: false, ctrl: false, alt: false, composing: false }, at);
+  assert.equal(key('h', { spot: true }), 'spot');
+  assert.equal(key('Escape', { spot: true }), 'unspot');
+  assert.equal(key('Enter', { spot: true }), null);
+  assert.equal(key('h', { spot: true, field: true }), null, 'never while a field of the page has the keyboard');
+  assert.equal(key('h', { spot: true, selection: true }), 'type', 'a selection comes first');
+  assert.deepEqual(PAGE.spotInput({ x: 10.4, y: 2000.6, vw: 1200 }), { x: 10, y: 2001, vw: 1200 });
+  assert.deepEqual(PAGE.spotInput({ x: 10, y: 20, vw: 1200, room: 150.2 }), { x: 10, y: 20, vw: 1200, room: 150 });
+  for (const bad of [null, {}, { x: -1, y: 0, vw: 100 }, { x: 0, y: 0, vw: 0 }, { x: 'a', y: 0, vw: 1 }]) assert.equal(PAGE.spotInput(bad), null);
+});

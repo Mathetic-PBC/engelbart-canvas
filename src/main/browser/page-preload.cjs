@@ -635,7 +635,25 @@ function pageKey(k, at) {
     if (key === 'Enter') return 'edit';
     return printable ? 'type' : null;
   }
+  // an empty place of the page was clicked (2026-11-11, `at.spot`): typing starts a note there; Escape lets it go
+  if (at.spot) {
+    if (key === 'Escape') return 'unspot';
+    return printable ? 'spot' : null;
+  }
   return null;
+}
+/**
+ * Where a note with no passage is (Hudson, 2026-11-11: "add the click anywhere and type if there isnt text to webpages
+ * and html too like pdf has"): { x, y } in the document's pixels and `vw`, how wide the document was then (a page laid
+ * out wider or narrower moves it across in proportion). → the three as numbers, or null.
+ */
+function spotInput(value) {
+  if (!value || typeof value !== 'object') return null;
+  const x = Number(value.x), y = Number(value.y), vw = Number(value.vw);
+  if (![x, y, vw].every(Number.isFinite) || x < 0 || y < 0 || vw <= 0 || x > 1e6 || y > 1e8 || vw > 1e6) return null;
+  // `room`: how far right of it the page was empty when it was typed, so the note keeps off the words beside it
+  const room = Number(value.room);
+  return { x: Math.round(x), y: Math.round(y), vw: Math.round(vw), ...(Number.isFinite(room) && room > 0 && room < 1e6 ? { room: Math.round(room) } : {}) };
 }
 
 /** A note's words split for drawing: a leading @bart (the document's blue label) and the rest. → { label, rest }. */
@@ -800,6 +818,8 @@ function runInPage() {
     if (!marks.length) return [];
     const map = textMap(textNodes()), missed = [];
     for (const m of marks) {
+      // a note with no passage (2026-11-11): where it was typed; its "passage" is an empty range that paints nothing
+      if (m && !m.quote && !m.box && spotInput(m.spot)) { painted.set(m.id, noPassage()); spots.set(m.id, spotInput(m.spot)); learn(m); continue; }
       if (!m || !m.quote || m.box) continue; // a box is no passage (boxes, below)
       const at = anchor(map.text, m.quote), range = at && domRange(rangeOf(map, at.start, at.end));
       if (range) { painted.set(m.id, range); quotes.set(m.id, m.quote); learn(m); } else missed.push(m);
@@ -1296,10 +1316,15 @@ function runInPage() {
   // `types`: main's note type for each font and ink ([on a light ground, on a dark one]); `current`: the style a new mark
   // gets now; `fileable`: whether this page's ink is kept at all (no keys are taken on a page whose is not); `editing`:
   // { id, field } while a note is typed in; `press`: a press on a note, { id, kind: 'press' | 'move' | 'size', … }.
-  const ink = { host: null, root: null, layer: null, els: new Map(), types: null, current: null, fileable: false, font: null, editing: null, press: null, mention: null, seq: 0, timers: new Map(), sent: new Map() };
+  const ink = { host: null, root: null, layer: null, els: new Map(), types: null, current: null, fileable: false, font: null, editing: null, press: null, mention: null, caret: null, seq: 0, timers: new Map(), sent: new Map() };
   const running = new Map(); // mark id → [{ askId, label, failed }]: what Bart is doing on it (main's `running`)
   let pointerDown = false, down = null;
   const isTemp = (id) => String(id).startsWith('new-'); // a highlight being kept, until main answers with its id
+  // Notes with no passage (2026-11-11): id → { x, y, vw } (spotInput). Each has an empty range in `painted`, so every
+  // list of the page's notes holds it, and nothing of it is tinted.
+  const spots = new Map();
+  const noPassage = () => { const range = document.createRange(); range.setStart(document.documentElement, 0); range.collapse(true); return range; };
+  let spot = null; // the empty place clicked last, until something is typed there or anything else is pressed
   const elementOf = (node) => (node ? (node.nodeType === 1 ? node : node.parentElement) : null);
 
   /** A mark as main gives it, into `info`: a note being typed keeps what is typed. */
@@ -1320,7 +1345,7 @@ function runInPage() {
   }
   /** Highlight `id` gone from the page: its tint, its note, its focus. */
   function forget(id) {
-    painted.delete(id); quotes.delete(id); info.delete(id); running.delete(id);
+    painted.delete(id); quotes.delete(id); info.delete(id); running.delete(id); spots.delete(id);
     if (focusId === id) focusId = null;
     if (ink.editing && ink.editing.id === id) ink.editing = null;
     clearTimeout(ink.timers.get(id)); ink.timers.delete(id);
@@ -1385,6 +1410,8 @@ function runInPage() {
 .words .check{display:inline-flex;align-items:center;justify-content:center;box-sizing:border-box;width:.72em;height:.72em;min-width:13px;min-height:13px;vertical-align:-.06em;border:1.5px solid #c9c9c9;border-radius:4px;background:var(--chip);color:#fff;cursor:pointer}
 .words .check.done{border-color:#0070f3;background:#0070f3}
 .words .check svg{width:76%;height:76%;pointer-events:none}
+.spot{position:absolute;width:1.5px;height:20px;pointer-events:none;animation:eb-spot 1.06s steps(1) infinite}
+@keyframes eb-spot{50%{opacity:0}}
 .words .mention{color:var(--blue);cursor:pointer}
 .menu{position:absolute;z-index:3;box-sizing:border-box;min-width:220px;max-width:320px;padding:4px;border:1px solid #eaeaea;border-radius:8px;background:#fff;box-shadow:0 8px 24px rgba(0,0,0,.12);font:13px/1.4 var(--font-sans);color:#171717;pointer-events:auto;text-align:left;user-select:none;-webkit-user-select:none}
 .menu .row{display:flex;align-items:center;gap:8px;padding:6px 8px;border-radius:6px;cursor:pointer;white-space:nowrap}
@@ -1606,6 +1633,16 @@ function runInPage() {
     const sx = window.scrollX, sy = window.scrollY, plan = [];
     for (const [id, held] of ink.els) {
       const m = info.get(id), range = painted.get(id);
+      const where = spots.get(id);
+      if (where && m) {
+        // where it was typed (and from there where it was moved to), across in proportion to the page's width now
+        const first = { left: where.vw ? (where.x * page) / where.vw : where.x, top: where.y, width: 0, height: 0 };
+        const p = notePlace({ first, last: first, column: { left: first.left, right: first.left }, page, w: m.w, pos: m.pos || { x: 0, y: 0 } });
+        // until it is moved or sized by hand it is only as wide as the empty room it was typed in
+        if (!Number.isFinite(m.w) && !m.pos && where.room) p.w = Math.max(NOTE_THIN, Math.min(p.w, (where.room * page) / (where.vw || page)));
+        plan.push({ id, held, m, p, first, g: groundAt(html, dark) });
+        continue;
+      }
       let lines = null;
       try { lines = range && range.startContainer.isConnected ? lineBoxes([...range.getClientRects()]) : null; } catch { lines = null; }
       if (!m || !lines) { held.el.style.display = 'none'; held.place = null; continue; }
@@ -1694,6 +1731,8 @@ function runInPage() {
     const m = info.get(e.id);
     if (m) { m.note = e.field.value; flushNote(e.id); }
     try { e.field.blur(); } catch { /* gone */ }
+    // a note with no passage is its words: emptied, it goes (one main has not named yet goes once it has, rekey)
+    if (m && spots.has(e.id) && !m.note.trim() && !m.asks.length && !isTemp(e.id)) { removeHighlight(e.id); focusChanged(); return; }
     drawNotes();
     focusChanged();
   }
@@ -1711,7 +1750,7 @@ function runInPage() {
     if (!at) { closeMention(); return; }
     const seq = (ink.seq += 1), was = ink.mention;
     ink.mention = { id: e.id, start: at.start, query: at.query, rows: was && was.id === e.id ? was.rows : [], idx: 0, seq, el: was ? was.el : null };
-    const bart = !e.field.value.slice(0, at.start).trim() && 'bart'.startsWith(at.query.toLowerCase());
+    const bart = !spots.has(e.id) && !e.field.value.slice(0, at.start).trim() && 'bart'.startsWith(at.query.toLowerCase()); // a note with no passage has nothing to ask about
     Promise.resolve(ipcRenderer.invoke(CHANNELS.mention, at.query)).catch(() => []).then((rows) => {
       const open = ink.mention;
       if (!open || open.seq !== seq) return;
@@ -1795,12 +1834,47 @@ function runInPage() {
       rekey(id, mark, note);
     });
   }
+  /** A note started at an empty place of the page (`at`, a spot), `note` its first letter; named by main once kept. */
+  function keepSpot(at, note) {
+    if (!ensureInk()) return;
+    const id = `new-${(ink.seq += 1)}`;
+    painted.set(id, noPassage()); spots.set(id, at);
+    info.set(id, { style: ink.current, note, asks: [], pos: null, w: null, ground: 'light' });
+    editNote(id);
+    ipcRenderer.invoke(CHANNELS.keep, { spot: at, note }).then((mark) => mark, () => null).then((mark) => {
+      if (!painted.has(id)) return;
+      if (!mark || typeof mark.id !== 'string') { forget(id); drawNotes(); return; }
+      rekey(id, mark, note);
+    });
+  }
+  /** The empty place clicked (or none): a caret blinks there until something is typed or pressed. */
+  function setSpot(at) {
+    spot = at;
+    if (!at) { if (ink.caret) { ink.caret.remove(); ink.caret = null; } return; }
+    if (!ensureInk()) { spot = null; return; }
+    if (!ink.caret) { ink.caret = make('div', 'spot'); ink.layer.append(ink.caret); }
+    const o = origin();
+    ink.caret.style.left = `${Math.round(at.x - o.x)}px`;
+    ink.caret.style.top = `${Math.round(at.y - o.y - 10)}px`;
+    ink.caret.style.background = darkCanvas() ? '#f2f2f2' : '#171717';
+  }
+  /** Whether a click at (x, y) in the viewport is on none of the page's words or pictures: an empty place. */
+  function emptyAt(target, x, y) {
+    if (!target || !target.closest || target.closest('a[href],button,input,textarea,select,label,summary,img,svg,video,audio,canvas,iframe,object,embed,[contenteditable],[role="button"],[role="link"],[role="tab"],[onclick]')) return false;
+    try {
+      const range = document.createRange();
+      range.selectNodeContents(target);
+      return ![...range.getClientRects()].some((r) => r.width > 0 && r.height > 0 && x >= r.left - 2 && x <= r.right + 2 && y >= r.top - 2 && y <= r.bottom + 2);
+    } catch { return false; }
+  }
   /** A highlight being kept named by main (`mark`, as kept: the same passage kept before is that one, its note first). */
   function rekey(temp, mark, sent) {
     const range = painted.get(temp), was = info.get(temp), held = ink.els.get(temp);
     const twin = painted.has(mark.id);
     const field = ink.editing && ink.editing.id === temp ? ink.editing.field : null;
-    painted.delete(temp); quotes.delete(temp); info.delete(temp); ink.els.delete(temp);
+    const where = spots.get(temp);
+    painted.delete(temp); quotes.delete(temp); info.delete(temp); ink.els.delete(temp); spots.delete(temp);
+    if (where && !twin) spots.set(mark.id, where);
     clearTimeout(ink.timers.get(temp)); ink.timers.delete(temp);
     if (!twin) painted.set(mark.id, range);
     if (mark.quote) quotes.set(mark.id, mark.quote);
@@ -1817,6 +1891,8 @@ function runInPage() {
     drawNotes();
     flushNote(mark.id);
     if (was.askAfter) askFrom(mark.id);
+    // a note with no passage left empty before main had named it: it goes
+    if (spots.has(mark.id) && !now.note.trim() && !(ink.editing && ink.editing.id === mark.id)) removeHighlight(mark.id);
   }
   function focusHighlight(id) {
     if (focusId === id) return;
@@ -1859,7 +1935,7 @@ function runInPage() {
         if (event.key === 'Escape') { event.preventDefault(); closeMention(); return; }
       }
       if (event.key === 'Escape') { event.preventDefault(); endEdit(); return; }
-      if (event.key === 'Enter' && !event.shiftKey && !event.metaKey && !event.ctrlKey && !event.altKey && /^\s*@bart(?=\s|$)/i.test(e.field.value)) {
+      if (event.key === 'Enter' && !event.shiftKey && !event.metaKey && !event.ctrlKey && !event.altKey && !spots.has(e.id) && /^\s*@bart(?=\s|$)/i.test(e.field.value)) {
         event.preventDefault();
         const m = info.get(e.id);
         if (!m || !noteQuestion(e.field.value)) return;
@@ -1872,8 +1948,15 @@ function runInPage() {
     }
     if (event.type !== 'keydown') return;
     const action = pageKey({ key: event.key, meta: event.metaKey, ctrl: event.ctrlKey, alt: event.altKey, composing: event.isComposing },
-      { selection: settledSelection(), focused: !!focusId && painted.has(focusId), field: editing || isField(document.activeElement) });
+      { selection: settledSelection(), focused: !!focusId && painted.has(focusId), spot: !!spot, field: editing || isField(document.activeElement) });
     if (!action) return;
+    if (action === 'spot' || action === 'unspot') {
+      stop(event);
+      const at = spot;
+      setSpot(null);
+      if (action === 'spot' && at) keepSpot(at, event.key);
+      return;
+    }
     if (action === 'keep' || (action === 'type' && settledSelection())) {
       let got = null;
       try { got = selected(); } catch { got = null; }
@@ -1906,7 +1989,7 @@ function runInPage() {
   /** Where a note is now from its passage's first line (a `pos`). */
   const offsetOf = (held) => (held && held.place ? { x: Math.round(held.place.x - held.place.first.left), y: Math.round(held.place.y - held.place.first.top) } : { x: 0, y: 0 });
   function onDown(event) {
-    if (event.type === 'mousedown') { pointerDown = event.button === 0; down = event.button === 0 ? { x: event.clientX, y: event.clientY } : null; }
+    if (event.type === 'mousedown') { pointerDown = event.button === 0; down = event.button === 0 ? { x: event.clientX, y: event.clientY } : null; if (spot) setSpot(null); }
     if (!onInk(event)) {
       // a press anywhere else: the note being typed is left (kept), the highlight in focus let go (a click on one puts it
       // back, on the press's end)
@@ -2008,10 +2091,22 @@ function runInPage() {
     const selection = document.getSelection();
     const plain = from && event.button === 0 && event.detail <= 1 && !event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey && Math.abs(event.clientX - from.x) <= CLICK_SLOP && Math.abs(event.clientY - from.y) <= CLICK_SLOP;
     const target = elementOf(event.target);
-    if (!plain || (selection && !selection.isCollapsed) || !painted.size || (target && target.closest && target.closest('a[href],button,input,textarea,select,label,summary'))) return;
+    if (!plain || (selection && !selection.isCollapsed) || (target && target.closest && target.closest('a[href],button,input,textarea,select,label,summary'))) return;
     let id = null;
-    try { id = highlightAt([...painted].map(([one, range]) => ({ id: one, rects: [...range.getClientRects()] })), event.clientX, event.clientY); } catch { id = null; }
-    if (id) focusHighlight(id);
+    if (painted.size) { try { id = highlightAt([...painted].map(([one, range]) => ({ id: one, rects: [...range.getClientRects()] })), event.clientX, event.clientY); } catch { id = null; } }
+    if (id) { focusHighlight(id); return; }
+    // a plain click on an empty place of a page whose ink is kept: typing next starts a note there (as on a pdf)
+    if (ink.fileable && !isField(document.activeElement) && emptyAt(target, event.clientX, event.clientY)) {
+      // how far right the page stays empty from there (to its edge at most): the note's width until it is sized by hand
+      const edge = document.documentElement.clientWidth - NOTE_EDGE;
+      let room = 0;
+      for (let x = event.clientX + 8; x < edge && x - event.clientX <= NOTE_MAX; x += 8) {
+        const under = elementOf(document.elementFromPoint(x, event.clientY));
+        if (!under || (ink.host && under === ink.host) || !emptyAt(under, x, event.clientY)) break;
+        room = x - event.clientX;
+      }
+      setSpot({ x: Math.round(event.clientX + window.scrollX), y: Math.round(event.clientY + window.scrollY), vw: document.documentElement.clientWidth, room: Math.max(0, room - 8) });
+    }
   }
   window.addEventListener('mouseup', (event) => {
     if (event.button !== 0) return;
@@ -2047,4 +2142,4 @@ function runInPage() {
 }
 
 if (typeof window !== 'undefined' && typeof document !== 'undefined' && typeof require === 'function') runInPage();
-else if (typeof module === 'object' && module && module.exports) module.exports = { CHANNELS, HIGHLIGHT, PAINT, SECTION, SECTIONS, MAX_SECTIONS, SECTION_MAX, SECTION_WAIT, findWords, matchWords, sectionEnd, CONTEXT, MAX_EXACT, MAX_AFFIX, PAGE_TEXT, BOX_TEXT, EDGE, HANDLES, HANDLE_HIT, MIN_BOX, CURSORS, EDGE_CURSOR, LIVE_RESIZE, VISIBILITY, CLICK_SLOP, inRects, highlightAt, holdingHighlight, textMap, rangeOf, snapWords, quoteOf, textAround, anchor, alike, chooseAnchor, fractionsOf, placeIn, sameElement, refind, boxAt, handleAt, cursorFor, resizeRect, shows, NOTE_W, NOTE_MIN, NOTE_MAX, NOTE_GAP, NOTE_EDGE, NOTE_SPACE, UNDER_GAP, NOTE_THIN, COLUMN_SHARE, COLUMN_SLACK, PRESS_MOVE, HANDLE, FONT_NAME, lineBoxes, colorOf, groundOfRgb, groundBehind, columnIndex, notePlace, spaceNotes, pageKey, noteParts, mdTokens, toggleCheck, mentionQuery, mentionToken, noteQuestion, paintName };
+else if (typeof module === 'object' && module && module.exports) module.exports = { CHANNELS, HIGHLIGHT, PAINT, SECTION, SECTIONS, MAX_SECTIONS, SECTION_MAX, SECTION_WAIT, findWords, matchWords, sectionEnd, CONTEXT, MAX_EXACT, MAX_AFFIX, PAGE_TEXT, BOX_TEXT, EDGE, HANDLES, HANDLE_HIT, MIN_BOX, CURSORS, EDGE_CURSOR, LIVE_RESIZE, VISIBILITY, CLICK_SLOP, inRects, highlightAt, holdingHighlight, textMap, rangeOf, snapWords, quoteOf, textAround, anchor, alike, chooseAnchor, fractionsOf, placeIn, sameElement, refind, boxAt, handleAt, cursorFor, resizeRect, shows, NOTE_W, NOTE_MIN, NOTE_MAX, NOTE_GAP, NOTE_EDGE, NOTE_SPACE, UNDER_GAP, NOTE_THIN, COLUMN_SHARE, COLUMN_SLACK, PRESS_MOVE, HANDLE, FONT_NAME, lineBoxes, colorOf, groundOfRgb, groundBehind, columnIndex, notePlace, spaceNotes, pageKey, noteParts, mdTokens, toggleCheck, mentionQuery, mentionToken, spotInput, noteQuestion, paintName };

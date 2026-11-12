@@ -367,6 +367,16 @@ app.whenReady().then(async () => {
     await pause(400);
     const mentioned = listOf(lightUrl).find((m) => /lib:row-evergreen/.test(String(m.note || '')));
     await shot(light.wc, 'light-mention-picked', { note: mentioned && mentioned.note, asked: told.filter(([c]) => c === 'browser:box-ask').length - asksBefore });
+    // a note with no passage (2026-11-11): a click on an empty place, then typing
+    await click(light.wc, 120, 420);
+    await pause(250);
+    await shot(light.wc, 'light-spot-caret');
+    await type(light.wc, 'a thought with no passage');
+    await pause(400);
+    await press(light.wc, 'Escape');
+    await pause(500);
+    const free = listOf(lightUrl).find((m) => m.spot);
+    await shot(light.wc, 'light-free-note', { kept: free && { spot: free.spot, note: free.note, quote: free.quote || null } });
     // a checkbox in a note
     ink.set(lightUrl, listOf(lightUrl).map((m) => (m.id === 'old-1' ? { ...m, note: 'todo\n- [] Ask Ada\n- [x] done' } : m)));
     // zoom (2026-11-11): the menu's command, the page's own keys, and a pinch (Ctrl + the wheel); the notes follow
