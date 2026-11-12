@@ -351,6 +351,24 @@ app.whenReady().then(async () => {
     await until(() => hostThere(narrow.wc), 'narrow notes');
     await shot(narrow.wc, 'narrow-notes-under-passage');
 
+    // zoom (2026-11-11): the menu's command, the page's own keys, and a pinch (Ctrl + the wheel); the notes follow
+    const zoomOf = () => Math.round(light.wc.getZoomFactor() * 1000) / 1000;
+    views.command('a', 'zoom-in'); views.command('a', 'zoom-in');
+    await pause(500);
+    const byCommand = zoomOf();
+    await js(light.wc, 'window.scrollTo(0, 0)');
+    await pause(300);
+    await shot(light.wc, 'light-zoomed-in', { zoom: byCommand });
+    light.wc.sendInputEvent({ type: 'keyDown', keyCode: '-', modifiers: [process.platform === 'darwin' ? 'meta' : 'control'] });
+    light.wc.sendInputEvent({ type: 'keyUp', keyCode: '-', modifiers: [process.platform === 'darwin' ? 'meta' : 'control'] });
+    await pause(400);
+    const byKey = zoomOf();
+    light.wc.sendInputEvent({ type: 'mouseWheel', x: 300, y: 300, deltaX: 0, deltaY: 30, modifiers: ['control'] });
+    await pause(500);
+    const byPinch = zoomOf();
+    views.command('a', 'zoom-reset');
+    await pause(300);
+    steps.push({ step: 'zoom', byCommand, byKey, byPinch, reset: zoomOf() });
     console.log(JSON.stringify(steps, null, 1));
     fs.writeFileSync(path.join(out, 'steps.json'), JSON.stringify({ steps, told: told.map(([c, p]) => [c, c === 'clipboard' ? p : p && { ...p, pageText: p.pageText ? `${String(p.pageText).length} chars` : undefined }]), ink: Object.fromEntries(ink) }, null, 1));
   } catch (err) {

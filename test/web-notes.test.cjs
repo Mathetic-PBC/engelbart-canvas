@@ -50,6 +50,10 @@ test('a note goes in the free margin right of the text column, beside its passag
   assert.equal(tight.side, 'right');
   assert.equal(tight.w, 1300 - PAGE.NOTE_EDGE - (1100 + PAGE.NOTE_GAP));
   assert.ok(tight.x + tight.w <= 1300 - PAGE.NOTE_EDGE, 'never past the page\'s edge');
+  // it makes itself thinner than NOTE_MIN to stay off the page's words, down to NOTE_THIN; under that, the other side or under
+  const thin = PAGE.notePlace({ first: line(100, 40), last: line(100, 40), column: { left: 100, right: 840 }, page: 960 });
+  assert.deepEqual([thin.side, thin.w], ['right', 960 - PAGE.NOTE_EDGE - (840 + PAGE.NOTE_GAP)]);
+  assert.ok(thin.w < PAGE.NOTE_MIN && thin.w >= PAGE.NOTE_THIN);
 });
 
 test('no room right: the left margin; no room either side: under the passage\'s last line, never over the passage', () => {
@@ -529,4 +533,16 @@ test('updateWebMark keeps a note\'s place and width, and deletes an answer in th
   // what is not the caller's to set stays as it was
   const same = await library.updateWebMark(ctx, url, 'h1', { id: 'other', asks: [], style: null });
   assert.deepEqual([same.id, same.asks.length, same.style], ['h1', 2, PAPER]);
+});
+
+test('a page zooms through the steps with the keys and smoothly with a pinch, between a quarter and five times', () => {
+  const { nextZoom } = require('../src/main/browser/views.cjs');
+  assert.equal(nextZoom(1, { step: 1 }), 1.1);
+  assert.equal(nextZoom(1, { step: -1 }), 0.9);
+  assert.equal(nextZoom(1.18, { step: 1 }), 1.25, 'from between two steps, the next one up');
+  assert.equal(nextZoom(5, { step: 1 }), 5);
+  assert.equal(nextZoom(0.25, { step: -1 }), 0.25);
+  assert.ok(nextZoom(1, { by: -10 }) > 1 && nextZoom(1, { by: -10 }) < 1.2, 'fingers apart zoom in a little');
+  assert.ok(nextZoom(1, { by: 10 }) < 1);
+  assert.equal(nextZoom(4.9, { by: -100 }), 5);
 });

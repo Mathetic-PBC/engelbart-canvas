@@ -1625,6 +1625,15 @@ const Stage = React.forwardRef(function Stage({ projectId, visible, full, onFull
                 <span style={{ flex: 1, font: '13px/1.4 var(--font-sans)', color: '#171717' }}>Custom width</span>
                 <input value={customW} onChange={(event) => { setCustomW(event.target.value.replace(/\D/g, '')); setDevice('custom'); }} inputMode="numeric" aria-label="Custom width" style={{ width: 64, padding: '4px 8px', border: '1px solid #eaeaea', borderRadius: 6, background: '#fafafa', font: '12px/1.4 var(--font-mono)', color: '#171717', textAlign: 'right' }} />
               </div>
+              {page && (
+                <div style={{ marginTop: 4 }}>
+                  {[['zoom-in', 'Zoom in', '⌘+'], ['zoom-out', 'Zoom out', '⌘−'], ['zoom-reset', 'Actual size', '⌘0']].map(([name, label, keys]) => (
+                    <div key={name} className="hov-wash" data-stage-zoom={name} onClick={() => { quiet(api.browserCommand(tab.id, name)); setMenu(null); }} style={{ display: 'flex', alignItems: 'center', padding: '7px 10px 7px 34px', borderRadius: 6, cursor: 'pointer', font: '13px/1.4 var(--font-sans)', color: '#171717' }}>
+                      <span style={{ flex: 1 }}>{label}</span>{IS_MAC && <span style={{ color: '#8f8f8f' }}>{keys}</span>}
+                    </div>
+                  ))}
+                </div>
+              )}
               {((page && web) || (pdf && WEB_URL.test(pdf.url))) && (
                 <div style={{ borderTop: '1px solid #eaeaea', marginTop: 4, paddingTop: 4 }}>
                   <div className="hov-wash" onClick={() => { quiet(api.openExternal(pdf ? pdf.url : web.url || tab.url)); setMenu(null); }} style={{ padding: '7px 10px 7px 34px', borderRadius: 6, cursor: 'pointer', font: '13px/1.4 var(--font-sans)', color: '#171717' }}>Open in default browser</div>

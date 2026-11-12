@@ -553,6 +553,17 @@ function joinSession(browsing, member) {
   return shared;
 }
 
+// A page's zoom (2026-11-11): the steps ⌘+ and ⌘− move through, as Chrome's, and a pinch's continuous change, between
+// a quarter and five times.
+const ZOOM_STEPS = Object.freeze([0.25, 0.33, 0.5, 0.67, 0.75, 0.8, 0.9, 1, 1.1, 1.25, 1.5, 1.75, 2, 2.5, 3, 4, 5]);
+/** The zoom after `now`: `step` +1 / −1 to the next step up or down; `by` a pinch's wheel distance (negative zooms in). */
+function nextZoom(now, { step = 0, by = 0 } = {}) {
+  const lo = ZOOM_STEPS[0], hi = ZOOM_STEPS[ZOOM_STEPS.length - 1], at = Math.max(lo, Math.min(hi, Number(now) || 1));
+  if (step > 0) return ZOOM_STEPS.find((z) => z > at + 0.005) || hi;
+  if (step < 0) return [...ZOOM_STEPS].reverse().find((z) => z < at - 0.005) || lo;
+  return Math.round(Math.max(lo, Math.min(hi, at * Math.exp(-(Number(by) || 0) * 0.01))) * 1000) / 1000;
+}
+
 function createBrowserViews({ electron, getWindow, send, appName, fileRoot, onLayerChange = () => {}, pdfDir = path.join(os.tmpdir(), 'engelbart-pdf'), partition = PARTITION, pageMarks = null, pageText = null, newId = randomUUID }) {
   const { WebContentsView, session, Menu, clipboard, dialog, shell, screen = null } = electron;
   const entries = new Map(); // tab id -> { view, error, requested, pending, seq, found }
@@ -908,6 +919,8 @@ function createBrowserViews({ electron, getWindow, send, appName, fileRoot, onLa
     });
     contents.ipc.on(PAGE.CHANNELS.patch, (event, value) => { if (fromTab(event, id, entry)) patchFromPage(id, entry, value); });
     contents.ipc.on(PAGE.CHANNELS.ask, (event, value) => { if (fromTab(event, id, entry)) void askFromPage(id, entry, value); });
+    // a pinch, or Ctrl + the wheel, on the page (page-preload.cjs): the page zooms with it
+    contents.ipc.on(PAGE.CHANNELS.zoom, (event, by) => { if (fromTab(event, id, entry) && Number.isFinite(by)) zoomTo(contents, nextZoom(contents.getZoomFactor() || 1, { by })); });
     contents.ipc.on(PAGE.CHANNELS.remove, (event, markId) => { if (fromTab(event, id, entry) && typeof markId === 'string' && /^[\w-]{1,64}$/.test(markId)) void removeHighlight(id, markId); });
     contents.ipc.on(PAGE.CHANNELS.open, (event, value) => { if (fromTab(event, id, entry)) openThread(id, value); });
     // the page's tints are styled anew with each document (insertCSS lasts until the page goes)
@@ -1752,7 +1765,11 @@ function createBrowserViews({ electron, getWindow, send, appName, fileRoot, onLa
       if (boxKey(id, entry, event, input)) return;
       if (input.type !== 'keyDown' || input.alt || !(process.platform === 'darwin' ? input.meta : input.control)) return;
       const key = String(input.key).toLowerCase();
-      if (key === 'r') command(id, 'reload');
+      // ⌘+ (and ⌘=), ⌘− and ⌘0 zoom the page, as in a browser (2026-11-11)
+      if (key === '=' || key === '+') command(id, 'zoom-in');
+      else if (key === '-' || key === '_') command(id, 'zoom-out');
+      else if (key === '0' && !input.shift) command(id, 'zoom-reset');
+      else if (key === 'r') command(id, 'reload');
       else if (key === 'l') focusAddress();
       else if (key === '[') command(id, 'back');
       else if (key === ']') command(id, 'forward');
@@ -1920,6 +1937,10 @@ function createBrowserViews({ electron, getWindow, send, appName, fileRoot, onLa
     return picture;
   }
 
+  /** A page's zoom set (the notes drawn in it and its boxes are measured in its own pixels, so they follow). Chromium keeps it for the site. */
+  function zoomTo(contents, factor) {
+    try { if (!contents.isDestroyed() && Math.abs((contents.getZoomFactor() || 1) - factor) > 0.001) contents.setZoomFactor(factor); } catch { /* a view going away */ }
+  }
   function command(id, name) {
     assertId(id);
     const entry = entries.get(id);
@@ -1930,6 +1951,8 @@ function createBrowserViews({ electron, getWindow, send, appName, fileRoot, onLa
     else if (name === 'reload') { if (entry.error) load(entry, entry.error.url || entry.requested, true); else contents.reload(); }
     else if (name === 'stop') contents.stop();
     else if (name === 'devtools') contents.openDevTools({ mode: 'detach' });
+    else if (name === 'zoom-in' || name === 'zoom-out') zoomTo(contents, nextZoom(contents.getZoomFactor() || 1, { step: name === 'zoom-in' ? 1 : -1 }));
+    else if (name === 'zoom-reset') zoomTo(contents, 1);
     else throw new TypeError('Unknown browser command');
     return true;
   }
@@ -2059,4 +2082,4 @@ function registerBrowserIpc({ ipcMain, trustedHandler, viewsFor = null, views = 
   }
 }
 
-module.exports = { PAGE_PRELOAD, BOX_LAYER_PRELOAD, BOX_CARD_PRELOAD, BOX_CARD_URL, CARD_W, CARD_HIDE_WHILE_SCROLLING, boxViewInput, boxResizeInput, boxAsksInput, cardAsks, MARK_CSS, SELECTION_TIMEOUT_MS, SHOT_MAX_EDGE, fileablePage, quoteInput, selectionInput, marksForPage, forPage, patchInput, sectionsInput, askTitle, runningLabel, paintCss, caveatFaces, PAGE_TYPES, THREAD_W, boxReplyInput, boxReportInput, PARTITION, DEV_PARTITION, stagePartition, parseBrowserUrl, parseFileUrl, externalScheme, isLoopback, cleanUserAgent, boundsFrom, pdfAddress, pdfAsDownload, pdfName, createBrowserViews, registerBrowserIpc };
+module.exports = { nextZoom, ZOOM_STEPS, PAGE_PRELOAD, BOX_LAYER_PRELOAD, BOX_CARD_PRELOAD, BOX_CARD_URL, CARD_W, CARD_HIDE_WHILE_SCROLLING, boxViewInput, boxResizeInput, boxAsksInput, cardAsks, MARK_CSS, SELECTION_TIMEOUT_MS, SHOT_MAX_EDGE, fileablePage, quoteInput, selectionInput, marksForPage, forPage, patchInput, sectionsInput, askTitle, runningLabel, paintCss, caveatFaces, PAGE_TYPES, THREAD_W, boxReplyInput, boxReportInput, PARTITION, DEV_PARTITION, stagePartition, parseBrowserUrl, parseFileUrl, externalScheme, isLoopback, cleanUserAgent, boundsFrom, pdfAddress, pdfAsDownload, pdfName, createBrowserViews, registerBrowserIpc };

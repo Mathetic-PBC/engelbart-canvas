@@ -92,6 +92,8 @@ const CHANNELS = Object.freeze({
   section: 'engelbart-page:section',
   // a highlight removed (unmark: its id)
   unmark: 'engelbart-page:unmark',
+  // a pinch on the trackpad (2026-11-11): how far, as the wheel says it; main zooms the page
+  zoom: 'engelbart-page:zoom',
   // notes in the page (2026-11-11). Page → main: look (invoked: { fileable, current, types }), font (invoked: Caveat's
   // bytes), keep (invoked: { quote, note } → the mark kept, or null), patch ({ id, note?, pos?, w? }), ask ({ id, question,
   // note, pageText }), remove (an id), open ({ id, askId }: the exchange's popup). Main → page: look ({ current }: the
@@ -109,7 +111,8 @@ const SECTIONS = 'engelbart-web-sections'; // every section a guide suggested (2
 const MAX_SECTIONS = 100;
 // Notes (2026-11-11), in CSS pixels of the document.
 const NOTE_W = 240; // a note's width when it has none of its own
-const NOTE_MIN = 120; // the narrowest a note is, or is resized to
+const NOTE_MIN = 120; // the narrowest a note is resized to, and is under its passage
+const NOTE_THIN = 72; // the narrowest a note makes itself to stay in a margin, off the page's words (Hudson, 2026-11-11: "it can auto get thinner to avoid overlap too")
 const NOTE_MAX = 640;
 const NOTE_GAP = 20; // between the text column and a note in its margin
 const NOTE_EDGE = 16; // kept clear of the page's edge (a handle, half outside a note's corner, still shows whole)
@@ -557,7 +560,7 @@ const clampTo = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
  * Where a note goes, in document pixels: `first` and `last`, its passage's first and last lines ({ left, top, width,
  * height }); `column`, the left and right of the text column that holds it; `page`, the document's width; `w`, the
  * note's own width (or null); `pos`, where it was moved to, { x, y } from its passage's first line (or null).
- * In the free margin right of the column when there is NOTE_MIN of it, else the left one, else under the passage's last
+ * In the free margin right of the column when there is NOTE_THIN of it (as wide as the margin lets it be), else the left one, else under the passage's last
  * line, never over the passage. → { side: 'moved' | 'right' | 'left' | 'under', x, y, w }.
  */
 function notePlace({ first, last, column, page, w = null, pos = null }) {
@@ -569,9 +572,9 @@ function notePlace({ first, last, column, page, w = null, pos = null }) {
     return { side: 'moved', x: clampTo(first.left + pos.x, NOTE_EDGE, Math.max(NOTE_EDGE, page - NOTE_EDGE - width)), y: first.top + pos.y, w: width };
   }
   const right = page - NOTE_EDGE - (column.right + NOTE_GAP);
-  if (right >= NOTE_MIN) return { side: 'right', x: column.right + NOTE_GAP, y: first.top, w: Math.min(want, right) };
+  if (right >= NOTE_THIN) return { side: 'right', x: column.right + NOTE_GAP, y: first.top, w: Math.min(want, right) };
   const left = column.left - NOTE_GAP - NOTE_EDGE;
-  if (left >= NOTE_MIN) { const width = Math.min(want, left); return { side: 'left', x: column.left - NOTE_GAP - width, y: first.top, w: width }; }
+  if (left >= NOTE_THIN) { const width = Math.min(want, left); return { side: 'left', x: column.left - NOTE_GAP - width, y: first.top, w: width }; }
   const x = clampTo(Math.min(first.left, last.left, column.left), NOTE_EDGE, Math.max(NOTE_EDGE, page - NOTE_EDGE - NOTE_MIN));
   return { side: 'under', x, y: last.top + last.height + UNDER_GAP, w: clampTo(want, NOTE_MIN, Math.max(NOTE_MIN, page - NOTE_EDGE - x)) };
 }
@@ -1217,6 +1220,16 @@ function runInPage() {
   // the page reflows, scrolls inside a box of its own, or changes size: the boxes are measured again. The page itself
   // scrolling moves no box in the document (the rule scrolls with it), but moves the selected one in the viewport.
   window.addEventListener('resize', schedule);
+  // A pinch on the trackpad reaches a page as wheel events with ctrlKey, as does Ctrl + the wheel (Hudson, 2026-11-11:
+  // "allow me to zoom in and out of websites and html pages too"). A page that takes them itself (a map, a canvas app:
+  // it prevents the default) keeps them; else main zooms the page (views.cjs), once a frame.
+  let pinched = 0, pinchFrame = 0;
+  window.addEventListener('wheel', (event) => {
+    if (!event.ctrlKey || event.defaultPrevented) return;
+    event.preventDefault();
+    pinched += event.deltaY;
+    if (!pinchFrame) pinchFrame = requestAnimationFrame(() => { pinchFrame = 0; const by = pinched; pinched = 0; if (by) ipcRenderer.send(CHANNELS.zoom, by); });
+  }, { passive: false });
   document.addEventListener('scroll', (event) => {
     if (!boxes.size && !ink.els.size && !sectionList.length) return;
     if (event.target !== document) { schedule(); return; }
@@ -1516,14 +1529,16 @@ function runInPage() {
           if (other === chain[up] || other === ink.host) continue;
           const r = other.getBoundingClientRect();
           if (!(r.width > 0 && r.height > 0) || r.right <= x0 || r.left >= x1 || r.bottom <= top || r.top >= bottom) continue;
-          if (r.left < x0 && !(other.querySelector && other.querySelector('img,svg,video,canvas,iframe'))) continue; // a block of the column itself, wider than this one
           if ((other.textContent || '').trim() || /^(IMG|SVG|VIDEO|CANVAS|IFRAME)$/i.test(other.tagName) || (other.querySelector && other.querySelector('img,svg,video,canvas,iframe'))) return false;
         }
       }
       return true;
     };
-    const i = columnIndex(rects, page, free);
-    return { left: rects[i].left + window.scrollX, right: rects[i].right + window.scrollX, el: chain[i] };
+    // The right edge is where empty room begins; the left edge is the whole column's, as before (2026-11-11, Hudson:
+    // "restore auto-no-overlap": measured from an indented block, the left margin looked wide enough for a note that
+    // then lay over the paragraphs beside it).
+    const i = columnIndex(rects, page, free), whole = columnIndex(rects, page);
+    return { left: Math.min(rects[whole].left, rects[i].left) + window.scrollX, right: rects[i].right + window.scrollX, el: chain[i] };
   }
   /** Each note where it goes (notePlace) and clear of the others (spaceNotes), in its ground's ink. */
   function placeNotes() {
@@ -1891,4 +1906,4 @@ function runInPage() {
 }
 
 if (typeof window !== 'undefined' && typeof document !== 'undefined' && typeof require === 'function') runInPage();
-else if (typeof module === 'object' && module && module.exports) module.exports = { CHANNELS, HIGHLIGHT, PAINT, SECTION, SECTIONS, MAX_SECTIONS, SECTION_MAX, SECTION_WAIT, findWords, matchWords, sectionEnd, CONTEXT, MAX_EXACT, MAX_AFFIX, PAGE_TEXT, BOX_TEXT, EDGE, HANDLES, HANDLE_HIT, MIN_BOX, CURSORS, EDGE_CURSOR, LIVE_RESIZE, VISIBILITY, CLICK_SLOP, inRects, highlightAt, holdingHighlight, textMap, rangeOf, snapWords, quoteOf, textAround, anchor, alike, chooseAnchor, fractionsOf, placeIn, sameElement, refind, boxAt, handleAt, cursorFor, resizeRect, shows, NOTE_W, NOTE_MIN, NOTE_MAX, NOTE_GAP, NOTE_EDGE, NOTE_SPACE, UNDER_GAP, COLUMN_SHARE, COLUMN_SLACK, PRESS_MOVE, HANDLE, FONT_NAME, lineBoxes, colorOf, groundOfRgb, groundBehind, columnIndex, notePlace, spaceNotes, pageKey, noteParts, mdTokens, noteQuestion, paintName };
+else if (typeof module === 'object' && module && module.exports) module.exports = { CHANNELS, HIGHLIGHT, PAINT, SECTION, SECTIONS, MAX_SECTIONS, SECTION_MAX, SECTION_WAIT, findWords, matchWords, sectionEnd, CONTEXT, MAX_EXACT, MAX_AFFIX, PAGE_TEXT, BOX_TEXT, EDGE, HANDLES, HANDLE_HIT, MIN_BOX, CURSORS, EDGE_CURSOR, LIVE_RESIZE, VISIBILITY, CLICK_SLOP, inRects, highlightAt, holdingHighlight, textMap, rangeOf, snapWords, quoteOf, textAround, anchor, alike, chooseAnchor, fractionsOf, placeIn, sameElement, refind, boxAt, handleAt, cursorFor, resizeRect, shows, NOTE_W, NOTE_MIN, NOTE_MAX, NOTE_GAP, NOTE_EDGE, NOTE_SPACE, UNDER_GAP, NOTE_THIN, COLUMN_SHARE, COLUMN_SLACK, PRESS_MOVE, HANDLE, FONT_NAME, lineBoxes, colorOf, groundOfRgb, groundBehind, columnIndex, notePlace, spaceNotes, pageKey, noteParts, mdTokens, noteQuestion, paintName };
