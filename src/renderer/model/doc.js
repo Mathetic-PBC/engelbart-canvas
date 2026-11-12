@@ -871,8 +871,35 @@ export function noteHtml(text, opts) {
     if (i === at) return opts && opts.agentPlain ? agentPlainHtml(p) : agentLabelHtml(p);
     const lib = p.match(LIB_MENTION_RE);
     if (FILE_MENTION_RE.test(p)) return fileHtml(p, opts);
-    return lib ? libHtml(lib[1], lib[2], opts && opts.libName, undefined, opts) : esc(p);
+    if (lib) return libHtml(lib[1], lib[2], opts && opts.libName, undefined, opts);
+    if (!(opts && opts.md)) return esc(p);
+    // `opts.md` (2026-11-11, Hudson: "add back the md formatting to the annotations"): the marks a person writes by hand
+    // drawn (noteMdHtml). A piece they change is one element, so the pieces are still the note's child nodes one for
+    // one; a click in it lands at its end (noteOffset), and a piece with no marks is text as before.
+    const drawn = noteMdHtml(p);
+    return drawn === esc(p) ? drawn : `<span data-note-md="1">${drawn}</span>`;
   }).join('');
+}
+/**
+ * A note's plain words with their marks drawn: `**bold**`, `*italic*`, `` `code` ``, `[words](address)` and a bare
+ * address as links; a line's leading `- ` or `* ` a bullet, `# ` (to six) the line in bold. Line breaks stay (the note
+ * is pre-wrap). Nothing else of the document's inline tokens: no agent names, chips or citations.
+ */
+const NOTE_MD = /(\*\*[^*\n]+?\*\*|`[^`\n]+?`|\*[^*\s][^*\n]*?\*|\[[^\]\n]+?\]\(https?:\/\/[^\s)]+\)|https?:\/\/[^\s<>"')\]]+)/;
+export function noteMdHtml(text) {
+  const inline = (line) => line.split(NOTE_MD).filter(Boolean).map((p) => {
+    const link = p.match(/^\[([^\]\n]+?)\]\((https?:\/\/[^\s)]+)\)$/);
+    if (link) return `<a href="${esc(link[2])}" data-link="1" style="${LINK_LOOK}">${esc(link[1])}</a>`;
+    if (/^https?:\/\//.test(p)) return `<a href="${esc(p)}" data-link="1" style="${LINK_LOOK}">${esc(p)}</a>`;
+    if (/^\*\*[^*\n]+\*\*$/.test(p)) return `<strong style="font-weight:700">${esc(p.slice(2, -2))}</strong>`;
+    if (/^`[^`\n]+`$/.test(p)) return `<code style="padding:0 .25em;border-radius:4px;background:rgba(0,0,0,.07);font:.82em/1.4 var(--font-mono)">${esc(p.slice(1, -1))}</code>`;
+    if (/^\*[^*\n]+\*$/.test(p)) return `<em>${esc(p.slice(1, -1))}</em>`;
+    return esc(p);
+  }).join('');
+  return String(text ?? '').split('\n').map((line) => {
+    const item = line.match(/^(\s*)[-*] (.*)$/), head = line.match(/^\s*#{1,6} (.*)$/);
+    return item ? `${esc(item[1])}\u2022 ${inline(item[2])}` : head ? `<strong style="font-weight:700">${inline(head[1])}</strong>` : inline(line);
+  }).join('\n');
 }
 /**
  * A note's field's backdrop (2026-10-06): the field's text exactly as typed, library mentions included, in the note's own

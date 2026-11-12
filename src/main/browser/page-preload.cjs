@@ -118,7 +118,7 @@ const UNDER_GAP = 6; // a note under its passage, below its last line
 const COLUMN_SHARE = 0.85; // an element this share of the page wide, or wider, is the page, not the text's column
 const COLUMN_SLACK = 48; // an element around the text may reach this far right of it (a card's padding) and still be its column
 const PRESS_MOVE = 4; // pixels a press on a note's words moves before it is a move, not a click (canvas.js PRESS_MOVE)
-const HANDLE = 22; // a handle's target, its own container
+const HANDLE = 16; // a handle's target, in the foot of its note's container
 const FONT_NAME = 'Engelbart Caveat'; // the notes' handwriting as this page knows it, apart from any Caveat of the page's own
 const NOTE_SAVE_MS = 300; // a note being typed is saved this long after the last key
 const LIGHT_CANVAS = [255, 255, 255], DARK_CANVAS = [18, 18, 18]; // Chromium's canvas with no background: light, dark scheme
@@ -637,6 +637,39 @@ function noteParts(note) {
   const text = String(note == null ? '' : note);
   const m = text.match(/^(\s*)(@bart)(?=\s|$)/i);
   return m ? { label: m[2], rest: text.slice(m[0].length) } : { label: '', rest: text };
+}
+/**
+ * A note's words as they are drawn while no one types in it (Hudson, 2026-11-11: "add back the md formatting to the
+ * annotations"): the marks a person writes by hand, and nothing else. → [{ kind: 'text' | 'bold' | 'italic' | 'code' |
+ * 'link', text, href? }], line breaks kept in the text. `**bold**`, `*italic*` / `_italic_`, `` `code` ``,
+ * `[words](https://…)`; a line's leading `- ` or `* ` is a bullet, and `# ` (to six) makes the line bold. Anything
+ * unclosed is left as typed. While the note is typed in, it shows as typed.
+ */
+const MD_INLINE = /(\*\*[^*\n]+?\*\*|`[^`\n]+?`|\*[^*\s][^*\n]*?\*|(?<![\w])_[^_\s][^_\n]*?_(?![\w])|\[[^\]\n]+?\]\(https?:\/\/[^\s)]+\))/;
+function mdTokens(text) {
+  const out = [];
+  const push = (kind, value, href) => {
+    if (!value) return;
+    const last = out[out.length - 1];
+    if (kind === 'text' && last && last.kind === 'text') last.text += value; else out.push(href ? { kind, text: value, href } : { kind, text: value });
+  };
+  const inline = (line, bold) => {
+    for (const p of line.split(MD_INLINE)) {
+      if (!p) continue;
+      const link = p.match(/^\[([^\]\n]+?)\]\((https?:\/\/[^\s)]+)\)$/);
+      if (link) push('link', link[1], link[2]);
+      else if (/^\*\*[^*\n]+\*\*$/.test(p)) push('bold', p.slice(2, -2));
+      else if (/^`[^`\n]+`$/.test(p)) push('code', p.slice(1, -1));
+      else if (/^\*[^*\n]+\*$/.test(p) || /^_[^_\n]+_$/.test(p)) push(bold ? 'bold' : 'italic', p.slice(1, -1));
+      else push(bold ? 'bold' : 'text', p);
+    }
+  };
+  String(text == null ? '' : text).split('\n').forEach((line, i) => {
+    if (i) push('text', '\n');
+    const item = line.match(/^(\s*)[-*] (.*)$/), head = line.match(/^\s*#{1,6} (.*)$/);
+    if (item) { push('text', `${item[1]}\u2022 `); inline(item[2], false); } else if (head) inline(head[1], true); else inline(line, false);
+  });
+  return out;
 }
 /** What a note asks Bart: the words after a leading @bart, or null (views.cjs bartQuestion, pdf/canvas.js noteQuestion). */
 function noteQuestion(note) {
@@ -1286,16 +1319,29 @@ function runInPage() {
 
   // The notes' own look, in the shadow root alone. A note has no box: a container (1px edge, small corners, a faint tint
   // that suits its ground) only while pointed at, typed in or its highlight in focus (then a 1.5px edge, the selected
-  // state); its handles each a HANDLE target in a container of their own.
+  // state). The container (::before) reaches HANDLE under the note, and its handles are in that foot, part of it
+  // (Hudson, 2026-11-11: "the pills on the corners are tacky they should be integrated within the container"): a grip of
+  // dots at its lower left moves it, the corner's two strokes at its lower right size it; no box, edge or shadow of
+  // their own. A note typed in that asks Bart lies over its own words drawn again (.ink), @bart blue as it is typed
+  // ("it should turn blue immediately not after i hit send"): the field's own text is then transparent, its caret not.
   const INK_CSS = `
 .layer{position:absolute;left:0;top:0;width:0;height:0;--font-sans:-apple-system,BlinkMacSystemFont,'Helvetica Neue',Helvetica,Arial,sans-serif}
 .note{position:absolute;box-sizing:border-box;margin:0;padding:2px 6px 4px;border-radius:6px;pointer-events:auto;text-align:left;text-transform:none;text-indent:0;white-space:normal;cursor:text;user-select:none;-webkit-user-select:none;
   --edge:rgba(0,0,0,.14);--tint:rgba(0,0,0,.025);--chip:#fff;--icon:#4d4d4d;--select:#000;--blue:#0070f3;--wave-lo:#a8a8a8;--wave-hi:#171717}
 .note.dark{--edge:rgba(255,255,255,.24);--tint:rgba(255,255,255,.05);--chip:#262626;--icon:#d4d4d4;--select:#fff;--blue:#3291ff;--wave-lo:#6b6b6b;--wave-hi:#f2f2f2}
 .note.under{background:var(--paper);box-shadow:0 0 0 1px var(--edge),0 2px 6px rgba(0,0,0,.08)}
-.note:hover,.note.editing,.note.moving{box-shadow:0 0 0 1px var(--edge);background:var(--tint)}
-.note.under:hover,.note.under.editing,.note.under.moving{background:linear-gradient(var(--tint),var(--tint)),var(--paper)}
-.note.active{box-shadow:0 0 0 1.5px var(--select)}
+.note::before{content:"";position:absolute;inset:0 0 -${HANDLE}px 0;z-index:-1;border-radius:6px;box-shadow:0 0 0 1px var(--edge);background:var(--tint);opacity:0;pointer-events:none}
+.note.under::before{background:var(--paper);box-shadow:0 0 0 1px var(--edge),0 2px 6px rgba(0,0,0,.08)}
+.note:hover::before,.note.editing::before,.note.moving::before,.note.sizing::before,.note.active::before{opacity:1;pointer-events:auto}
+.note.under:hover,.note.under.editing,.note.under.moving,.note.under.active{box-shadow:none}
+.note.active::before{box-shadow:0 0 0 1.5px var(--select)}
+.words{position:relative}
+.words b{font-weight:700}
+.words i{font-style:italic}
+.words code{padding:0 .25em;border-radius:4px;background:var(--edge);font:.82em/1.4 ui-monospace,SFMono-Regular,Menlo,monospace}
+.words .link{text-decoration:underline;text-decoration-thickness:1px;text-underline-offset:.15em}
+.ink{position:absolute;inset:0;white-space:pre-wrap;overflow-wrap:break-word;pointer-events:none}
+.field.asking{-webkit-text-fill-color:transparent}
 .words{white-space:pre-wrap;overflow-wrap:break-word}
 .words:empty{display:none}
 .bart{color:var(--blue)}
@@ -1309,12 +1355,13 @@ function runInPage() {
 .wave{color:transparent;background-image:linear-gradient(90deg,var(--wave-lo) 0%,var(--wave-lo) 38%,var(--wave-hi) 50%,var(--wave-lo) 62%,var(--wave-lo) 100%);background-size:260% 100%;background-repeat:no-repeat;-webkit-background-clip:text;background-clip:text;animation:eb-wave 2s cubic-bezier(.45,.05,.55,.95) infinite}
 @keyframes eb-wave{from{background-position:100% 0}to{background-position:0 0}}
 @media(prefers-reduced-motion:reduce){.wave{animation:none;background-position:50% 0}}
-.grip{position:absolute;bottom:-${HANDLE / 2}px;width:${HANDLE}px;height:${HANDLE}px;box-sizing:border-box;display:none;align-items:center;justify-content:center;border-radius:6px;border:1px solid var(--edge);background:var(--chip);color:var(--icon);box-shadow:0 1px 3px rgba(0,0,0,.1)}
+.grip{position:absolute;top:100%;width:${HANDLE}px;height:${HANDLE}px;display:none;align-items:center;justify-content:center;color:var(--icon);opacity:.55}
 .grip svg{width:12px;height:12px;pointer-events:none}
-.note:hover .grip,.note.editing .grip,.note.moving .grip,.note.active .grip{display:flex}
+.grip:hover{opacity:1}
+.note:hover .grip,.note.editing .grip,.note.moving .grip,.note.sizing .grip,.note.active .grip{display:flex}
 .grip:hover{color:var(--select)}
-.move{left:-${HANDLE / 2}px;cursor:grab}
-.size{right:-${HANDLE / 2}px;cursor:nwse-resize}
+.move{left:3px;cursor:grab}
+.size{right:0;cursor:nwse-resize}
 .note.moving,.note.moving *{cursor:grabbing}
 .note.sizing,.note.sizing *{cursor:nwse-resize}
 `;
@@ -1325,8 +1372,8 @@ function runInPage() {
     // the collapsed conversation's pointer (renderer/ui/SidebarIcons.jsx AGENTS_PATH, 24 px drawn at two thirds): the
     // document's folded chat and a pdf's folded line show the same one
     chat: 'M2.69 3.13a.33.33 0 0 1 .43-.43l10.67 4.33a.33.33 0 0 1-.04.63l-4.09 1.05a1.33 1.33 0 0 0-.95.96l-1.05 4.08a.33.33 0 0 1-.63.05z',
-    move: 'M8 1.8v12.4M1.8 8h12.4M8 1.8 6.2 3.6M8 1.8l1.8 1.8M8 14.2l-1.8-1.8M8 14.2l1.8-1.8M1.8 8l1.8-1.8M1.8 8l1.8 1.8M14.2 8l-1.8-1.8M14.2 8l-1.8 1.8',
-    size: 'M4.5 11.5l7-7M4.5 11.5V7.8M4.5 11.5h3.7M11.5 4.5H7.8M11.5 4.5v3.7',
+    move: 'M3.5 6h.01M8 6h.01M12.5 6h.01M3.5 10h.01M8 10h.01M12.5 10h.01', // a grip of six dots
+    size: 'M13 5.5 5.5 13M13 10 10 13', // the corner's two strokes
   };
   function glyph(name, width = 1.5) {
     const svg = document.createElementNS(SVG_NS, 'svg');
@@ -1396,7 +1443,7 @@ function runInPage() {
     if (held) return held;
     const el = make('div', 'note'), words = make('div', 'words'), asks = make('div', 'asks');
     const move = make('span', 'grip move'), size = make('span', 'grip size');
-    move.append(glyph('move', 1.3)); size.append(glyph('size', 1.4));
+    move.append(glyph('move', 2.2)); size.append(glyph('size', 1.5));
     move.title = 'Move'; size.title = 'Resize';
     el.dataset.id = id;
     el.append(words, asks, move, size);
@@ -1409,11 +1456,19 @@ function runInPage() {
    *  Bart is doing in the wave. */
   function fill(id, held) {
     const m = info.get(id);
-    if (ink.editing && ink.editing.id === id) { if (ink.editing.field.parentNode !== held.words) held.words.replaceChildren(ink.editing.field); }
-    else {
+    if (ink.editing && ink.editing.id === id) {
+      const e = ink.editing;
+      if (!e.under) e.under = make('div', 'ink');
+      if (e.field.parentNode !== held.words) held.words.replaceChildren(e.under, e.field);
+      else if (e.under.parentNode !== held.words) held.words.insertBefore(e.under, e.field); // the field stays where it is: moved, it would lose the keyboard
+      inkField();
+    } else {
       const parts = noteParts(m.note), nodes = [];
       if (parts.label) nodes.push(make('span', 'bart', parts.label));
-      if (parts.rest) nodes.push(document.createTextNode(parts.rest));
+      for (const t of mdTokens(parts.rest)) {
+        if (t.kind === 'text') nodes.push(document.createTextNode(t.text));
+        else nodes.push(make(t.kind === 'bold' ? 'b' : t.kind === 'italic' ? 'i' : t.kind === 'code' ? 'code' : 'span', t.kind === 'link' ? 'link' : '', t.text));
+      }
       held.words.replaceChildren(...nodes);
     }
     const lines = [];
@@ -1526,6 +1581,17 @@ function runInPage() {
     if (!field || !field.isConnected) return;
     field.style.height = '0px';
     field.style.height = `${field.scrollHeight}px`;
+  }
+  /** The field's words drawn again under it while they ask Bart, @bart in blue as it is typed; else the field's own show. */
+  function inkField() {
+    const e = ink.editing;
+    if (!e || !e.under) return;
+    const parts = noteParts(e.field.value);
+    e.field.classList.toggle('asking', !!parts.label);
+    if (!parts.label) { e.under.replaceChildren(); return; }
+    const lead = e.field.value.slice(0, e.field.value.length - parts.rest.length - parts.label.length);
+    // a last line break shows as a line only with something after it
+    e.under.replaceChildren(document.createTextNode(lead), make('span', 'bart', parts.label), document.createTextNode(/\n$/.test(parts.rest) ? `${parts.rest}\u200b` : parts.rest));
   }
   /** Highlight `id`'s note typed in, `append` put at its end, the caret after it. */
   function editNote(id, append = '') {
@@ -1699,6 +1765,7 @@ function runInPage() {
     if (event.type !== 'input' || !e) return;
     const m = info.get(e.id);
     if (m) { m.note = e.field.value; saveSoon(e.id); }
+    inkField();
     fitField();
     placeSoon();
   }
@@ -1824,4 +1891,4 @@ function runInPage() {
 }
 
 if (typeof window !== 'undefined' && typeof document !== 'undefined' && typeof require === 'function') runInPage();
-else if (typeof module === 'object' && module && module.exports) module.exports = { CHANNELS, HIGHLIGHT, PAINT, SECTION, SECTIONS, MAX_SECTIONS, SECTION_MAX, SECTION_WAIT, findWords, matchWords, sectionEnd, CONTEXT, MAX_EXACT, MAX_AFFIX, PAGE_TEXT, BOX_TEXT, EDGE, HANDLES, HANDLE_HIT, MIN_BOX, CURSORS, EDGE_CURSOR, LIVE_RESIZE, VISIBILITY, CLICK_SLOP, inRects, highlightAt, holdingHighlight, textMap, rangeOf, snapWords, quoteOf, textAround, anchor, alike, chooseAnchor, fractionsOf, placeIn, sameElement, refind, boxAt, handleAt, cursorFor, resizeRect, shows, NOTE_W, NOTE_MIN, NOTE_MAX, NOTE_GAP, NOTE_EDGE, NOTE_SPACE, UNDER_GAP, COLUMN_SHARE, COLUMN_SLACK, PRESS_MOVE, HANDLE, FONT_NAME, lineBoxes, colorOf, groundOfRgb, groundBehind, columnIndex, notePlace, spaceNotes, pageKey, noteParts, noteQuestion, paintName };
+else if (typeof module === 'object' && module && module.exports) module.exports = { CHANNELS, HIGHLIGHT, PAINT, SECTION, SECTIONS, MAX_SECTIONS, SECTION_MAX, SECTION_WAIT, findWords, matchWords, sectionEnd, CONTEXT, MAX_EXACT, MAX_AFFIX, PAGE_TEXT, BOX_TEXT, EDGE, HANDLES, HANDLE_HIT, MIN_BOX, CURSORS, EDGE_CURSOR, LIVE_RESIZE, VISIBILITY, CLICK_SLOP, inRects, highlightAt, holdingHighlight, textMap, rangeOf, snapWords, quoteOf, textAround, anchor, alike, chooseAnchor, fractionsOf, placeIn, sameElement, refind, boxAt, handleAt, cursorFor, resizeRect, shows, NOTE_W, NOTE_MIN, NOTE_MAX, NOTE_GAP, NOTE_EDGE, NOTE_SPACE, UNDER_GAP, COLUMN_SHARE, COLUMN_SLACK, PRESS_MOVE, HANDLE, FONT_NAME, lineBoxes, colorOf, groundOfRgb, groundBehind, columnIndex, notePlace, spaceNotes, pageKey, noteParts, mdTokens, noteQuestion, paintName };

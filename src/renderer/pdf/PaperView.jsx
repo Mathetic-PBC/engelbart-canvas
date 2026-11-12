@@ -203,15 +203,18 @@ const LAYER_CSS = `
 [data-pdf] .pdf-text{content-visibility:auto}
 [data-pdf] .pdf-text ::selection{background:transparent;color:transparent}
 [data-pdf] .pdf-text br::selection{background:transparent}
-[data-pdf] [data-box]::before{content:"";position:absolute;inset:-3px -2px -2px;z-index:-1;border:calc(1px / (var(--ns,1) * var(--inv,1))) solid rgba(0,0,0,.16);border-radius:calc(6px / (var(--ns,1) * var(--inv,1)));background:rgba(255,255,255,.82);opacity:0;pointer-events:none;transition:opacity 120ms}
+[data-pdf] [data-box]::before{content:"";position:absolute;inset:-3px -2px calc(-18px / (var(--ns,1) * var(--inv,1)));z-index:-1;border:calc(1px / (var(--ns,1) * var(--inv,1))) solid rgba(0,0,0,.16);border-radius:calc(6px / (var(--ns,1) * var(--inv,1)));background:rgba(255,255,255,.82);opacity:0;pointer-events:none;transition:opacity 120ms}
 [data-pdf] [data-box][data-ground="dark"]::before{border-color:rgba(255,255,255,.28);background:rgba(0,0,0,.42)}
 [data-pdf] [data-box]:hover::before,[data-pdf] [data-box]:focus-within::before,[data-pdf] [data-box][data-sizing]::before{opacity:1}
-[data-pdf] [data-box] [data-handle]{position:absolute;top:100%;width:22px;height:22px;box-sizing:border-box;display:flex;align-items:center;justify-content:center;border:1px solid #dcdcdc;border-radius:6px;background:#fff;color:#4d4d4d;box-shadow:0 1px 2px rgba(0,0,0,.08);opacity:0;pointer-events:none;transition:opacity 120ms,color 120ms,border-color 120ms;transform:scale(calc(1 / (var(--ns,1) * var(--inv,1))))}
-[data-pdf] [data-box] [data-handle="move"]{left:-2px;margin-top:4px;cursor:move;transform-origin:0 0}
-[data-pdf] [data-box] [data-handle="size"]{right:-2px;margin-top:4px;cursor:nwse-resize;transform-origin:100% 0}
+[data-pdf] [data-box]::after{content:"";position:absolute;left:-2px;right:-2px;top:100%;height:calc(18px / (var(--ns,1) * var(--inv,1)));pointer-events:none}
+[data-pdf] [data-box]:hover::after{pointer-events:auto}
+[data-pdf] [data-box] [data-handle]{position:absolute;top:100%;z-index:1;width:16px;height:16px;display:flex;align-items:center;justify-content:center;color:#8f8f8f;opacity:0;pointer-events:none;transition:opacity 120ms,color 120ms;transform:scale(calc(1 / (var(--ns,1) * var(--inv,1))))}
+[data-pdf] [data-box] [data-handle="move"]{left:2px;cursor:move;transform-origin:0 0}
+[data-pdf] [data-box] [data-handle="size"]{right:-1px;cursor:nwse-resize;transform-origin:100% 0}
 [data-pdf] [data-box]:hover [data-handle],[data-pdf] [data-box][data-sizing] [data-handle]{opacity:1;pointer-events:auto}
-[data-pdf] [data-box] [data-handle]:hover{color:#171717;border-color:#b5b5b5}
-[data-pdf] [data-box][data-ground="dark"] [data-handle]{background:#2b2b2b;border-color:#5a5a5a;color:#dcdcdc}
+[data-pdf] [data-box] [data-handle]:hover{color:#171717}
+[data-pdf] [data-box][data-ground="dark"] [data-handle]{color:#a3a3a3}
+[data-pdf] [data-box][data-ground="dark"] [data-handle]:hover{color:#f2f2f2}
 [data-pdf][data-dragging] [data-handle]{opacity:0!important}
 [data-pdf][data-sizing],[data-pdf][data-sizing] *{cursor:nwse-resize!important;user-select:none!important}
 [data-pdf][data-ground="dark"] [data-hl]{mix-blend-mode:screen}
@@ -244,8 +247,10 @@ const BAR_PCT = { flex: 'none', minWidth: 48, height: 26, padding: '0 6px', bord
 const BOX_LOOK = 'position:absolute;box-sizing:border-box;pointer-events:auto;transform-origin:0 0;transform:scale(calc(var(--ns,1) * var(--inv,1)))';
 // A card's handles, shown while the pointer is on the card (2026-11-11): move at its lower left (Hudson's four arrows,
 // at the lower right and 15px until then), resize at its lower right (a corner's two-way arrow).
-const MOVE_ICON = '<svg viewBox="0 0 16 16" width="13" height="13" aria-hidden="true"><path fill="currentColor" d="M8 .5 10.6 3.4H8.9V7.1h3.7V5.4L15.5 8l-2.9 2.6V8.9H8.9v3.7h1.7L8 15.5l-2.6-2.9h1.7V8.9H3.4v1.7L.5 8l2.9-2.6v1.7h3.7V3.4H5.4z"/></svg>';
-const SIZE_ICON = '<svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 3l10 10"/><path d="M3 7.5V3h4.5"/><path d="M13 8.5V13H8.5"/></svg>';
+// The handles in the foot of a card's container (2026-11-11, Hudson: "the pills on the corners are tacky they should be
+// integrated within the container"): a grip of six dots moves it, the corner's two strokes size it; no box of their own.
+const MOVE_ICON = '<svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><path d="M3.5 6h.01M8 6h.01M12.5 6h.01M3.5 10h.01M8 10h.01M12.5 10h.01"/></svg>';
+const SIZE_ICON = '<svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><path d="M13 5.5 5.5 13M13 10 10 13"/></svg>';
 // A folded exchange's line (threadLine): the collapsed conversation's pointer (the document's, ../ui/SidebarIcons.jsx)
 // and the app's blue, lighter on a dark paper.
 const THREAD_ICON = `<svg viewBox="0 0 24 24" width="100%" height="100%" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="${AGENTS_PATH}"/></svg>`;
@@ -2603,15 +2608,18 @@ export default class PaperView extends React.Component {
   noteView(m, page) {
     const view = document.createElement('div');
     view.dataset.noteView = m.id;
-    view.innerHTML = noteHtml(m.note, { libName: (id) => this.libName(id), fileState: (id, rel) => this.fileState(id, rel), agents: this.asksFrom(m), agentPlain: true });
+    view.innerHTML = noteHtml(m.note, { libName: (id) => this.libName(id), fileState: (id, rel) => this.fileState(id, rel), agents: this.asksFrom(m), agentPlain: true, md: true });
     view.onmousedown = (ev) => {
       ev.stopPropagation(); // not a click on the page: no new note, the pending selection stays (as in a field)
       if (ev.button !== 0) return;
       ev.preventDefault();
-      if (ev.target.closest && ev.target.closest('[data-lib],[data-file]')) return; // its click opens it
+      if (ev.target.closest && ev.target.closest('[data-lib],[data-file],a[data-link]')) return; // its click opens it
       this.startPress(ev, m, page, view);
     };
     view.onclick = (ev) => {
+      // an address written in the note (noteMdHtml) opens as an answer's does, never in the app's own window
+      const address = ev.target.closest && ev.target.closest('a[data-link]');
+      if (address) { ev.preventDefault(); ev.stopPropagation(); if (this.props.onOpenLink) this.props.onOpenLink(address.getAttribute('href')); return; }
       if (this.openFileChip(ev)) return;
       const link = ev.target.closest && ev.target.closest('[data-lib]');
       if (!link) return;

@@ -155,6 +155,13 @@ test('a note\'s words: a leading @bart is its label; what it asks', () => {
   assert.deepEqual(PAGE.noteParts('  @Bart\nwhy'), { label: '@Bart', rest: '\nwhy' });
   assert.deepEqual(PAGE.noteParts('@bartholomew'), { label: '', rest: '@bartholomew' });
   assert.deepEqual(PAGE.noteParts(null), { label: '', rest: '' });
+  // the marks a person writes by hand, drawn while the note is not typed in (2026-11-11)
+  assert.deepEqual(PAGE.mdTokens('a **bold** and *it* `code` [link](https://x.org/a)'), [
+    { kind: 'text', text: 'a ' }, { kind: 'bold', text: 'bold' }, { kind: 'text', text: ' and ' }, { kind: 'italic', text: 'it' }, { kind: 'text', text: ' ' },
+    { kind: 'code', text: 'code' }, { kind: 'text', text: ' ' }, { kind: 'link', text: 'link', href: 'https://x.org/a' }]);
+  assert.deepEqual(PAGE.mdTokens('# Title\n- one\n2 * 3 * 4 and snake_case_name'), [
+    { kind: 'bold', text: 'Title' }, { kind: 'text', text: '\n\u2022 one\n2 * 3 * 4 and snake_case_name' }], 'a heading, a bullet, and stars and underscores that are not marks');
+  assert.deepEqual(PAGE.mdTokens('**unclosed'), [{ kind: 'text', text: '**unclosed' }]);
   assert.equal(PAGE.noteQuestion('@bart why?'), 'why?');
   assert.equal(PAGE.noteQuestion('@bart '), null);
   assert.equal(PAGE.noteQuestion('a thought'), null);

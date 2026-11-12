@@ -151,6 +151,8 @@ app.whenReady().then(async () => {
     lines = await linesIn(1, 560, 640);
     await select(lines, 0, 1);
     await type('@bart why does this matter?');
+    await pause(150);
+    await shot('typing-bart-blue'); // @bart blue while it is typed, before Enter
     await press('Enter');
     await pause(400);
     const ask = JSON.parse(await js('JSON.stringify(window.asked[0] || null)'));

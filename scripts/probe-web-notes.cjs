@@ -161,7 +161,7 @@ app.whenReady().then(async () => {
     // marks kept before: one from before styles with a note, one in Paper with a note and an answer, one in Academic
     // moved by hand and widened
     ink.set(lightUrl, [
-      { id: 'old-1', quote: { exact: 'a pioneer in the field of human–computer interaction', prefix: 'inventor, and ', suffix: ', best known' }, note: 'an old note, from before styles', at: '2026-10-01T00:00:00.000Z' },
+      { id: 'old-1', quote: { exact: 'a pioneer in the field of human–computer interaction', prefix: 'inventor, and ', suffix: ', best known' }, note: 'an old note, **from before** `styles`', at: '2026-10-01T00:00:00.000Z' },
       { id: 'paper-1', quote: { exact: 'He graduated from Portland\'s Franklin High School in 1942', prefix: '', suffix: '' }, note: '@bart why Oregon State?', asks: [{ id: 'k0', question: 'why Oregon State?', answer: 'It was **close to home** and strong in electrical engineering, which he went on to study.' }], style: STYLE.PRESETS[0].style, at: '2026-11-01T00:00:00.000Z' },
       { id: 'acad-1', quote: { exact: 'augmenting human intellect', prefix: '', suffix: '' }, note: 'the 1962 report: read it', style: STYLE.PRESETS[1].style, pos: { x: 640, y: -20 }, w: 300, at: '2026-11-02T00:00:00.000Z' },
     ]);
@@ -236,6 +236,8 @@ app.whenReady().then(async () => {
     // @bart: a new note that asks on Enter; Bart at work (the wave), then the answer folded to one line
     await select(light.wc, 'the Bootstrap Institute');
     await type(light.wc, '@bart what was it for?');
+    await pause(150);
+    await shot(light.wc, 'light-typing-bart-blue'); // @bart blue while it is typed, before Enter
     await press(light.wc, 'Enter');
     await until(() => told.some(([c]) => c === 'browser:box-ask'), 'the ask sent');
     const asked = told.find(([c]) => c === 'browser:box-ask')[1];
