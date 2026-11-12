@@ -1379,6 +1379,14 @@ function createBrowserViews({ electron, getWindow, send, appName, fileRoot, onLa
    * page's, as a single section is), or null / [] for none. Kept with the document they were given for: sent again when it
    * navigates within itself or is reloaded; another document has none. → whether the tab is there.
    */
+  /** The title of the tab showing `url` now ('' when none does): what Curius names the page it saves (curius.cjs). */
+  function titleOf(url) {
+    for (const entry of entries.values()) {
+      const contents = entry && entry.view && entry.view.webContents;
+      try { if (contents && !contents.isDestroyed() && contents.getURL() === url) return contents.getTitle() || ''; } catch { /* a view going away */ }
+    }
+    return '';
+  }
   /** Where Continue goes now ('project' | 'note', Stage.jsx): the popup's button says so. */
   function continueIn(kind) {
     card.continueIn = kind === 'note' ? 'note' : 'project';
@@ -2009,7 +2017,7 @@ function createBrowserViews({ electron, getWindow, send, appName, fileRoot, onLa
     if (shared) shared.members.delete(member);
   }
 
-  return { open, show, hide, command, find, section, sections, continueIn, styleChanged, stopFind, shortcut, savePage, close, closeAll, answerLogin, flush, dispose, has: (id) => entries.has(id), highlightSelection, pageSelection, screenshot, overleafTabs, readOverleaf, startBox, endBox, makeBox, removeBox, undoBox, canBox, resizeBox, setBoxAsks };
+  return { open, show, hide, command, find, section, sections, continueIn, titleOf, styleChanged, stopFind, shortcut, savePage, close, closeAll, answerLogin, flush, dispose, has: (id) => entries.has(id), highlightSelection, pageSelection, screenshot, overleafTabs, readOverleaf, startBox, endBox, makeBox, removeBox, undoBox, canBox, resizeBox, setBoxAsks };
 }
 
 // Each handler is registered once and acts on the views of the window that called (`viewsFor(event)`, 2026-10-03).

@@ -1,7 +1,8 @@
 'use strict';
 // How a source's new annotations look, and whether its suggested sections show (Hudson, 2026-11-11; the styles are
 // ../../shared/annotation-style.cjs). One small file, <data root>/annotations/settings.json:
-//   { default: style, sources: { "<key>": { style?, sectionsHidden? } } }
+//   { default: style, sources: { "<key>": { style?, sectionsHidden?, curiusOff? } } }
+// `curiusOff`: the page's highlights do not go to Curius (main/curius/curius.cjs; Hudson: "toggle curius off for that page").
 // kept apart from the ink (annotations/<id>.json), which the pdf viewer writes whole from its marks alone.
 // A source is kept by its library row (`row:<id>`) when the library holds it, else by its address as ink is filed
 // (`url:<addressKey>`): a page annotated before it was saved keeps its setting once it is a row (read falls back to the
@@ -54,7 +55,8 @@ function get(ctx, where) {
   const found = keysOf(where).map((key) => held.sources[key]).filter((each) => each && typeof each === 'object');
   const own = found.map((each) => cleanStyle(each.style)).find(Boolean) || null;
   const hidden = found.find((each) => typeof each.sectionsHidden === 'boolean');
-  return { style: own || held.default, own: !!own, sectionsHidden: hidden ? hidden.sectionsHidden : false };
+  const curius = found.find((each) => typeof each.curiusOff === 'boolean');
+  return { style: own || held.default, own: !!own, sectionsHidden: hidden ? hidden.sectionsHidden : false, curiusOff: curius ? curius.curiusOff : false };
 }
 
 /** `style` for the source's new annotations, and the default from now on. → the source's settings, or null for a style that is none. */
@@ -79,4 +81,15 @@ function setSectionsHidden(ctx, where, hidden) {
   return get(ctx, where);
 }
 
-module.exports = { get, setStyle, setSectionsHidden, keysOf };
+/** Whether the source's highlights stay off Curius. → its settings; null for a source that cannot be kept (a preview). */
+function setCuriusOff(ctx, where, off) {
+  const held = read(ctx), [key] = keysOf(where);
+  if (!key) return null;
+  const was = held.sources[key];
+  delete held.sources[key];
+  held.sources[key] = { ...(was && typeof was === 'object' ? was : {}), curiusOff: !!off };
+  write(ctx, held);
+  return get(ctx, where);
+}
+
+module.exports = { get, setStyle, setSectionsHidden, setCuriusOff, keysOf };

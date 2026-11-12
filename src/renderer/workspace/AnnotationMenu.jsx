@@ -67,9 +67,9 @@ function Swatch({ selected, label, background, onClick, data }) {
   );
 }
 
-function Switch({ on, onChange, label }) {
+function Switch({ on, onChange, label, data = 'sections' }) {
   return (
-    <button type="button" role="switch" aria-checked={on} aria-label={label} data-annotation-sections={on ? 'on' : 'off'} onClick={() => onChange(!on)}
+    <button type="button" role="switch" aria-checked={on} aria-label={label} {...{ [`data-annotation-${data}`]: on ? 'on' : 'off' }} onClick={() => onChange(!on)}
       style={{ flex: 'none', position: 'relative', width: 28, height: 16, padding: 0, border: 0, borderRadius: 8, background: on ? '#171717' : '#d6d6d6', cursor: 'pointer', transition: 'background 120ms' }}>
       <span style={{ position: 'absolute', top: 2, left: on ? 14 : 2, width: 12, height: 12, borderRadius: '50%', background: '#fff', transition: `left 120ms ${EASE}` }} />
     </button>
@@ -80,9 +80,10 @@ function Switch({ on, onChange, label }) {
  * The menu. `at` { x, y }: the right and bottom of the button it hangs from (window px). `settings` the source's
  * ({ style, own, sectionsHidden }; null while it is read: the default shows). `sections` how many suggested sections the
  * source has (0: no switch). `onStyle(style)` a whole style picked; `onSections(shown)`; `onClose()` (Escape, a press
- * outside it and `anchor`).
+ * outside it and `anchor`). `curius`: whether this page's highlights go to Curius (null: no switch — Curius is not
+ * connected, or the source is a pdf); `onCurius(on)`.
  */
-export default function AnnotationMenu({ at, settings, sections = 0, onStyle, onSections, onClose, anchor }) {
+export default function AnnotationMenu({ at, settings, sections = 0, onStyle, onSections, curius = null, onCurius, onClose, anchor }) {
   const boxRef = React.useRef(null);
   const style = (settings && cleanStyle(settings.style)) || { ...DEFAULT_STYLE };
   const shown = !(settings && settings.sectionsHidden);
@@ -111,6 +112,12 @@ export default function AnnotationMenu({ at, settings, sections = 0, onStyle, on
         <div style={{ display: 'flex', alignItems: 'center', gap: 10, padding: '10px 10px 2px' }}>
           <span style={{ flex: 1, minWidth: 0, font: '13px/1.4 var(--font-sans)', color: '#171717' }}>Suggested sections <span style={{ color: '#8f8f8f' }}>{sections}</span></span>
           <Switch on={shown} onChange={onSections} label="Show suggested sections" />
+        </div>
+      )}
+      {curius !== null && (
+        <div style={{ display: 'flex', alignItems: 'center', gap: 10, padding: '10px 10px 2px' }}>
+          <span style={{ flex: 1, minWidth: 0, font: '13px/1.4 var(--font-sans)', color: '#171717' }}>Curius</span>
+          <Switch on={curius} onChange={onCurius} label="Send this page's highlights to Curius" data="curius" />
         </div>
       )}
 

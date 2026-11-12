@@ -278,7 +278,7 @@ function createStore({ homeDir, rootDir = null, fixturesDir, inspectPdf: readPdf
 // `overleafFor(win, stage)`: a window's Overleaf tabs for an @bart turn (MATH-65; overleaf/stage.cjs forTurn), or null.
 // `getUpdates()`: the updater (updates.cjs), made after this is registered; null until then, and in the tests.
 // `snapshotHtml(file, out)`: a picture of a page @create made (bart/created-preview.cjs); null in the tests.
-function registerEngelbartIpc({ ipcMain, trustedHandler, store, openExternal, revealItem, confirmReset, writeClipboard, writeImage = () => {}, bart, readModels, rememberModelChoice = () => null, nameChat = null, modelSettings = null, notify, pickPaths = async () => [], beforeContextChange = async () => {}, describe = createDescriber(), identifyRepo = createRepoIdentifier(), listRemoteFiles = createRemoteFileLister(), github = null, openGithubPage = () => {}, zotero = null, zoteroLibrary = null, tools = null, builds = null, sandbox = null, windowHandler = null, reply = null, announce = () => {}, pdfAdded = () => {}, fetchUrl = globalThis.fetch, savePageFor = null, stagePageFor = null, overleafFor = null, getUpdates = () => null, connect = null, connectors = null, appleNotes = null, connectSignedIn = async () => [], warmBrowsers = () => {}, onboarding: importFlow = null, scanner = null, agentMap = null, snapshotHtml = null, afterTestReset = async () => {}, annotationSettingsChanged = () => {} }) {
+function registerEngelbartIpc({ curius = null, ipcMain, trustedHandler, store, openExternal, revealItem, confirmReset, writeClipboard, writeImage = () => {}, bart, readModels, rememberModelChoice = () => null, nameChat = null, modelSettings = null, notify, pickPaths = async () => [], beforeContextChange = async () => {}, describe = createDescriber(), identifyRepo = createRepoIdentifier(), listRemoteFiles = createRemoteFileLister(), github = null, openGithubPage = () => {}, zotero = null, zoteroLibrary = null, tools = null, builds = null, sandbox = null, windowHandler = null, reply = null, announce = () => {}, pdfAdded = () => {}, fetchUrl = globalThis.fetch, savePageFor = null, stagePageFor = null, overleafFor = null, getUpdates = () => null, connect = null, connectors = null, appleNotes = null, connectSignedIn = async () => [], warmBrowsers = () => {}, onboarding: importFlow = null, scanner = null, agentMap = null, snapshotHtml = null, afterTestReset = async () => {}, annotationSettingsChanged = () => {} }) {
   const handle = (channel, handler) => ipcMain.handle(`engelbart:${channel}`, trustedHandler(handler));
   const fromWindow = windowHandler || ((fn) => trustedHandler((...args) => fn(null, ...args)));
   const handleFor = (channel, handler) => ipcMain.handle(`engelbart:${channel}`, fromWindow(handler));
@@ -1249,6 +1249,12 @@ function registerEngelbartIpc({ ipcMain, trustedHandler, store, openExternal, re
   handle('annotation-settings', withCtx((ctx, value) => annotationSettings.get(ctx, sourceOf(value))));
   handle('set-annotation-style', withCtx((ctx, value, style) => { const where = sourceOf(value); return settingsChanged(where, annotationSettings.setStyle(ctx, where, style)); }));
   handle('set-sections-hidden', withCtx((ctx, value, hidden) => { const where = sourceOf(value); return settingsChanged(where, annotationSettings.setSectionsHidden(ctx, where, hidden === true)); }));
+  handle('set-curius-off', withCtx((ctx, value, off) => { const where = sourceOf(value); return settingsChanged(where, annotationSettings.setCuriusOff(ctx, where, off === true)); }));
+  // Curius (main/curius/curius.cjs): its status never carries the sign-in.
+  const NO_CURIUS = { connected: false, name: '', userLink: '', pending: false, syncing: false, error: '', sent: 0 };
+  handle('curius-status', async () => (curius ? curius.status() : NO_CURIUS));
+  handle('curius-connect', async () => (curius ? curius.connect() : NO_CURIUS));
+  handle('curius-disconnect', async () => (curius ? curius.disconnect() : NO_CURIUS));
   // A source's suggested sections from every @discover guide the person has, this project's first (2026-11-11,
   // store/guide-sections.cjs): [{ label, find, to }].
   handle('guide-sections', withCtx((ctx, projectId, value) => guideSections.gather(ctx, projectId == null ? null : str(projectId, 'project id', 64), sourceOf(value))));

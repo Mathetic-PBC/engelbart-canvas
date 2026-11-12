@@ -570,7 +570,7 @@ const Stage = React.forwardRef(function Stage({ projectId, visible, full, onFull
   }, [loadKey, tab.id, visible, sectionsTick, projectId]); // eslint-disable-line react-hooks/exhaustive-deps
   const takeSettings = React.useCallback((id, key, settings) => {
     if (!settings || typeof settings !== 'object') return;
-    const annot = { key, style: settings.style || null, own: !!settings.own, sectionsHidden: !!settings.sectionsHidden };
+    const annot = { key, style: settings.style || null, own: !!settings.own, sectionsHidden: !!settings.sectionsHidden, curiusOff: !!settings.curiusOff };
     update(id, (t) => (sourceKey(tabSource(t)) === key ? { ...t, annot } : t));
   }, [update]);
   React.useEffect(() => {
@@ -617,12 +617,28 @@ const Stage = React.forwardRef(function Stage({ projectId, visible, full, onFull
     quiet(Promise.resolve(api.browserSections(tab.id, JSON.parse(pageSections))));
   }, [tab.id, pageSections, web && web.url]); // eslint-disable-line react-hooks/exhaustive-deps
   React.useEffect(() => { setAnnotMenu(null); }, [tab.id, srcKey]);
+  // Curius (2026-11-11): while it is connected, a web page's menu has its switch (a pdf's highlights never go there).
+  const [curiusOn, setCuriusOn] = React.useState(false);
+  React.useEffect(() => {
+    if (typeof api.curiusStatus !== 'function') return undefined;
+    let live = true;
+    api.curiusStatus().then((status) => { if (live) setCuriusOn(!!(status && status.connected)); }).catch(() => {});
+    const off = typeof api.onCurius === 'function' ? api.onCurius((status) => { if (live) setCuriusOn(!!(status && status.connected)); }) : () => {};
+    return () => { live = false; off(); };
+  }, []);
+  const curiusHere = curiusOn && !pdf && !!web && /^https?:/i.test(web.url || '');
+  const setCurius = (on) => {
+    if (!source) return;
+    const id = tab.id, key = srcKey, where = source;
+    update(id, (t) => ({ ...t, annot: { key, own: false, style: null, ...(t.annot && t.annot.key === key ? t.annot : {}), curiusOff: !on } }));
+    Promise.resolve(api.setCuriusOff(where, !on)).then((settings) => takeSettings(id, key, settings), (error) => { if (onError) onError(error); });
+  };
   const closeAnnotMenu = React.useCallback(() => setAnnotMenu(null), []);
   // A style picked in the menu: the tab's at once, then main's answer (which every window hears).
   const pickStyle = (style) => {
     if (!source) return;
     const id = tab.id, key = srcKey, where = source;
-    update(id, (t) => ({ ...t, annot: { key, sectionsHidden: !!(t.annot && t.annot.key === key && t.annot.sectionsHidden), style, own: true } }));
+    update(id, (t) => ({ ...t, annot: { key, sectionsHidden: !!(t.annot && t.annot.key === key && t.annot.sectionsHidden), curiusOff: !!(t.annot && t.annot.key === key && t.annot.curiusOff), style, own: true } }));
     Promise.resolve(api.setAnnotationStyle(where, style)).then((settings) => takeSettings(id, key, settings), (error) => { if (onError) onError(error); });
   };
   // The suggested sections shown or hidden, for the source wherever it is open (main keeps it: set-sections-hidden).
@@ -1590,7 +1606,7 @@ const Stage = React.forwardRef(function Stage({ projectId, visible, full, onFull
           <button type="button" className="hov-wash" data-stage-box={boxing === tab.id ? 'on' : 'off'} aria-pressed={boxing === tab.id} onClick={() => quiet(api.browserBox(tab.id))} aria-label="Box part of the page" title="Box part of the page (or hold ⌥ and drag)" style={{ ...ICON_BUTTON, display: 'flex', alignItems: 'center', justifyContent: 'center', background: boxing === tab.id ? '#f2f2f2' : 'transparent', color: boxing === tab.id ? '#0070f3' : '#4d4d4d' }}><BoxGlyph /></button>
         )}
         {annotMenu && source && !typing && (
-          <AnnotationMenu at={annotMenu} anchor={slidersRef} settings={annot} sections={sectionsHere ? sectionsHere.length : 0} onStyle={pickStyle} onSections={showSections} onClose={closeAnnotMenu} />
+          <AnnotationMenu at={annotMenu} anchor={slidersRef} settings={annot} sections={sectionsHere ? sectionsHere.length : 0} onStyle={pickStyle} onSections={showSections} curius={curiusHere ? !(annot && annot.curiusOff) : null} onCurius={setCurius} onClose={closeAnnotMenu} />
         )}
         {saving && saveState === 'none' && <SaveCard key={pageInput} title={pageTitle || stripScheme(pageInput)} onSave={save.onSave} onClose={() => setSaving(false)} cardRef={saveCard} />}
         <div style={{ position: 'relative' }} ref={menuRef}>

@@ -116,6 +116,27 @@ export function zoteroAction(action) {
   return null;
 }
 
+// Curius (2026-11-11, src/main/curius/curius.cjs): the reading tool. Connected, a web page's highlights and the notes on
+// them go to the person's Curius as they are made (not a pdf's, and not a page it is switched off for in the Stage's
+// sliders menu). Connect uses the Stage's sign-in to curius.app when there is one, else opens Curius to sign in.
+const CuriusIcon = () => <svg viewBox="0 0 16 16" width={12} height={12} fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" aria-hidden="true"><path d="M12.2 4.6A5.2 5.2 0 1 0 12.2 11.4" /></svg>;
+
+export function CuriusConnection({ status, busy, error, onAction }) {
+  const connected = !!status?.connected;
+  const pending = !connected && (!!status?.pending || busy === 'connect');
+  const problem = error || status?.error || '';
+  const description = !status ? 'Checking connection…' : connected ? `Connected${status.name ? ` · ${status.name}` : ''}` : pending ? 'Sign in to Curius in the window that opened' : 'Not connected';
+  return <Row data-connection="curius" icon={<CuriusIcon />} label="Curius"
+    hint={<span role="status" style={{ display: 'flex', alignItems: 'center', gap: 6, overflowWrap: 'anywhere' }}>{(pending || (connected && status.syncing)) && <Spinner />}<span style={{ minWidth: 0 }}>{description}</span></span>}
+    detail={<>
+      {connected && <p data-curius-sent style={note()}>{status.sent ? `${status.sent} ${status.sent === 1 ? 'highlight' : 'highlights'} sent` : 'Web highlights and their notes go to Curius as you make them'}</p>}
+      {problem && <p role="alert" style={note('var(--red-600)')}>{problem}</p>}
+    </>}>
+    {connected ? <ConnectionActions provider="curius" label="Curius" busy={busy} onAction={onAction} items={[{ action: 'disconnect', label: 'Disconnect' }]} />
+      : <button type="button" className="hov-bd2" data-connection-action="connect" disabled={!!busy || !status} onClick={() => onAction('connect')} style={bordered(!!busy || !status)}>{busy === 'connect' ? 'Connecting…' : 'Connect'}</button>}
+  </Row>;
+}
+
 // Claude Code and Codex (2026-10-03): the sign-ins the setup dialog runs (../ui/ToolSetup.jsx, src/main/tools/manager.cjs),
 // not a second way in. A row is the tool check's snapshot through rowOf; its one button does what the dialog's does. While
 // the CLI waits for the browser, Reopen page opens its page there again (open-external). Sign out runs the CLI's logout.
@@ -187,6 +208,25 @@ export function ConnectionsPage() {
   const [zotero, setZotero] = useZoteroStatus();
   const [zoteroBusy, setZoteroBusy] = React.useState(null);
   const [zoteroProblem, setZoteroProblem] = React.useState('');
+  const [curius, setCurius] = React.useState(null);
+  const [curiusBusy, setCuriusBusy] = React.useState(null);
+  const [curiusProblem, setCuriusProblem] = React.useState('');
+  React.useEffect(() => {
+    if (typeof api.curiusStatus !== 'function') return undefined;
+    let live = true;
+    api.curiusStatus().then((value) => { if (live) setCurius(value); }).catch(() => {});
+    const off = api.onCurius((value) => { if (live && value) setCurius(value); });
+    return () => { live = false; off(); };
+  }, []);
+  const actCurius = async action => {
+    if (curiusBusy) return;
+    setCuriusBusy(action); setCuriusProblem('');
+    try {
+      const next = await (action === 'connect' ? api.curiusConnect() : api.curiusDisconnect());
+      if (next) setCurius(next);
+    } catch (error) { setCuriusProblem(errorMessage(error)); }
+    finally { setCuriusBusy(null); }
+  };
   const [tools, setTools] = React.useState(null);
   const [toolBusy, setToolBusy] = React.useState({});
   const [toolProblem, setToolProblem] = React.useState({});
@@ -222,6 +262,7 @@ export function ConnectionsPage() {
   return <Group title="Accounts" data-connections-page="1">
     <GithubConnection key="github" status={status} busy={busy} error={problem} onAction={act} />
     <ZoteroConnection key="zotero" status={zotero} busy={zoteroBusy} error={zoteroProblem} onAction={actZotero} />
+    {typeof api.curiusStatus === 'function' && <CuriusConnection key="curius" status={curius} busy={curiusBusy} error={curiusProblem} onAction={actCurius} />}
     {TOOL_CONNECTIONS.map(name => <ToolConnection key={name} id={name} tool={tools?.tools?.[name]} busy={toolBusy[name] || null} error={toolProblem[name] || ''} onAction={action => actTool(name, action)} />)}
   </Group>;
 }

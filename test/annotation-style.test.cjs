@@ -68,9 +68,9 @@ test('a colour as a page gives it: rgb(), rgba(), hex, transparent', () => {
 test('a source with no style of its own gets the default; a pick is the source\'s and the default from then on', () => {
   const ctx = home();
   const paper = { url: 'https://arxiv.org/abs/2603.19504' }, other = { url: 'https://example.com/essay' };
-  assert.deepEqual(settings.get(ctx, paper), { style: style.DEFAULT_STYLE, own: false, sectionsHidden: false });
-  assert.deepEqual(settings.setStyle(ctx, paper, ACADEMIC), { style: ACADEMIC, own: true, sectionsHidden: false });
-  assert.deepEqual(settings.get(ctx, other), { style: ACADEMIC, own: false, sectionsHidden: false }, 'the default is the style picked last');
+  assert.deepEqual(settings.get(ctx, paper), { style: style.DEFAULT_STYLE, own: false, sectionsHidden: false, curiusOff: false });
+  assert.deepEqual(settings.setStyle(ctx, paper, ACADEMIC), { style: ACADEMIC, own: true, sectionsHidden: false, curiusOff: false });
+  assert.deepEqual(settings.get(ctx, other), { style: ACADEMIC, own: false, sectionsHidden: false, curiusOff: false }, 'the default is the style picked last');
   settings.setStyle(ctx, other, LIGHT);
   assert.deepEqual(settings.get(ctx, paper).style, ACADEMIC, 'the paper keeps its own');
   assert.deepEqual(settings.get(ctx, { url: 'https://example.com/never-seen' }).style, LIGHT);
@@ -83,7 +83,7 @@ test('a source is found by its address however it is spelled, and by its row onc
   settings.setStyle(ctx, { url: 'https://www.arxiv.org/abs/2603.19504/?utm_source=x#find=a' }, ACADEMIC);
   assert.equal(settings.get(ctx, { url: 'http://arxiv.org/abs/2603.19504' }).own, true, 'www., the scheme, a trailing slash, tracking and the fragment are not the address');
   // Saved to the library later: its row answers through the address it was set under.
-  assert.deepEqual(settings.get(ctx, { rowId: row, url: 'https://arxiv.org/abs/2603.19504' }), { style: ACADEMIC, own: true, sectionsHidden: false });
+  assert.deepEqual(settings.get(ctx, { rowId: row, url: 'https://arxiv.org/abs/2603.19504' }), { style: ACADEMIC, own: true, sectionsHidden: false, curiusOff: false });
   settings.setStyle(ctx, { rowId: row, url: 'https://arxiv.org/abs/2603.19504' }, LIGHT);
   assert.deepEqual(settings.get(ctx, { rowId: row }).style, LIGHT, 'written under the row, which is read first');
   assert.deepEqual(settings.keysOf({ rowId: 'not-a-row', url: '' }), []);
@@ -94,9 +94,9 @@ test('a source is found by its address however it is spelled, and by its row onc
 
 test('hiding a source\'s suggested sections is kept with it and leaves its style, and the default, alone', () => {
   const ctx = home(), paper = { url: 'https://arxiv.org/abs/2603.19504' };
-  assert.deepEqual(settings.setSectionsHidden(ctx, paper, true), { style: style.DEFAULT_STYLE, own: false, sectionsHidden: true });
+  assert.deepEqual(settings.setSectionsHidden(ctx, paper, true), { style: style.DEFAULT_STYLE, own: false, sectionsHidden: true, curiusOff: false });
   settings.setStyle(ctx, paper, ACADEMIC);
-  assert.deepEqual(settings.get(ctx, paper), { style: ACADEMIC, own: true, sectionsHidden: true });
+  assert.deepEqual(settings.get(ctx, paper), { style: ACADEMIC, own: true, sectionsHidden: true, curiusOff: false });
   assert.equal(settings.setSectionsHidden(ctx, paper, false).sectionsHidden, false);
   assert.equal(settings.get(ctx, { url: 'https://example.com' }).sectionsHidden, false, 'another source\'s show');
   // The file is the one place: <data root>/annotations/settings.json, readable by hand.

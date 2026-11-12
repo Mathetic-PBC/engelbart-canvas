@@ -35,6 +35,7 @@ const { resolveShell } = require('./terminal/launch.cjs');
 const home = require('./store/home.cjs');
 const library = require('./store/library.cjs');
 const annotationSettings = require('./store/annotation-settings.cjs'); // the style a web page's new marks get (2026-11-11)
+const { createCurius, ORIGIN: CURIUS_ORIGIN, COOKIE: CURIUS_COOKIE } = require('./curius/curius.cjs'); // a web page's highlights and notes, on the person's Curius
 const { createRunner } = require('./tools/run.cjs');
 const { detectTools } = require('./tools/detect.cjs');
 const { findBundledGit } = require('./tools/bundled-git.cjs');
@@ -139,6 +140,7 @@ let scanner = null;
 // A relaunch asked for while a quit was already under way (macOS's Quit & Reopen racing Engelbart's own): kept, not dropped.
 let relaunchWanted = false;
 let store = null;
+let curius = null; // the person's Curius (./curius/curius.cjs), once the app is ready
 let sweeper = null;
 let searchIndexer = null; // what search reads, kept current (./store/search.cjs)
 let zoteroLibrary = null; // the Zotero library's mirror (src/main/zotero/sync.cjs), made with the Zotero sign-in
@@ -797,6 +799,7 @@ if (!hasSingleInstanceLock) {
           },
           peers: postItPeers,
         });
+        const titleOfPage = (url) => { try { return browserViews.titleOf(url); } catch { return ''; } };
         const browserViews = createBrowserViews({
           electron: { WebContentsView, session: electronSession, Menu, clipboard, dialog, shell: electronShell, screen: require('electron').screen },
           getWindow: () => ctx.win,
@@ -816,12 +819,19 @@ if (!hasSingleInstanceLock) {
           // A page's web highlights (MATH-54 build 2) and boxes (MATH-70): its ink as the library keeps it, the "web" list
           // in it; a box's pictures go and come back with it.
           pageMarks: {
-            list: async (url) => { const ink = await library.readPageAnnotations(await store.context(), url); return ink && Array.isArray(ink.web) ? ink.web : []; },
-            add: async (url, mark, extra) => library.addWebMark(await store.context(), url, mark, extra),
-            remove: async (url, markId) => library.removeWebMark(await store.context(), url, markId),
-            restore: async (url, removed) => library.restoreWebMark(await store.context(), url, removed),
+            // Each change also goes to Curius when it is connected and the page is not switched off (curius/curius.cjs):
+            // after the mark is kept here, in the background, never holding the page.
+            list: async (url) => {
+              const ink = await library.readPageAnnotations(await store.context(), url);
+              const list = ink && Array.isArray(ink.web) ? ink.web : [];
+              if (curius && list.length) void curius.seen(url, list, titleOfPage(url)); // the ones from before it was connected
+              return list;
+            },
+            add: async (url, mark, extra) => { const kept = await library.addWebMark(await store.context(), url, mark, extra); if (curius && kept) void curius.markChanged(url, mark, titleOfPage(url)); return kept; },
+            remove: async (url, markId) => { const removed = await library.removeWebMark(await store.context(), url, markId); if (curius && removed) void curius.markRemoved(url, markId); return removed; },
+            restore: async (url, removed) => { const kept = await library.restoreWebMark(await store.context(), url, removed); if (curius && kept && removed && removed.mark) void curius.markChanged(url, removed.mark, titleOfPage(url)); return kept; },
             // a box resized, or a note written on its card (MATH-70 build 2): → the mark as written, or null
-            update: async (url, markId, patch, extra) => library.updateWebMark(await store.context(), url, markId, patch, extra),
+            update: async (url, markId, patch, extra) => { const mark = await library.updateWebMark(await store.context(), url, markId, patch, extra); if (curius && mark && typeof mark === 'object' && patch && Object.prototype.hasOwnProperty.call(patch, 'note')) void curius.markChanged(url, mark, titleOfPage(url)); return mark; },
             // the style a page's new marks get (2026-11-11): its source's (its library row's, else its address's), else
             // the one picked last (store/annotation-settings.cjs)
             style: async (url) => {
@@ -1267,7 +1277,27 @@ if (!hasSingleInstanceLock) {
     ipcMain.handle('trace:save', fromTrace((html) => traceWindow.save(html)));
     ipcMain.handle('trace:reveal', fromTrace(() => traceWindow.revealFolder()));
     app.on('will-quit', () => connect.suspendAll());
+    // Curius (2026-11-11): the Stage session's sign-in to curius.app is the connection; a sign-in is made in Engelbart's
+    // own sign-in window on that session, which closes itself once the site's cookie is there.
+    const curiusCookie = async () => {
+      try { const found = await electronSession.fromPartition(BROWSER_PARTITION).cookies.get({ url: CURIUS_ORIGIN, name: CURIUS_COOKIE }); return (found[0] && found[0].value) || ''; } catch { return ''; }
+    };
+    curius = createCurius({
+      fetch: (url, init) => electronSession.fromPartition(BROWSER_PARTITION).fetch(url, init),
+      cookie: curiusCookie,
+      dataRoot: async () => (await store.context()).dataRoot,
+      signIn: () => signInWindow.openUntil({ name: 'Curius', url: `${CURIUS_ORIGIN}/extension-login`, signedInNow: async () => !!(await curiusCookie()) }),
+      off: async (url) => {
+        const ctx = await store.context();
+        let rowId = null;
+        try { const found = await library.lookupItem(ctx, url); rowId = found && found.row ? found.row.id : null; } catch { rowId = null; }
+        return annotationSettings.get(ctx, { rowId, url }).curiusOff === true;
+      },
+      onChange: (status) => sendToWindow('engelbart:curius', status),
+      log: (...args) => console.warn(...args),
+    });
     registerEngelbartIpc({
+      curius,
       // Test mode's reset (2026-10-15): what the app keeps outside the data root forgotten too, so onboarding's popups and
       // sign-ins come back: the sign-in answers in memory, a pretend machine's installs, and (a copy run from a checkout,
       // whose browser is its own) the sign-ins copied into Engelbart's browser. A packaged copy's browser is left alone: it

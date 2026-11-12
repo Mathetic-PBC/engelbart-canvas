@@ -199,7 +199,13 @@ function createSignInWindow({ BrowserWindow, getParent = () => null, getSession,
     if (entry.win && !entry.win.isDestroyed()) entry.win.close();
   }
 
-  return { open, openSite, close, isOpen: () => !!current };
+  /** A site whose sign-in the caller can see (Curius, 2026-11-11: its `jwt` cookie): the window closes itself once `signedInNow()` says so. */
+  function openUntil({ name = '', url = '', signedInNow }) {
+    if (!httpsOnly(url) || typeof signedInNow !== 'function') return Promise.resolve({ status: 'closed' });
+    return present({ group: `until ${name || url}`, app: name, start: url, title: name ? `Sign in to ${name}` : 'Sign in', signedInNow });
+  }
+
+  return { open, openSite, openUntil, close, isOpen: () => !!current };
 }
 
 /** Sites as registrable domains ('www.linear.app' → 'linear.app'), each once. */

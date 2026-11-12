@@ -362,7 +362,7 @@ test('the page reads the snapshot when it opens, follows every change, and lets 
 test('the page shows Zotero under GitHub, then Claude Code and Codex, and watches the tools while it is open', () => {
   assert.deepEqual([...TOOL_CONNECTIONS], ['claude', 'codex']);
   const source = fs.readFileSync(path.join(__dirname, '../src/renderer/workspace/Connections.jsx'), 'utf8');
-  assert.match(source, /<GithubConnection [^\n]*\/>\n\s*<ZoteroConnection [^\n]*\/>\n\s*\{TOOL_CONNECTIONS\.map\(name => <ToolConnection key=\{name\} id=\{name\} tool=\{tools\?\.tools\?\.\[name\]\}/);
+  assert.match(source, /<GithubConnection [^\n]*\/>\n\s*<ZoteroConnection [^\n]*\/>\n\s*\{typeof api\.curiusStatus === 'function' && <CuriusConnection [^\n]*\/>\}\n\s*\{TOOL_CONNECTIONS\.map\(name => <ToolConnection key=\{name\} id=\{name\} tool=\{tools\?\.tools\?\.\[name\]\}/);
   assert.match(source, /React\.useEffect\(\(\) => watchTools\(setTools\), \[\]\)/, 'watched while the page is open');
 });
 

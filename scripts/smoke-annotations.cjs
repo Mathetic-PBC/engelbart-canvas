@@ -109,12 +109,16 @@ app.whenReady().then(async () => {
     const ACADEMIC = { font: 'serif', ink: 'auto', highlight: 'yellow', highlightStyle: 'flat' };
     await until(async () => (await api(`annotationSettings(${JSON.stringify({ url: fileUrl })})`)).own, 'the page\'s style kept');
     assert.deepEqual((await api(`annotationSettings(${JSON.stringify({ url: fileUrl })})`)).style, ACADEMIC);
-    assert.deepEqual(await api(`annotationSettings(${JSON.stringify({ url: 'https://example.com/another' })})`), { style: ACADEMIC, own: false, sectionsHidden: false }, 'the style picked last is the default elsewhere');
+    assert.deepEqual(await api(`annotationSettings(${JSON.stringify({ url: 'https://example.com/another' })})`), { style: ACADEMIC, own: false, sectionsHidden: false, curiusOff: false }, 'the style picked last is the default elsewhere');
     console.log('PASS the sliders button opens the menu; Academic is kept for the page and is the default from then on');
     await press(wc, '[data-annotation-sections]');
     await until(async () => (await api(`annotationSettings(${JSON.stringify({ url: fileUrl })})`)).sectionsHidden === true, 'the sections hidden');
     await press(wc, '[data-annotation-sections]');
     await until(async () => (await api(`annotationSettings(${JSON.stringify({ url: fileUrl })})`)).sectionsHidden === false, 'the sections shown again');
+    // Curius (2026-11-11): wired, not connected in a fresh home (nothing is sent anywhere); a page's switch is kept
+    assert.deepEqual(await api('curiusStatus()'), { connected: false, name: '', userLink: '', pending: false, syncing: false, error: '', sent: 0 }, 'Curius answers, not connected');
+    assert.equal((await api(`setCuriusOff(${JSON.stringify({ url: 'https://example.com/another' })}, true)`)).curiusOff, true, 'Curius off for a page');
+    assert.equal((await api(`annotationSettings(${JSON.stringify({ url: 'https://example.com/another' })})`)).curiusOff, true, 'kept');
     console.log('PASS the switch hides the page\'s suggested sections and shows them again');
     await key(wc, 'Escape');
     await until(async () => !(await spot(wc, '[data-annotation-menu]')), 'the menu closed');

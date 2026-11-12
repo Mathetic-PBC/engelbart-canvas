@@ -441,6 +441,13 @@ const engelbartAPI = Object.freeze({
   annotationSettings: invoke('annotation-settings'),
   setAnnotationStyle: invoke('set-annotation-style'),
   setSectionsHidden: invoke('set-sections-hidden'),
+  // Curius (2026-11-11, main/curius/curius.cjs): the connection's status { connected, name, pending, syncing, error, sent },
+  // and whether a page's highlights stay off it.
+  setCuriusOff: invoke('set-curius-off'),
+  curiusStatus: invoke('curius-status'),
+  curiusConnect: invoke('curius-connect'),
+  curiusDisconnect: invoke('curius-disconnect'),
+  onCurius: (callback) => subscribe('engelbart:curius', callback),
   onAnnotationSettings: (callback) => subscribe('engelbart:annotation-settings', callback),
   // A source's suggested sections from every @discover guide (2026-11-11): (projectId, where) → [{ label, find, to }].
   guideSections: invoke('guide-sections'),
