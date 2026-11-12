@@ -659,7 +659,7 @@ function spotInput(value) {
 /** A note's words split for drawing: a leading @bart (the document's blue label) and the rest. → { label, rest }. */
 function noteParts(note) {
   const text = String(note == null ? '' : note);
-  const m = text.match(/^(\s*)(@bart)(?=\s|$)/i);
+  const m = text.match(/^(\s*)(@(?:bart|create))(?=\s|$)/i);
   return m ? { label: m[2], rest: text.slice(m[0].length) } : { label: '', rest: text };
 }
 /**
@@ -724,7 +724,7 @@ function mdTokens(text) {
 }
 /** What a note asks Bart: the words after a leading @bart, or null (views.cjs bartQuestion, pdf/canvas.js noteQuestion). */
 function noteQuestion(note) {
-  const m = String(note == null ? '' : note).match(/^\s*@bart(?=\s|$)([\s\S]*)$/i);
+  const m = String(note == null ? '' : note).match(/^\s*@(?:bart|create)(?=\s|$)([\s\S]*)$/i);
   const question = m ? m[1].trim() : '';
   return question || null;
 }
@@ -1721,6 +1721,7 @@ function runInPage() {
     drawNotes();
     try { field.focus({ preventScroll: true }); const n = field.value.length; field.setSelectionRange(n, n); } catch { /* gone */ }
     focusChanged();
+    askMention(); // the letter that opened the note may be an `@` (no input event tells of it: it was put in, not typed)
   }
   /** The note being typed in left: kept as it is, and drawn. */
   function endEdit() {
@@ -1750,12 +1751,14 @@ function runInPage() {
     if (!at) { closeMention(); return; }
     const seq = (ink.seq += 1), was = ink.mention;
     ink.mention = { id: e.id, start: at.start, query: at.query, rows: was && was.id === e.id ? was.rows : [], idx: 0, seq, el: was ? was.el : null };
-    const bart = !spots.has(e.id) && !e.field.value.slice(0, at.start).trim() && 'bart'.startsWith(at.query.toLowerCase()); // a note with no passage has nothing to ask about
+    // the agents a note may start with, as a document's menu offers them (not Brainstorm or Discover); a note with no passage has nothing to ask about
+    const first = !spots.has(e.id) && !e.field.value.slice(0, at.start).trim();
+    const verbs = first ? ['bart', 'create'].filter((name) => name.startsWith(at.query.toLowerCase())) : [];
     Promise.resolve(ipcRenderer.invoke(CHANNELS.mention, at.query)).catch(() => []).then((rows) => {
       const open = ink.mention;
       if (!open || open.seq !== seq) return;
       const list = (Array.isArray(rows) ? rows : []).filter((r) => r && typeof r.id === 'string' && typeof r.name === 'string').slice(0, 8);
-      open.rows = [...(bart ? [{ bart: true, name: 'Bart', type: 'Ask' }] : []), ...list];
+      open.rows = [...verbs.map((name) => ({ bart: true, verb: name, name: name === 'create' ? 'Create' : 'Bart', type: name === 'create' ? 'Make a file' : 'Ask' })), ...list];
       open.idx = 0;
       drawMention();
     });
@@ -1768,7 +1771,7 @@ function runInPage() {
     open.el.replaceChildren(...open.rows.map((row, i) => {
       const el = make('div', `row${i === open.idx ? ' on' : ''}${row.bart ? ' bartrow' : ''}`);
       el.dataset.row = String(i);
-      el.append(make('span', 'n', row.bart ? '@bart' : row.name), make('span', 'k', String(row.type || '')));
+      el.append(make('span', 'n', row.bart ? `@${row.verb}` : row.name), make('span', 'k', String(row.type || '')));
       return el;
     }));
     const box = held.el.getBoundingClientRect(), at = origin();
@@ -1779,7 +1782,7 @@ function runInPage() {
     const open = ink.mention, e = ink.editing;
     if (!open || !e || !row) return;
     const field = e.field, end = field.selectionStart;
-    field.setRangeText(row.bart ? '@bart ' : `${mentionToken(row.name, row.id)} `, open.start, Math.max(open.start, end), 'end');
+    field.setRangeText(row.bart ? `@${row.verb} ` : `${mentionToken(row.name, row.id)} `, open.start, Math.max(open.start, end), 'end');
     const m = info.get(e.id);
     if (m) { m.note = field.value; saveSoon(e.id); }
     closeMention();
@@ -1935,7 +1938,7 @@ function runInPage() {
         if (event.key === 'Escape') { event.preventDefault(); closeMention(); return; }
       }
       if (event.key === 'Escape') { event.preventDefault(); endEdit(); return; }
-      if (event.key === 'Enter' && !event.shiftKey && !event.metaKey && !event.ctrlKey && !event.altKey && !spots.has(e.id) && /^\s*@bart(?=\s|$)/i.test(e.field.value)) {
+      if (event.key === 'Enter' && !event.shiftKey && !event.metaKey && !event.ctrlKey && !event.altKey && !spots.has(e.id) && /^\s*@(?:bart|create)(?=\s|$)/i.test(e.field.value)) {
         event.preventDefault();
         const m = info.get(e.id);
         if (!m || !noteQuestion(e.field.value)) return;

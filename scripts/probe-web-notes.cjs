@@ -367,6 +367,15 @@ app.whenReady().then(async () => {
     await pause(400);
     const mentioned = listOf(lightUrl).find((m) => /lib:row-evergreen/.test(String(m.note || '')));
     await shot(light.wc, 'light-mention-picked', { note: mentioned && mentioned.note, asked: told.filter(([c]) => c === 'browser:box-ask').length - asksBefore });
+    // at a note's start the menu offers the agents a note may ask: Bart and Create (not Brainstorm or Discover)
+    await select(light.wc, 'three children');
+    await type(light.wc, '@');
+    await pause(400);
+    await shot(light.wc, 'light-mention-presets');
+    await press(light.wc, 'Escape');
+    await press(light.wc, 'Backspace');
+    await press(light.wc, 'Escape');
+    await pause(300);
     // a note with no passage (2026-11-11): a click on an empty place, then typing
     await click(light.wc, 120, 420);
     await pause(250);

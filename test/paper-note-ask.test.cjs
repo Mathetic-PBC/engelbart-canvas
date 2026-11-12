@@ -101,7 +101,7 @@ test('Enter in a highlight\'s note that starts with @bart asks: the passage, the
   view.noteKey(enter, ta, m, 2);
   assert.ok(enter.prevented && enter.stopped);
   await settle();
-  assert.deepEqual(asked, [{ markId: 'm1', page: 2, quote: 'Cohen\'s κ was 0.79 overall', note: '@bart why is κ = 0.79 good?', question: 'why is κ = 0.79 good?', turns: [], pageText: 'Results.\nCohen\'s κ was 0.79 overall, which is good.' }]);
+  assert.deepEqual(asked, [{ markId: 'm1', page: 2, quote: 'Cohen\'s κ was 0.79 overall', note: '@bart why is κ = 0.79 good?', question: 'why is κ = 0.79 good?', turns: [], agent: 'bart', pageText: 'Results.\nCohen\'s κ was 0.79 overall, which is good.' }]);
   assert.equal(flushed(), 1, 'what the note says is saved first');
   assert.equal(ta.blurred, 1);
   assert.equal(view.editing, null);

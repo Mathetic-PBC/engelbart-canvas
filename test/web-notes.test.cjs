@@ -390,7 +390,7 @@ test('@bart from a note: the note saved first, then asked through the Stage as a
   say(PAGE.CHANNELS.ask, { id: 'h-1', question: 'what is this', note: '@bart what is this', pageText: 'Engelbart demonstrated the oNLine System in 1968' });
   for (let i = 0; i < 50 && !told.some(([c]) => c === 'browser:box-ask'); i += 1) await settle();
   assert.deepEqual(updated.at(-1), [URL_A, 'h-1', { note: '@bart what is this' }]);
-  assert.deepEqual(told.find(([c]) => c === 'browser:box-ask')[1], { tab: 'a', markId: 'h-1', url: URL_A, title: 'Title', question: 'what is this', note: '@bart what is this', turns: [{ question: 'first', answer: 'One.' }], quote: QUOTE.exact, pageText: 'Engelbart demonstrated the oNLine System in 1968' });
+  assert.deepEqual(told.find(([c]) => c === 'browser:box-ask')[1], { tab: 'a', markId: 'h-1', url: URL_A, title: 'Title', question: 'what is this', note: '@bart what is this', agent: 'bart', turns: [{ question: 'first', answer: 'One.' }], quote: QUOTE.exact, pageText: 'Engelbart demonstrated the oNLine System in 1968' });
   // nothing asked for a question that is none, or a mark not there
   told.length = 0;
   say(PAGE.CHANNELS.ask, { id: 'h-1', question: '   ' });
@@ -574,4 +574,10 @@ test('a note with no passage: typing after a click on an empty place starts one;
   assert.deepEqual(PAGE.spotInput({ x: 10.4, y: 2000.6, vw: 1200 }), { x: 10, y: 2001, vw: 1200 });
   assert.deepEqual(PAGE.spotInput({ x: 10, y: 20, vw: 1200, room: 150.2 }), { x: 10, y: 20, vw: 1200, room: 150 });
   for (const bad of [null, {}, { x: -1, y: 0, vw: 100 }, { x: 0, y: 0, vw: 0 }, { x: 'a', y: 0, vw: 1 }]) assert.equal(PAGE.spotInput(bad), null);
+});
+
+test('a note may start with @create: it asks, as @bart does, and the agent goes with the question', async () => {
+  assert.deepEqual(PAGE.noteParts('@create a diagram of this'), { label: '@create', rest: ' a diagram of this' });
+  assert.equal(PAGE.noteQuestion('@Create a diagram of this'), 'a diagram of this');
+  assert.deepEqual(PAGE.noteParts('@creature'), { label: '', rest: '@creature' });
 });

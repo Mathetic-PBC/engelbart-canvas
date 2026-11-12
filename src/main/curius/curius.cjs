@@ -61,7 +61,7 @@ const textOf = (mark) => (mark && mark.quote && typeof mark.quote.exact === 'str
 /** A mark's note as a Curius comment: the note, or '' when it asks @bart (that is said to Bart, not to Curius). */
 const commentOf = (mark) => {
   const note = mark && typeof mark.note === 'string' ? mark.note.trim() : '';
-  return /^@bart(\s|$)/i.test(note) ? '' : note.slice(0, MAX_TEXT);
+  return /^@(?:bart|create)(\s|$)/i.test(note) ? '' : note.slice(0, MAX_TEXT);
 };
 
 /** A mark as Curius's extension sends a highlight. */

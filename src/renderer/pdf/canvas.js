@@ -179,8 +179,13 @@ export function runningBack(current, list, ended = new Set()) {
 
 /** A note asks Bart when it starts with @bart: → the question (what follows, flags and all), or null. */
 export function noteQuestion(note) {
-  const m = String(note == null ? '' : note).match(/^\s*@bart(?=\s|$)([\s\S]*)$/i);
+  const m = String(note == null ? '' : note).match(/^\s*@(?:bart|create)(?=\s|$)([\s\S]*)$/i);
   return m ? m[1].trim() : null;
+}
+/** Which agent a note asks: 'bart' or 'create' (2026-11-11: a note may start with @create, which makes a file), or null. */
+export function noteAgent(note) {
+  const m = String(note == null ? '' : note).match(/^\s*@(bart|create)(?=\s|$)/i);
+  return m ? m[1].toLowerCase() : null;
 }
 
 /**

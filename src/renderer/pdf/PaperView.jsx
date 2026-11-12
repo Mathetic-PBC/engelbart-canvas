@@ -131,7 +131,7 @@ import { mentionAt, libMention, fileMention, fileMentionOf, noteHtml, noteInkHtm
 import { isFolderRow, folderRows, firstPick, parentRel } from '../model/rail.js';
 import { ERROR_INK, CARD_GROUND, cardCss, styleOf as styleDecl } from './card-look.js';
 import { cleanStyle, styleOfMark, LEGACY_PDF, groundOf, inkColor, noteType, answerType, highlightPaint, rgba } from '../../shared/annotation-style.cjs';
-import { sideSpace, deskGeom, placeOf, posOf, spaceBoxes, noteQuestion, askedByNote, turnsOf, shownAsks, keptMarks, runningLabel, textColumn, fitWidth, freeNoteWidth, noteScale, NOTE_FLOOR, HIDE_ROOM, FREE_MIN, FREE_FIT, EDGE_PAD, NOTE_W, NOTE_MIN, BOX_GAP, SIDE_GAP, POS_DY, PRESS_MOVE } from './canvas.js';
+import { sideSpace, deskGeom, placeOf, posOf, spaceBoxes, noteQuestion, noteAgent, askedByNote, turnsOf, shownAsks, keptMarks, runningLabel, textColumn, fitWidth, freeNoteWidth, noteScale, NOTE_FLOOR, HIDE_ROOM, FREE_MIN, FREE_FIT, EDGE_PAD, NOTE_W, NOTE_MIN, BOX_GAP, SIDE_GAP, POS_DY, PRESS_MOVE } from './canvas.js';
 import { fieldCaret } from '../workspace/caret.js';
 import { matchPassage } from '../../shared/passage-text.cjs';
 import { citationNumbers, citationSources, citationSourcesHtml, citationTip, openCitationRun, libraryName, streamingText, CITE_CSS } from '../model/cite.js';
@@ -2322,7 +2322,7 @@ export default class PaperView extends React.Component {
     const q = String(question || '').trim();
     if (!q || typeof this.props.onAsk !== 'function') return;
     this.flushSave(this.props.onMarksChange);
-    const ask = { markId: m.id, page, quote: passageOf(this.marks, m), note: m.note == null ? '' : m.note, question: q, turns: turnsOf(m) };
+    const ask = { markId: m.id, page, quote: passageOf(this.marks, m), note: m.note == null ? '' : m.note, question: q, turns: turnsOf(m), agent: noteAgent(m.note) || 'bart' }; // the exchange goes on with whom it began
     const g = this.geo[page], at = g && g.pageH ? (Number(m.y) * g.pageW) / g.pageH : null;
     void this.pageTextAround(page, m.text, at).then((pageText) => { if (typeof this.props.onAsk === 'function') this.props.onAsk({ ...ask, pageText }); });
   }
@@ -2808,7 +2808,7 @@ export default class PaperView extends React.Component {
     if (browse) return folderRows({ browse, listing: browse.listing, query: open.query.toLowerCase() });
     const bart = this.asksFrom(m) && !String((m && m.note) || '').slice(0, open.start).trim();
     // Zotero's row (MATH-65 build 2) is the documents' alone: a note mentions library items.
-    return (this.props.mentionItems(open.query.toLowerCase()) || []).filter((r) => r && ((r.kind === 'item' && r.row && r.row.id && !r.row.zotero) || (bart && r.kind === 'verb' && r.verb === 'bart')));
+    return (this.props.mentionItems(open.query.toLowerCase()) || []).filter((r) => r && ((r.kind === 'item' && r.row && r.row.id && !r.row.zotero) || (bart && r.kind === 'verb' && (r.verb === 'bart' || r.verb === 'create'))));
   }
   // Keys in a note's field: the menu's first while it is open (↑ ↓ move, Enter or Tab picks, Escape closes it alone),
   // then Enter in a highlight's note that starts with @bart asks (Shift+Enter is a new line), then Escape leaves the note.
@@ -2844,7 +2844,7 @@ export default class PaperView extends React.Component {
     m.note = ta.value;
     this.flushSave(this.props.onMarksChange);
     this.closeMention();
-    const ask = { markId: m.id, page, quote: passageOf(this.marks, m), note: m.note, question, turns: turnsOf(m) };
+    const ask = { markId: m.id, page, quote: passageOf(this.marks, m), note: m.note, question, turns: turnsOf(m), agent: noteAgent(m.note) || 'bart' };
     if (this.editing === m.id) this.editing = null;
     ta.blur();
     const g = this.geo[page], at = g && g.pageH ? (Number(m.y) * g.pageW) / g.pageH : null;
@@ -2874,7 +2874,7 @@ export default class PaperView extends React.Component {
     if (r && r.kind === 'back') { this.leaveFolder(); return; }
     if (r && r.kind === 'note') return;
     this.closeMention();
-    const bart = !!r && r.kind === 'verb' && r.verb === 'bart';
+    const bart = !!r && r.kind === 'verb' && (r.verb === 'bart' || r.verb === 'create');
     if (!open || !r || (!bart && (!r.row || !r.row.id))) return;
     const ta = this.find1(`textarea[data-mark="${open.markId}"]`), m = ((this.marks || {})[open.page] || []).find((x) => x.id === open.markId);
     if (!ta || !m) return;
@@ -2882,7 +2882,7 @@ export default class PaperView extends React.Component {
     const end = ta.selectionStart, found = mentionAt(ta.value, end), start = found ? found.start : open.start;
     if (start > end) return;
     if (bart) {
-      ta.setRangeText('@Bart ', start, end, 'end');
+      ta.setRangeText(r.verb === 'create' ? '@Create ' : '@Bart ', start, end, 'end');
       if (ta.value.charAt(ta.selectionEnd) === ' ') ta.setRangeText('', ta.selectionEnd, ta.selectionEnd + 1, 'end');
       m.note = ta.value;
       this.inkNote(ta);

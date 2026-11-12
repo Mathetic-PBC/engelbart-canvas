@@ -873,8 +873,8 @@ function registerEngelbartIpc({ curius = null, ipcMain, trustedHandler, store, o
       const agent = value.agent == null ? 'bart' : value.agent;
       if (!['bart', 'brainstorm', 'discover', 'create'].includes(agent)) throw new TypeError('agent must be bart, brainstorm, discover or create');
       const ref = docRef(value.ref);
-      // A highlight's note asks @bart alone (MATH-27), with the passage it is on.
-      if (ref.kind === 'mark' && agent !== 'bart') throw new TypeError('a highlight asks @bart');
+      // A highlight's note asks @bart (MATH-27) or, since 2026-11-11, @create, with the passage it is on.
+      if (ref.kind === 'mark' && agent !== 'bart' && agent !== 'create') throw new TypeError('a highlight asks @bart or @create');
       const projectId = str(pid, 'project id', 64);
       // `stage`: the pdf or web page in front in the Stage, which @bart alone is shown (MATH-27); the others' context stays as it was.
       const stage = agent === 'bart' ? stageInput(value.stage) : null;

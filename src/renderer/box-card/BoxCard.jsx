@@ -250,7 +250,7 @@ ${cardCss('[data-thread]')}
 /** The note at the popup's top, as the page draws it: a leading @bart in blue in the note's own type (not the document's
  *  sans label), the rest in its ink. */
 function ThreadNote({ note, look }) {
-  const m = String(note || '').match(/^(\s*)(@bart)(?=\s|$)/i);
+  const m = String(note || '').match(/^(\s*)(@(?:bart|create))(?=\s|$)/i);
   return (
     <div data-thread-note="1" style={{ flex: 'none', ...look, whiteSpace: 'pre-wrap', overflowWrap: 'break-word' }}>
       {m ? <><span style={{ color: '#0070f3' }}>{m[2]}</span>{shownMentions(String(note).slice(m[0].length))}</> : shownMentions(note)}

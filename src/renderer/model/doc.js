@@ -846,7 +846,8 @@ export function inlineHtml(text, opts) {
 // the document's font. With `opts.agents` it is a piece of its own (any space before it another), so the pieces still
 // match the shown note's child nodes. The only agent a note asks is Bart (PaperView mentionList).
 const LIB_SPLIT = /(@\[[^\]\n]+\]\(lib:[\w-]+(?::[\w.~%/-]+)?\))/;
-export const NOTE_AGENT_RE = /^(\s*)(@bart)(?=\s|$)/i;
+// @create too since 2026-11-11 (Hudson: "for @mentioning in annotation it should still have the presets like @create and @bart").
+export const NOTE_AGENT_RE = /^(\s*)(@(?:bart|create))(?=\s|$)/i;
 export const noteParts = (text, opts) => {
   const s = String(text ?? ''), lead = opts && opts.agents ? s.match(NOTE_AGENT_RE) : null;
   if (!lead) return s.split(LIB_SPLIT).filter(Boolean);

@@ -212,10 +212,12 @@ const THREAD_MIN_H = 160;
 const THREAD_SETTLE_MS = 400; // the popup's own opening can blur it once: a blur this soon after does not close it
 /** What a note asks Bart: the words after a leading @bart, or null for a note that asks nothing (pdf/canvas.js noteQuestion). */
 function bartQuestion(note) {
-  const m = String(note == null ? '' : note).match(/^\s*@bart(?=\s|$)([\s\S]*)$/i);
+  const m = String(note == null ? '' : note).match(/^\s*@(?:bart|create)(?=\s|$)([\s\S]*)$/i);
   const question = m ? m[1].trim() : '';
   return question || null;
 }
+/** Which agent a note asks: 'create' when it starts with @create (2026-11-11), else 'bart'. */
+const agentOfNote = (note) => (/^\s*@create(?=\s|$)/i.test(String(note == null ? '' : note)) ? 'create' : 'bart');
 const CARD_MAX_H = 1600;
 // Whether the card is hidden while the page scrolls and shown again where the box is once it stops (the page says when:
 // page-preload.cjs SCROLL_END_MS). Off: it follows. Measured on GitHub and Wikipedia (2026-10-07, a 240px wheel scroll
@@ -1356,7 +1358,7 @@ function createBrowserViews({ electron, getWindow, send, appName, fileRoot, onLa
     if (!m || BOX.isBox(m) || !m.quote || typeof m.quote.exact !== 'string' || entries.get(id) !== entry || contents.isDestroyed() || contents.getURL() !== url) return;
     const turns = cardAsks(m.asks).slice(-40).map((a) => ({ question: a.question, answer: a.answer }));
     const pageText = typeof value.pageText === 'string' ? value.pageText.slice(0, MAX_PAGE_TEXT) : '';
-    send('browser:box-ask', { tab: id, markId: m.id, url, title: contents.getTitle(), question, note: note != null ? note : String(m.note || ''), turns, quote: m.quote.exact, pageText });
+    send('browser:box-ask', { tab: id, markId: m.id, url, title: contents.getTitle(), question, note: note != null ? note : String(m.note || ''), agent: agentOfNote(note != null ? note : m.note), turns, quote: m.quote.exact, pageText });
   }
   /** A highlight removed in its page (Backspace on it in focus): out of the page's ink, kept for ⌘Z. → whether it was. */
   async function removeHighlight(id, markId) {
@@ -1514,7 +1516,7 @@ function createBrowserViews({ electron, getWindow, send, appName, fileRoot, onLa
     // next question on the same passage, asked as the note's own @bart is (askFromPage)
     if (!BOX.isBox(m)) {
       if (card.mode !== 'thread' || !m.quote || typeof m.quote.exact !== 'string') return;
-      send('browser:box-ask', { tab, markId, url, title: contents.getTitle(), question, note: String(m.note || ''), turns, quote: m.quote.exact, pageText: '' });
+      send('browser:box-ask', { tab, markId, url, title: contents.getTitle(), question, note: String(m.note || ''), agent: agentOfNote(m.note), turns, quote: m.quote.exact, pageText: '' });
       return;
     }
     const note = card.note && card.note.markId === markId ? card.note.text : String(m.note || '');
