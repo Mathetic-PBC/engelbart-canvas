@@ -1382,6 +1382,14 @@ if (!hasSingleInstanceLock) {
       onChange: (status) => sendToWindow('engelbart:curius', status),
       log: (...args) => console.warn(...args),
     });
+    // A checkout started by `npm run dev:real` (ENGELBART_OWN_COOKIES=1) takes the installed app's Stage sign-ins, once
+    // (./browser/own-cookies.cjs): its own cookie store is apart from the package's, and every site asked to be signed
+    // in to again. macOS asks to allow the app's key the first time. Only counts are logged.
+    if (!app.isPackaged && process.platform === 'darwin' && process.env.ENGELBART_OWN_COOKIES === '1') {
+      void require('./browser/own-cookies.cjs').bringOwnCookies({ userDataDir: app.getPath('userData'), getSession: () => electronSession.fromPartition(BROWSER_PARTITION) })
+        .then((got) => { if (got.status !== 'before') console.log(`[engelbart] the installed app's Stage sign-ins: ${got.status}, ${got.imported} brought, ${got.skipped} left`); })
+        .catch((error) => console.warn(`[engelbart] the installed app's Stage sign-ins were not brought: ${error.message}`));
+    }
     // what Curius was not sent before (a call that failed, a launch without the network) goes a while after launch
     setTimeout(() => { if (curius) void curius.sweep().catch(() => {}); }, 20000).unref();
     registerEngelbartIpc({

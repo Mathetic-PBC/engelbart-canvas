@@ -677,3 +677,37 @@ test('an uninstalled browser is never asked about: its install answer is waited 
   assert.ok(settledAsked.includes('com.brave.Browser'));
   assert.equal(await importer.ready('firefox'), true);
 });
+
+test('a checkout takes the installed app\'s Stage sign-ins once: live cookies set, Google\'s bound ones and what it already holds left, no value in the answer', async () => {
+  const { bringOwnCookies, KEYCHAIN, MARK } = require('../src/main/browser/own-cookies.cjs');
+  const userDataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'own-cookies-'));
+  makeChromiumDb(path.join(userDataDir, 'Partitions', 'browser', 'Cookies'), 24, [
+    { host: 'curius.app', name: 'jwt', value: 'secret-jwt' },
+    { host: '.google.com', name: 'SID', value: 'secret-sid', secure: true },
+    { host: '.google.com', name: 'SIDCC', value: 'bound', secure: true }, // bound to the browser that made it
+    { host: '.github.com', name: 'user_session', value: 'old-one', secure: true }, // the checkout has a newer one
+    { host: 'gone.example', name: 'x', value: 'expired', expiresUtc: unixToChrome(1000) },
+  ]);
+  const set = [], asked = [];
+  let flushed = 0;
+  const session = { cookies: {
+    get: async () => [{ name: 'user_session', domain: '.github.com', path: '/' }],
+    set: async (details) => { set.push(details); },
+    flushStore: async () => { flushed += 1; },
+  } };
+  const keychain = async (service) => { asked.push(service); return PASSWORD; };
+  const first = await bringOwnCookies({ userDataDir, getSession: () => session, keychain });
+  assert.deepEqual(first, { status: 'done', imported: 2, skipped: 2 });
+  assert.deepEqual(asked, [KEYCHAIN]);
+  assert.deepEqual(set.map((c) => [c.name, c.value, c.domain || null]).sort(), [['SID', 'secret-sid', '.google.com'], ['jwt', 'secret-jwt', null]]);
+  assert.equal(flushed, 1);
+  const mark = fs.readFileSync(path.join(userDataDir, MARK), 'utf8');
+  assert.ok(!/secret|bound|old-one/.test(mark + JSON.stringify(first)), 'no cookie value in the file or the answer');
+  assert.deepEqual(await bringOwnCookies({ userDataDir, getSession: () => session, keychain }), { status: 'before', imported: 0, skipped: 0 }, 'once');
+  assert.equal(asked.length, 1, 'the Keychain is not asked again');
+  const denied = fs.mkdtempSync(path.join(os.tmpdir(), 'own-cookies-'));
+  makeChromiumDb(path.join(denied, 'Partitions', 'browser', 'Cookies'), 24, [{ host: 'curius.app', name: 'jwt', value: 'x' }]);
+  assert.deepEqual(await bringOwnCookies({ userDataDir: denied, getSession: () => session, keychain: async () => { throw Object.assign(new Error('no'), { denied: true }); } }), { status: 'denied', imported: 0, skipped: 0 });
+  assert.equal(fs.existsSync(path.join(denied, MARK)), false, 'refused: asked again at the next launch');
+  assert.deepEqual(await bringOwnCookies({ userDataDir: fs.mkdtempSync(path.join(os.tmpdir(), 'own-cookies-')), getSession: () => session, keychain }), { status: 'none', imported: 0, skipped: 0 });
+});

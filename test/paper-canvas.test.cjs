@@ -245,3 +245,13 @@ test('textColumn: the text runs\' left and right edges, a stray run in the margi
   assert.equal(textColumn([0.1, 0.2], [0.8, 0.9]), null, 'too few runs to tell');
   assert.equal(textColumn([], []), null);
 });
+
+test('importedInto: the first thing brought into a document goes under a new "# Imported" heading at its end; the next ones under the one before, in that section', async () => {
+  const { importedInto } = await load();
+  assert.equal(importedInto('', ['@chat q', 'bart> a']), '# Imported\n\n@chat q\nbart> a\n');
+  assert.equal(importedInto('# Notes\n\nmine\n\n', ['one']), '# Notes\n\nmine\n\n# Imported\n\none\n', 'another heading there already: a new one all the same');
+  const twice = importedInto(importedInto('text', ['one']), ['two']);
+  assert.equal(twice, 'text\n\n# Imported\n\none\n\ntwo\n', 'the second under the first, one heading');
+  assert.equal(importedInto('# Imported\n\none\n\n# Later\n\nmine', ['two']), '# Imported\n\none\n\ntwo\n\n# Later\n\nmine\n', 'inside its section, before the next heading');
+  assert.equal(importedInto('## Imported things\n\nx', ['one']), '## Imported things\n\nx\n\n# Imported\n\none\n', 'only the heading itself counts');
+});

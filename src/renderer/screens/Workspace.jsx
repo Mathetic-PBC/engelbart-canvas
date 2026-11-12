@@ -38,7 +38,7 @@ import DocFind from '../workspace/DocFind.jsx';
 import { addDropped } from '../model/drop.js';
 import { addOrFind } from '../model/add-or-find.js';
 import { createDocSync } from '../model/doc-sync.js';
-import { askEntry, answerOf, continueLines, runningBack } from '../pdf/canvas.js';
+import { askEntry, answerOf, continueLines, importedInto, runningBack } from '../pdf/canvas.js';
 import { buildRequestOf } from '../../main/bart/question.cjs';
 import ProjectPostIts from '../post-its/ProjectPostIts.jsx';
 import BuildPanel from '../workspace/BuildPanel.jsx';
@@ -1978,8 +1978,7 @@ export default function Workspace({ tree, library, initialWorkspaceId, initialTa
     const key = here.key, ref = here.ref;
     try {
       const held = docsRef.current[key] !== undefined ? docsRef.current[key] : await api.readDoc(project.id, ref);
-      const body = String(held || '').replace(/\n+$/, '');
-      changeDoc(key, ref, `${body ? `${body}\n\n` : ''}${continueLines({ quote, question, answer, foot, paper, page }).join('\n')}\n`);
+      changeDoc(key, ref, importedInto(held, continueLines({ quote, question, answer, foot, paper, page }))); // under "# Imported
       if (here !== front) showWs();
       if (paper && paper.rowId && !inRail(paper.rowId)) await linkIds([paper.rowId]);
     } catch (error) {

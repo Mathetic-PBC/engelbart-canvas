@@ -201,6 +201,28 @@ export function continueLines({ quote, question, answer, foot, paper = {}, page 
 }
 
 /**
+ * A document with `lines` (continueLines) brought into it under a `# Imported` heading (Hudson, 2026-11-11: "add this
+ * # Imported header when the first thing is imported to a project or note. even if a header already exists but nothing
+ * has been imported before create a new one. for i>1 import, add below the one above it under # Imported"). The first
+ * time, the heading is written at the document's end, whatever headings it has, and the lines under it. After that the
+ * lines go at the end of what is under that heading: before the next heading of its level, else at the document's end.
+ */
+export function importedInto(text, lines) {
+  const body = String(text || '').replace(/\n+$/, '');
+  const add = (Array.isArray(lines) ? lines : [String(lines || '')]).join('\n');
+  const rows = body ? body.split('\n') : [];
+  let at = -1;
+  for (let i = rows.length - 1; i >= 0; i -= 1) if (/^# Imported\s*$/.test(rows[i])) { at = i; break; }
+  if (at < 0) return `${body ? `${body}\n\n` : ''}# Imported\n\n${add}\n`;
+  let end = rows.length;
+  for (let i = at + 1; i < rows.length; i += 1) if (/^# \S/.test(rows[i])) { end = i; break; }
+  let last = end;
+  while (last > at + 1 && !rows[last - 1].trim()) last -= 1; // the blank lines its section ends with
+  const before = rows.slice(0, last).join('\n'), after = rows.slice(end).join('\n');
+  return `${before}\n\n${add}\n${after ? `\n${after}\n` : ''}`;
+}
+
+/**
  * Whether an answer's question is what its note asks now (one card, 2026-10-06): the note's question after @bart, or the
  * note itself, the same words give or take spacing. Its grey header is shown only when not: an earlier question of the
  * thread. A question that is empty has nothing to show either.

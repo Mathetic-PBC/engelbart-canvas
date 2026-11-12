@@ -48,4 +48,6 @@ trap 'kill $WATCH 2>/dev/null; rm -f "$SNAPSHOT"' EXIT INT TERM
 RESTORE=''; [ -f "$SNAPSHOT" ] && RESTORE="$SNAPSHOT"
 # every window comes back full screen, each in a Space of its own (the installed app's state.json does not say which were);
 # the app restores the snapshot's terminals once (or its own record, when that is newer) and deletes the file
-ENGELBART_FULLSCREEN_WINDOWS=1 ENGELBART_RESTORE_TERMINALS="$RESTORE" ./node_modules/.bin/electron .
+# ENGELBART_OWN_COOKIES=1: once, the installed app's Stage sign-ins are brought into this checkout's (own-cookies.cjs;
+# macOS asks to allow "Engelbart Safe Storage" the first time)
+ENGELBART_FULLSCREEN_WINDOWS=1 ENGELBART_OWN_COOKIES=1 ENGELBART_RESTORE_TERMINALS="$RESTORE" ./node_modules/.bin/electron .
