@@ -386,6 +386,19 @@ app.whenReady().then(async () => {
     await pause(500);
     const free = listOf(lightUrl).find((m) => m.spot);
     await shot(light.wc, 'light-free-note', { kept: free && { spot: free.spot, note: free.note, quote: free.quote || null } });
+    // a note with no passage asks too (2026-11-12): `@` there offers Bart and Create, and Enter after @bart asks about the page
+    const spotAsks = told.filter(([c]) => c === 'browser:box-ask').length;
+    await click(light.wc, 950, 150); // the empty margin right of the text
+    await pause(250);
+    await type(light.wc, '@');
+    await pause(500);
+    await shot(light.wc, 'light-spot-mention');
+    await type(light.wc, 'bart what is this page about');
+    await pause(300);
+    await press(light.wc, 'Enter');
+    await until(() => told.filter(([c]) => c === 'browser:box-ask').length > spotAsks, 'the note with no passage asked').catch(() => null);
+    const spotAsk = told.filter(([c]) => c === 'browser:box-ask').slice(spotAsks).pop();
+    await shot(light.wc, 'light-spot-asked', { asked: spotAsk ? { question: spotAsk[1].question, note: spotAsk[1].note, agent: spotAsk[1].agent, quote: spotAsk[1].quote, pageText: spotAsk[1].pageText.length, pageTextStart: spotAsk[1].pageText.slice(0, 80) } : null });
     // a checkbox in a note
     ink.set(lightUrl, listOf(lightUrl).map((m) => (m.id === 'old-1' ? { ...m, note: 'todo\n- [] Ask Ada\n- [x] done' } : m)));
     // zoom (2026-11-11): the menu's command, the page's own keys, and a pinch (Ctrl + the wheel); the notes follow

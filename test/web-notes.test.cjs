@@ -233,7 +233,7 @@ test('shapes main takes from a page and gives it', () => {
   assert.deepEqual(VIEWS.patchInput({ id: 'h-1', note: 'hi' }), { id: 'h-1', patch: { note: 'hi' } });
   assert.deepEqual(VIEWS.patchInput({ id: 'h-1', pos: { x: -12.4, y: 30 }, w: 300.2 }), { id: 'h-1', patch: { pos: { x: -12, y: 30 }, w: 300 } });
   assert.deepEqual(VIEWS.patchInput({ id: 'h-1', pos: null }), { id: 'h-1', patch: { pos: null } }, 'back to its own place');
-  for (const bad of [null, {}, { id: 'h-1' }, { id: 'bad id!', note: 'x' }, { id: 'h-1', note: 3 }, { id: 'h-1', note: 'x'.repeat(20001) }, { id: 'h-1', pos: { x: 'a', y: 1 } }, { id: 'h-1', w: 5 }, { id: 'h-1', w: 1e6 }]) assert.equal(VIEWS.patchInput(bad), null, JSON.stringify(bad));
+  for (const bad of [null, {}, { id: 'h-1' }, { id: 'bad id!', note: 'x' }, { id: 'h-1', note: 3 }, { id: 'h-1', note: 'x'.repeat(200001) }, { id: 'h-1', pos: { x: 'a', y: 1 } }, { id: 'h-1', w: 5 }, { id: 'h-1', w: 1e6 }]) assert.equal(VIEWS.patchInput(bad), null, JSON.stringify(bad));
   assert.deepEqual(VIEWS.sectionsInput(null), []);
   assert.deepEqual(VIEWS.sectionsInput([{ label: 'Intro', find: 'In the beginning', to: 'Methods' }, { find: 'Results' }]), [{ label: 'Intro', find: 'In the beginning', to: 'Methods' }, { label: '', find: 'Results', to: '' }]);
   for (const bad of ['x', [{ find: '' }], [{ find: 3 }], [{ find: 'a', to: 4 }], Array.from({ length: 101 }, () => ({ find: 'a' }))]) assert.throws(() => VIEWS.sectionsInput(bad), TypeError);
@@ -397,6 +397,18 @@ test('@bart from a note: the note saved first, then asked through the Stage as a
   say(PAGE.CHANNELS.ask, { id: 'nope', question: 'why' });
   await settle(); await settle();
   assert.equal(told.filter(([c]) => c === 'browser:box-ask').length, 0);
+});
+
+test('a note with no passage asks too (2026-11-12): @bart or @create from where it was typed, no quote, the page\'s words near it', async () => {
+  const { handle, say, told } = setup();
+  await handle(PAGE.CHANNELS.keep, { spot: { x: 900, y: 400, vw: 1400, room: 300 }, note: '@' });
+  say(PAGE.CHANNELS.ask, { id: 'h-1', question: 'a summary of this page', note: '@create a summary of this page', pageText: 'The words nearest the note' });
+  for (let i = 0; i < 50 && !told.some(([c]) => c === 'browser:box-ask'); i += 1) await settle();
+  assert.deepEqual(told.find(([c]) => c === 'browser:box-ask')[1], { tab: 'a', markId: 'h-1', url: URL_A, title: 'Title', question: 'a summary of this page', note: '@create a summary of this page', agent: 'create', turns: [], quote: '', pageText: 'The words nearest the note' });
+  // Bart is told there is no passage: no empty <quote>, and the note is said to be on the page
+  const { highlightBlock } = require('../src/main/bart/context.cjs');
+  const block = highlightBlock({ source: 'web', name: 'Title', address: URL_A }, null, { quote: '', note: '@bart why', pageText: 'near' });
+  assert.match(block, /^<highlight source="web" title="Title" address="[^"]+" passage="none">\n<note>\n@bart why\n<\/note>\n<page_text>\nnear\n<\/page_text>\n<\/highlight>$/);
 });
 
 test('what Bart is doing goes to every page (its notes say it, in the wave); a mark whose run ended is read again and given to its page', async () => {

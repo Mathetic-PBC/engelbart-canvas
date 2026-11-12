@@ -213,7 +213,8 @@ test('webMarksOf reads the "web" list alone, marksOf the pages alone; webStageBl
   assert.equal(webStageBlock({ ...page, annotations: '' }, {}), '<stage source="web" title="An  essay " address="https://example.org/e" highlights="0"/>');
   // too many for the budget: the noted ones first, <more> says how many were left out
   const many = { [WEB]: Array.from({ length: 30 }, (_, i) => webMark(`m${i}`, `${i} `.padEnd(560, 'x'), i === 29 ? { note: 'the last one, noted' } : {})) };
-  const cut = webStageBlock(page, many);
+  assert.ok(!webStageBlock(page, many).includes('<more'), 'a page\'s 30 marks all go now (2026-11-12: 6,000 characters kept 11 of them)');
+  const cut = webStageBlock(page, many, 6000);
   assert.ok(cut.length <= 6000 && cut.includes('the last one, noted') && /<more n="\d+"\/>\n<\/stage>$/.test(cut));
   const mentioned = mentionedBlock([
     { name: 'A paper', where: '/a.pdf', annotations: '/ink/a.json', ink: { 1: [pdfMark('a1', 'paper text')] } },

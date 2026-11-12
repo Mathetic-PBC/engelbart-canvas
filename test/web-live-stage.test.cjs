@@ -170,8 +170,9 @@ test('selection answers main refuses: another tab, a subframe, a wrong nonce, ba
   assert.equal(await ask((nonce) => reply({ sender: a, senderFrame: { frameTreeNodeId: 999 } }, { nonce, quote: good })), null, 'a subframe');
   assert.equal(await ask((nonce) => reply(fromMain(a), { nonce: `${nonce}x`, quote: good })), null, 'a wrong nonce');
   assert.equal(await ask((nonce) => reply(fromMain(a), { nonce, quote: { exact: 'x'.repeat(PAGE.MAX_EXACT + 1) } })), null, 'too long a passage');
-  const cut = await ask((nonce) => reply(fromMain(a), { nonce, quote: good, pageText: 'p'.repeat(100000) }));
-  assert.ok(cut.pageText.length < 20000, 'page text is cut');
+  const most = 2 * PAGE.PAGE_TEXT + 2 * PAGE.MAX_EXACT; // views.cjs MAX_PAGE_TEXT
+  const cut = await ask((nonce) => reply(fromMain(a), { nonce, quote: good, pageText: 'p'.repeat(most + 50000) }));
+  assert.equal(cut.pageText.length, most, 'page text is cut');
   assert.deepEqual(selectionInput({ quote: good, pageText: 7 }), { quote: good, pageText: '' });
   for (const bad of [null, 'x', [], { quote: null }, { quote: { exact: '  ' } }]) assert.equal(selectionInput(bad), null);
 });

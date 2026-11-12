@@ -5,7 +5,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { createCurius, syncable, commentOf, textOf } = require('../src/main/curius/curius.cjs');
+const { createCurius, syncable, commentOf, textOf, paperMarks, bareNote } = require('../src/main/curius/curius.cjs');
 const settings = require('../src/main/store/annotation-settings.cjs');
 
 function server() {
@@ -21,11 +21,12 @@ function server() {
     if (at.pathname === '/api/links/url') return answer(200, { link: links.get(body.url) || null });
     if (at.pathname === '/api/links' && init.method === 'POST' && !(body.link && body.link.link && body.link.title && body.link.snippet && body.link.doc)) return answer(400, { error: 'A valid link object must be provided' });
     if (at.pathname === '/api/links' && init.method === 'POST') { const link = { id: nextLink++, link: body.link.link, title: body.link.title, highlights: [] }; links.set(link.link, link); return answer(200, { link }); }
-    const m = at.pathname.match(/^\/api\/links\/(\d+)\/(highlights|highlight\/comment)$/);
+    const m = at.pathname.match(/^\/api\/links\/(\d+)\/(highlights|highlight\/comment|comment)$/);
     const link = m && [...links.values()].find((l) => String(l.id) === m[1]);
     if (!link) return answer(404, { error: 'not found' });
     if (m[2] === 'highlights' && init.method === 'POST') { link.highlights.push({ id: nextHighlight++, highlight: body.highlight.highlightText, leftContext: body.highlight.leftContext, rightContext: body.highlight.rightContext, comment: null }); return answer(200, {}); }
     if (m[2] === 'highlights' && init.method === 'DELETE') { link.highlights = link.highlights.filter((h) => h.highlight !== body.highlightText); return answer(200, {}); }
+    if (m[2] === 'comment' && init.method === 'PUT') { link.comment = body.commentText ? { text: body.commentText } : null; return answer(200, {}); }
     if (m[2] === 'highlight/comment') { const h = link.highlights.find((x) => x.id === body.highlightId); if (!h) return answer(404, { error: 'no highlight' }); h.comment = body.commentText; return answer(200, {}); }
     return answer(404, { error: 'not found' });
   };
@@ -147,4 +148,85 @@ test('a page saved to Curius goes with its words: the page\'s own when a tab sho
   const sent = srv.calls.filter((c) => c.path === '/api/links' && c.method === 'POST').map((c) => c.body.link);
   assert.deepEqual(sent.map((l) => [l.title, l.snippet, l.doc, l.classify]), [['Essay', 'The whole page, as drawn.', 'The whole page, as drawn.', false], ['https://example.com/other', 'before other words after', 'before other words after', false]]);
   assert.equal((await curius.status()).error, '');
+});
+
+// 2026-11-12: "Some of my annotations aren't getting in" and "the retrospective isn't working".
+const PDF1 = 'https://arxiv.org/pdf/2401.00001';
+const hl = (id, text, note = null) => ({ id, rects: [{ x: 0.1, y: 0.2, w: 0.5, h: 0.02 }], y: 0.2, text, note });
+const free = (id, note) => ({ id, rects: [], y: 0.4, text: '', note, pos: { x: 0.1, y: 0.4 } });
+
+test('a pdf\'s ink as Curius is sent it: highlights with words one line each, notes with no highlight, in page order; boxes and empty marks left out', () => {
+  const ink = { 2: [hl('b', 'second\npage  words', 'why'), free('n', 'a thought')], 1: [hl('a', 'first page'), { id: 'e', rects: [], text: '', note: '  ' }, { id: 'x', box: { x: 0 }, text: 'in a box' }], web: [mark('w', 'not a pdf mark')] };
+  assert.deepEqual(paperMarks(ink), [{ id: 'a', quote: { exact: 'first page', prefix: '', suffix: '' }, note: '' }, { id: 'b', quote: { exact: 'second page words', prefix: '', suffix: '' }, note: 'why' }, { id: 'n', note: 'a thought' }]);
+  assert.deepEqual(paperMarks(null), []);
+  assert.equal(bareNote({ id: 'n', note: 'a thought' }), true);
+  assert.equal(bareNote({ id: 'n', note: '@bart what is this' }), false, 'a question to an agent is not a comment');
+  assert.equal(bareNote(mark('m', 'words', 'note')), false);
+});
+
+test('retrospectively takes the pdfs too: every pdf with an address has its highlights and notes sent, a note of any length whole', async () => {
+  const long = 'x'.repeat(30000), passage = 'p '.repeat(6000).trim();
+  const past = async () => [
+    { url: URL1, title: 'Essay', marks: [mark('w1', 'web words', 'web note')] },
+    { url: PDF1, title: 'A paper', whole: true, marks: paperMarks({ 1: [hl('p1', 'pdf words', long)], 3: [hl('p2', passage)] }) },
+  ];
+  const { srv, connect, curius } = make({ past });
+  await connect('all');
+  const paper = srv.links.get(PDF1);
+  assert.ok(paper, 'the pdf\'s address is a link there');
+  assert.deepEqual(paper.highlights.map((h) => [h.highlight, h.comment]), [['pdf words', long], [passage, null]], 'nothing cut');
+  assert.equal(srv.links.get(URL1).highlights.length, 1);
+  assert.equal((await curius.status()).sent, 3);
+});
+
+test('a pdf saved: new highlights go, a changed note goes, a highlight gone from the ink is removed there; a web page\'s marks at the same address are not touched', async () => {
+  const { srv, connect, curius } = make();
+  await connect('all');
+  curius.paper(PDF1, { 1: [hl('p1', 'one'), hl('p2', 'two', 'first')] }, 'A paper');
+  curius.paper(PDF1, { 1: [hl('p1', 'one'), hl('p2', 'two', 'first words')] }, 'A paper'); // saved again as the note is typed: goes once
+  await curius.idle();
+  const link = srv.links.get(PDF1);
+  assert.deepEqual(link.highlights.map((h) => [h.highlight, h.comment]), [['one', null], ['two', 'first words']]);
+  assert.equal(srv.calls.filter((c) => c.method === 'POST' && /highlights$/.test(c.path)).length, 2);
+  await curius.markChanged(PDF1, mark('w9', 'a web mark here'), 'A paper');
+  curius.paper(PDF1, { 1: [hl('p2', 'two', 'first words')] }, 'A paper');
+  await curius.idle();
+  assert.deepEqual(link.highlights.map((h) => h.highlight), ['two', 'a web mark here']);
+  curius.paper('file:///Users/x/a.pdf', { 1: [hl('z', 'local')] }, 'Local');
+  await curius.idle();
+  assert.equal(srv.links.size, 1, 'a pdf with no address on the web stays here');
+});
+
+test('notes with no passage are the page\'s own comment on Curius: together, under what was written there, changed and removed with them', async () => {
+  const { srv, connect, curius } = make();
+  await connect('all');
+  await curius.markChanged(URL1, mark('m1', 'words'), 'Essay');
+  srv.links.get(URL1).comment = { text: 'written on Curius' };
+  const spot = (id, note) => ({ id, spot: { x: 10, y: 20, vw: 1000 }, note, at: '2026-11-12T08:00:00.000Z' });
+  await curius.markChanged(URL1, spot('s1', 'a long thought'), 'Essay');
+  await curius.markChanged(URL1, spot('s2', 'another'), 'Essay');
+  assert.equal(srv.links.get(URL1).comment.text, 'written on Curius\n\na long thought\n\nanother');
+  await curius.markChanged(URL1, spot('s1', '@bart what is this page'), 'Essay'); // now a question: not a comment
+  assert.equal(srv.links.get(URL1).comment.text, 'written on Curius\n\nanother');
+  await curius.markRemoved(URL1, 's2');
+  assert.equal(srv.links.get(URL1).comment.text, 'written on Curius');
+  // a pdf's free notes the same way, and a page opened with notes from before
+  curius.paper(PDF1, { 2: [free('f1', 'on the pdf')] }, 'A paper');
+  await curius.idle();
+  assert.equal(srv.links.get(PDF1).comment.text, 'on the pdf');
+  const other = 'https://example.com/other';
+  await curius.seen(other, [spot('o1', 'kept before')], 'Other');
+  assert.equal(srv.links.get(other).comment.text, 'kept before');
+  const puts = srv.calls.filter((c) => c.method === 'PUT' && /\/comment$/.test(c.path) && !/highlight/.test(c.path)).length;
+  await curius.seen(other, [spot('o1', 'kept before')], 'Other');
+  assert.equal(srv.calls.filter((c) => c.method === 'PUT' && /\/comment$/.test(c.path) && !/highlight/.test(c.path)).length, puts, 'sent once');
+});
+
+test('skip: a pdf\'s highlights from before connecting stay here, also when its ink is saved again', async () => {
+  const past = async () => [{ url: PDF1, title: 'A paper', whole: true, marks: paperMarks({ 1: [hl('p1', 'old words')] }) }];
+  const { srv, connect, curius } = make({ past });
+  await connect('none');
+  curius.paper(PDF1, { 1: [hl('p1', 'old words'), hl('p2', 'new words')] }, 'A paper');
+  await curius.idle();
+  assert.deepEqual(srv.links.get(PDF1).highlights.map((h) => h.highlight), ['new words']);
 });

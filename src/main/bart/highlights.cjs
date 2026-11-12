@@ -19,13 +19,19 @@ const path = require('node:path');
 const { WEB } = require('../../shared/mark-answers.cjs');
 const { isBox, CROP_RE } = require('../browser/boxes.cjs');
 
-const QUOTE_MAX = 600; // a mark may hold whole pages (a selection across them)
+// 2026-11-12 (Hudson: "Some of my annotations aren't getting in, is there a character limit? if so get rid of it"): the
+// page in front had 30 marks and its <stage> held 11 of them, the rest a <more n="19"/>: the budget was 6,000 characters
+// (14,000 for the mentioned papers), a passage was cut past 600 and a note past 1,500. What the person marked and wrote
+// now goes whole (a passage or a note is cut only past what a mark may hold at all), and the budgets are what a long
+// paper's whole ink comes to, far past any he has: about 20,000 tokens each at most. An answer of Bart's own stays cut
+// in the middle: it is its earlier words, and the annotations file's path is there to read it whole.
+const QUOTE_MAX = 20000; // a mark may hold whole pages (a selection across them)
 const ANSWER_MAX = 1500;
-const NOTE_MAX = 1500;
-const QUESTION_MAX = 600;
+const NOTE_MAX = 20000;
+const QUESTION_MAX = 2000;
 const BOX_TEXT_MAX = 2000; // what a box keeps (boxes.cjs TEXT_MAX)
-const STAGE_BUDGET = 6000;
-const MENTIONED_BUDGET = 14000;
+const STAGE_BUDGET = 80000;
+const MENTIONED_BUDGET = 80000;
 const MORE_ROOM = '<more n="000000"/>\n'.length; // kept free in a paper for the line that says how many were left out
 
 const attrOf = (value, max) => String(value == null ? '' : value).replace(/[<>"\n\r]/g, ' ').slice(0, max);

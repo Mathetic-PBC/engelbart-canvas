@@ -330,7 +330,7 @@ test('a highlight\'s note starting with @bart shows the label, both shown and in
   assert.match(ink.innerHTML, / why\? see @\[P\]\(lib:x\)$/, 'kept as typed while typing');
   ta.value = 'no agent'; ta.oninput();
   assert.equal(ink.innerHTML, 'no agent');
-  // A free note asks no one: no backdrop, no label.
+  // A free note asks too (2026-11-12): its @bart is the label as a highlight's is.
   const free = await viewer({ 1: [{ id: 'f', rects: [], side: null, y: 0.5, note: '@bart hi', text: '', pos: { x: 0.1, y: 0.5 } }] }, { onOpenMention() {}, onAsk() {} });
-  assert.doesNotMatch(free.s.notes.querySelector('[data-note-view="f"]').innerHTML, /data-agent/);
+  assert.match(free.s.notes.querySelector('[data-note-view="f"]').innerHTML, /data-agent="bart"/);
 });

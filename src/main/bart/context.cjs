@@ -223,6 +223,8 @@ function highlightBlock(paper, page, { quote = '', note = '', pageText = '', box
   const what = box
     ? `<box${box.crop ? ` crop="${attrOf(box.crop, 4096)}"` : ''}>\n<text>\n${String(box.text || '').trim()}\n</text>\n</box>`
     : `<quote>\n${String(quote).trim()}\n</quote>`;
+  // a note typed at an empty place (2026-11-12): no passage, so no <quote>; <page_text> is the page's words nearest it
+  if (!box && !String(quote).trim()) return `<highlight ${on} passage="none">\n<note>\n${String(note).trim()}\n</note>\n${around ? `<page_text>\n${around}\n</page_text>\n` : ''}</highlight>`;
   return `<highlight ${on}>\n${what}\n<note>\n${String(note).trim()}\n</note>\n${around ? `<page_text>\n${around}\n</page_text>\n` : ''}</highlight>`;
 }
 
@@ -350,9 +352,10 @@ async function buildContext(ctx, projectId, { ref, workspaceId, askId, agent = '
     const box = held && isBox(held) ? { crop: cropPath(held, path.join(ctx.dataRoot, 'annotations')), text: String(held.text || '') } : null;
     const asked = { ...(highlight || {}), ...(box ? { box, note: highlight && highlight.note ? highlight.note : String(held.note || '') } : {}) };
     documents.push(block('workspace', space.title, shown(space.body)), highlightBlock(paper, ref.page, asked));
+    const bare = !box && !String((asked && asked.quote) || '').trim(); // a note with no passage: it is about the page
     from = box ? `a box on the web page "${attrOf(paper.name, 200)}", opened from the workspace "${workspace.name}"`
-      : web ? `a highlight on the web page "${attrOf(paper.name, 200)}", opened from the workspace "${workspace.name}"`
-        : `a highlight on page ${Number(ref.page) || 1} of "${attrOf(paper.name, 200)}", opened from the workspace "${workspace.name}"`;
+      : web ? `${bare ? 'a note written on' : 'a highlight on'} the web page "${attrOf(paper.name, 200)}", opened from the workspace "${workspace.name}"`
+        : `${bare ? 'a note written on' : 'a highlight on'} page ${Number(ref.page) || 1} of "${attrOf(paper.name, 200)}", opened from the workspace "${workspace.name}"`;
   } else if (ref.kind === 'note') {
     // The note is its own block: the workspace must not also carry it as a mention.
     seen.add(ref.id);

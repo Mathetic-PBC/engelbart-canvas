@@ -64,16 +64,17 @@ test('highlightInput: the passage, the note, the paper\'s name and the page\'s t
 
 /* ------------------------------------------------------------------------------------------------ long passages (second pass, 2026-10-06) */
 
-test('a passage past 20,000 characters is asked about with its start and end and the cut marked, not refused; so is an earlier turn past its cap', () => {
+test('a passage past 100,000 characters is asked about with its start and end and the cut marked, not refused; so is an earlier turn past its cap', () => {
   const start = 'We present TutorTrace. ', end = ' Together, these findings show it.';
-  const passage = start + 'x'.repeat(59950) + end; // a selection across many pages (marks.js passageOf has no cap)
+  const passage = start + 'x'.repeat(159950) + end; // a selection across many pages (marks.js passageOf has no cap)
   const { quote } = highlightInput({ quote: passage, note: '@bart sum up' });
-  assert.ok(quote.length <= 20000, `${quote.length}`);
+  assert.ok(quote.length <= 100000, `${quote.length}`);
   assert.ok(quote.startsWith(start) && quote.endsWith(end), 'its start and its end');
   const cut = quote.match(/\n\[… ([\d,]+) characters cut …\]\n/);
   assert.ok(cut, 'the cut is marked');
   assert.equal(Number(cut[1].replace(/,/g, '')), passage.length - (quote.length - cut[0].length), 'with how much was left out');
-  assert.equal(highlightInput({ quote: 'y'.repeat(20000) }).quote, 'y'.repeat(20000), 'one that fits is as it was');
+  assert.equal(highlightInput({ quote: 'y'.repeat(100000) }).quote, 'y'.repeat(100000), 'one that fits is as it was');
+  assert.equal(highlightInput({ note: 'n'.repeat(60000) }).note, 'n'.repeat(60000), 'a long note goes whole (2026-11-12: one past 20,000 was refused)');
 
   const answer = 'First, the labels. ' + 'z'.repeat(60000) + ' So: it is good.';
   const [turn] = turnsInput([{ question: 'why?', answer }]);
@@ -235,9 +236,9 @@ test('main puts an answer from a highlight on its mark itself and tells every wi
   await library.writeAnnotations(ctx, paperId, ink);
   const a = asking();
   const ref = { kind: 'mark', id: 'mR1', rowId: paperId, page: 3 };
-  const pending = a.call('ask-bart', project.id, { askId: 'hR1', ref, workspaceId: workspace.id, text: 'is that good?', turns: [], highlight: { quote: 'p'.repeat(30000), note: '@bart is that good?', paper: 'TutorTrace' } });
+  const pending = a.call('ask-bart', project.id, { askId: 'hR1', ref, workspaceId: workspace.id, text: 'is that good?', turns: [], highlight: { quote: 'p'.repeat(130000), note: '@bart is that good?', paper: 'TutorTrace' } });
   await settle();
-  assert.ok(a.asked[0].highlight.quote.length <= 20000 && /characters cut/.test(a.asked[0].highlight.quote), 'a long passage is asked about, cut');
+  assert.ok(a.asked[0].highlight.quote.length <= 100000 && /characters cut/.test(a.asked[0].highlight.quote), 'a long passage is asked about, cut');
   assert.deepEqual(a.replies.map(([win, channel, payload]) => [win, channel, payload.askId]), [['w1', 'engelbart:bart-progress', 'hR1'], ['w1', 'engelbart:bart-progress', 'hR1']], 'progress to the window that asked');
   // ⌘R: the window asks what it had running, and gets its box back as it stood.
   assert.deepEqual(await a.call('running-paper-asks', project.id), [{ step: 1, name: 'Sonnet', effort: 'high', movedUp: false, activity: 'Reading', lines: [], log: ['Reading'], askId: 'hR1', markId: 'mR1', page: 3, rowId: paperId, url: null, question: 'is that good?', agent: 'bart' }]);

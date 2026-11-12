@@ -617,7 +617,8 @@ const Stage = React.forwardRef(function Stage({ projectId, visible, full, onFull
     quiet(Promise.resolve(api.browserSections(tab.id, JSON.parse(pageSections))));
   }, [tab.id, pageSections, web && web.url]); // eslint-disable-line react-hooks/exhaustive-deps
   React.useEffect(() => { setAnnotMenu(null); }, [tab.id, srcKey]);
-  // Curius (2026-11-11): while it is connected, a web page's menu has its switch (a pdf's highlights never go there).
+  // Curius (2026-11-11): while it is connected, a web page's menu has its switch; a pdf's too when it has an address on
+  // the web (2026-11-12: its highlights go there as a page's do, main/curius/curius.cjs `paper`).
   const [curiusOn, setCuriusOn] = React.useState(false);
   React.useEffect(() => {
     if (typeof api.curiusStatus !== 'function') return undefined;
@@ -626,7 +627,9 @@ const Stage = React.forwardRef(function Stage({ projectId, visible, full, onFull
     const off = typeof api.onCurius === 'function' ? api.onCurius((status) => { if (live) setCuriusOn(!!(status && status.connected)); }) : () => {};
     return () => { live = false; off(); };
   }, []);
-  const curiusHere = curiusOn && !pdf && !!web && /^https?:/i.test(web.url || '');
+  const pdfRow = pdf && pdf.rowId ? (library || []).find((r) => r && r.id === pdf.rowId) || null : null;
+  const pdfAddress = pdf ? (pdfRow ? pdfRow.url || '' : pdf.url || '') : '';
+  const curiusHere = curiusOn && (pdf ? /^https?:/i.test(pdfAddress) : !!web && /^https?:/i.test(web.url || ''));
   const setCurius = (on) => {
     if (!source) return;
     const id = tab.id, key = srcKey, where = source;

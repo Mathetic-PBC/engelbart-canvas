@@ -168,7 +168,7 @@ function caveatFaces(assets = path.join(__dirname, '../../../dist/assets')) {
   caveat = out;
   return out;
 }
-const NOTE_MAX = 20000; // a note's characters, at most
+const NOTE_MAX = 200000; // a note's characters, at most: only a bound on what a page may send (it was 20,000 until 2026-11-12, and a longer note was dropped without a word)
 const TITLE_MAX = 90; // an answer's line in its note: about this many characters, cut at a word
 /** An answer's line in its note (2026-11-11): its first words (links as their words, citations and marks left out), else
  *  its question. */
@@ -217,6 +217,8 @@ function bartQuestion(note) {
   return question || null;
 }
 /** Which agent a note asks: 'create' when it starts with @create (2026-11-11), else 'bart'. */
+/** A web mark's passage as a question carries it: its quote's words; '' for a note with no passage (`spot`); null for anything else. */
+const passageOfMark = (m) => (m && m.quote && typeof m.quote.exact === 'string' ? m.quote.exact : m && !m.quote && PAGE.spotInput(m.spot) ? '' : null);
 const agentOfNote = (note) => (/^\s*@create(?=\s|$)/i.test(String(note == null ? '' : note)) ? 'create' : 'bart');
 const CARD_MAX_H = 1600;
 // Whether the card is hidden while the page scrolls and shown again where the box is once it stops (the page says when:
@@ -1262,7 +1264,7 @@ function createBrowserViews({ electron, getWindow, send, appName, fileRoot, onLa
       const win = getWindow(), appZoom = (win && win.webContents && win.webContents.getZoomFactor && win.webContents.getZoomFactor()) || 1;
       const page = entry.view.getBounds();
       const width = Math.max(240, Math.min(THREAD_W, Math.floor(page.width / appZoom) - 2 * SEL.CARD_SHADE.side));
-      sendCard({ mode, mark: { ...mark, quote: m.quote ? String(m.quote.exact || '') : '' }, running, type: cardType(m), focusAsk: card.focusAsk, continueIn: card.continueIn, canAsk: mode === 'thread' && !!m.quote, width, maxHeight: Math.max(120, Math.floor(page.height / appZoom)) });
+      sendCard({ mode, mark: { ...mark, quote: m.quote ? String(m.quote.exact || '') : '' }, running, type: cardType(m), focusAsk: card.focusAsk, continueIn: card.continueIn, canAsk: mode === 'thread' && passageOfMark(m) != null, width, maxHeight: Math.max(120, Math.floor(page.height / appZoom)) });
       const contents = entry.view.webContents, one = forPage(m), text = JSON.stringify(one);
       if (one && !contents.isDestroyed() && card.pageSent !== text) { card.pageSent = text; contents.send(PAGE.CHANNELS.mark, one); }
       return;
@@ -1347,7 +1349,7 @@ function createBrowserViews({ electron, getWindow, send, appName, fileRoot, onLa
     if (!value || typeof value !== 'object' || typeof value.id !== 'string' || !/^[\w-]{1,64}$/.test(value.id) || !pageMarks || contents.isDestroyed()) return;
     const question = typeof value.question === 'string' ? value.question.trim() : '';
     const note = typeof value.note === 'string' && value.note.length <= NOTE_MAX ? value.note : null;
-    if (!question || question.length > 8000) return;
+    if (!question || question.length > 8000) return; // ipc.cjs takes a question of at most 8,000 characters, from a document too
     const url = contents.getURL();
     if (!fileablePage(url)) return;
     if (note != null && pageMarks.update) entry.saving = entry.saving.then(() => pageMarks.update(url, value.id, { note })).catch(() => null);
@@ -1355,10 +1357,12 @@ function createBrowserViews({ electron, getWindow, send, appName, fileRoot, onLa
     let list = [];
     try { list = await pageMarks.list(url); } catch { list = []; }
     const m = (Array.isArray(list) ? list : []).find((x) => x && x.id === value.id);
-    if (!m || BOX.isBox(m) || !m.quote || typeof m.quote.exact !== 'string' || entries.get(id) !== entry || contents.isDestroyed() || contents.getURL() !== url) return;
+    // a note with no passage (`spot`, 2026-11-12) asks too: no quote goes, only the note and the page's words near it
+    const exact = passageOfMark(m);
+    if (!m || BOX.isBox(m) || exact == null || entries.get(id) !== entry || contents.isDestroyed() || contents.getURL() !== url) return;
     const turns = cardAsks(m.asks).slice(-40).map((a) => ({ question: a.question, answer: a.answer }));
     const pageText = typeof value.pageText === 'string' ? value.pageText.slice(0, MAX_PAGE_TEXT) : '';
-    send('browser:box-ask', { tab: id, markId: m.id, url, title: contents.getTitle(), question, note: note != null ? note : String(m.note || ''), agent: agentOfNote(note != null ? note : m.note), turns, quote: m.quote.exact, pageText });
+    send('browser:box-ask', { tab: id, markId: m.id, url, title: contents.getTitle(), question, note: note != null ? note : String(m.note || ''), agent: agentOfNote(note != null ? note : m.note), turns, quote: exact, pageText });
   }
   /** A highlight removed in its page (Backspace on it in focus): out of the page's ink, kept for ⌘Z. → whether it was. */
   async function removeHighlight(id, markId) {
@@ -1515,8 +1519,9 @@ function createBrowserViews({ electron, getWindow, send, appName, fileRoot, onLa
     // a note's popup (2026-11-11, Hudson: "i should be able to respond without putting it in a project or note"): the
     // next question on the same passage, asked as the note's own @bart is (askFromPage)
     if (!BOX.isBox(m)) {
-      if (card.mode !== 'thread' || !m.quote || typeof m.quote.exact !== 'string') return;
-      send('browser:box-ask', { tab, markId, url, title: contents.getTitle(), question, note: String(m.note || ''), agent: agentOfNote(m.note), turns, quote: m.quote.exact, pageText: '' });
+      const exact = passageOfMark(m);
+      if (card.mode !== 'thread' || exact == null) return;
+      send('browser:box-ask', { tab, markId, url, title: contents.getTitle(), question, note: String(m.note || ''), agent: agentOfNote(m.note), turns, quote: exact, pageText: '' });
       return;
     }
     const note = card.note && card.note.markId === markId ? card.note.text : String(m.note || '');

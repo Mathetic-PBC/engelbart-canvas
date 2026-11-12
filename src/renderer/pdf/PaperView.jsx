@@ -2323,7 +2323,7 @@ export default class PaperView extends React.Component {
     if (!q || typeof this.props.onAsk !== 'function') return;
     this.flushSave(this.props.onMarksChange);
     const ask = { markId: m.id, page, quote: passageOf(this.marks, m), note: m.note == null ? '' : m.note, question: q, turns: turnsOf(m), agent: noteAgent(m.note) || 'bart' }; // the exchange goes on with whom it began
-    const g = this.geo[page], at = g && g.pageH ? (Number(m.y) * g.pageW) / g.pageH : null;
+    const at = this.shareDown(m, page);
     void this.pageTextAround(page, m.text, at).then((pageText) => { if (typeof this.props.onAsk === 'function') this.props.onAsk({ ...ask, pageText }); });
   }
   renderThread() {
@@ -2794,9 +2794,12 @@ export default class PaperView extends React.Component {
     const up = parentRel(b.rel);
     if (up == null) this.setState({ browse: null, mentionIdx: 0 }); else this.openFolder(b.row, up);
   }
-  // A note that can ask Bart (MATH-27): one on a highlight, with somewhere to send the question. A free note has no passage.
+  // A note that can ask Bart (MATH-27): any note, with somewhere to send the question. A free note has no passage and asks
+  // about its page (Hudson, 2026-11-12: "@bart and @create dont work with the type anywhere annotations").
   hasThread(m) { return !!m && ((Array.isArray(m.asks) && m.asks.some((x) => x && !x.deleted)) || (this.props.pendingAsks || []).some((p) => p && p.markId === m.id)); }
-  asksFrom(m) { return typeof this.props.onAsk === 'function' && !!m && Array.isArray(m.rects) && m.rects.length > 0; }
+  asksFrom(m) { return typeof this.props.onAsk === 'function' && !!m; }
+  // How far down its page a mark is, as a share of the page's height: a highlight's `y`, a free note's `pos`.
+  shareDown(m, page) { const g = this.geo[page], free = !(m.rects || []).length, y = Number(free && m.pos && Number.isFinite(Number(m.pos.y)) ? m.pos.y : m.y); return g && g.pageH && Number.isFinite(y) ? (y * g.pageW) / g.pageH : null; }
   pageOf(m) { for (const [page, list] of Object.entries(this.marks || {})) if ((list || []).includes(m)) return Number(page); return 0; }
   // The menu's rows: library items, and Bart where it can ask (MATH-27): a highlight's note, at its start. A note does not
   // ask the other agents, make a note, name a workspace or a page the library does not hold.
@@ -2847,7 +2850,7 @@ export default class PaperView extends React.Component {
     const ask = { markId: m.id, page, quote: passageOf(this.marks, m), note: m.note, question, turns: turnsOf(m), agent: noteAgent(m.note) || 'bart' };
     if (this.editing === m.id) this.editing = null;
     ta.blur();
-    const g = this.geo[page], at = g && g.pageH ? (Number(m.y) * g.pageW) / g.pageH : null;
+    const at = this.shareDown(m, page);
     return this.pageTextAround(page, m.text, at).then((pageText) => { if (typeof this.props.onAsk === 'function') this.props.onAsk({ ...ask, pageText }); });
   }
   // The text of page n as pdf.js gives it, cut to about 4,000 characters centered on `passage` (./marks.js pageWindow;

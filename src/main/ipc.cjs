@@ -115,15 +115,15 @@ function clipped(value, what, max) {
 }
 
 /**
- * What a question asked from a highlight carries besides its ref: the passage (its start and end past 20,000 characters),
- * the note as it stands, the paper's name, and the page's text around the passage (pdf/marks.js pageWindow, about 4,000
+ * What a question asked from a highlight carries besides its ref: the passage (its start and end past 100,000 characters,
+ * what a page's highlight may hold), the note as it stands (past 200,000, a note's most), the paper's name, and the page's text around the passage (pdf/marks.js pageWindow, about 4,000
  * characters; cut in the middle past 8,000). A web page's highlight (MATH-54) is the same, its `paper` the page's title;
  * its quote may come as the mark keeps it, { exact, prefix, suffix }, of which the passage is `exact`.
  */
 function highlightInput(value) {
   const input = value && typeof value === 'object' && !Array.isArray(value) ? value : {};
   const quote = input.quote && typeof input.quote === 'object' && !Array.isArray(input.quote) ? input.quote.exact : input.quote;
-  return { quote: clipped(quote == null ? '' : quote, 'quote', 20000), note: str(input.note == null ? '' : input.note, 'note', 20000), paper: optStr(input.paper, 'paper name'), pageText: clipped(input.pageText == null ? '' : input.pageText, 'page text', 8000) };
+  return { quote: clipped(quote == null ? '' : quote, 'quote', 100000), note: clipped(input.note == null ? '' : input.note, 'note', 200000), paper: optStr(input.paper, 'paper name'), pageText: clipped(input.pageText == null ? '' : input.pageText, 'page text', 8000) };
 }
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -1228,10 +1228,22 @@ function registerEngelbartIpc({ curius = null, ipcMain, trustedHandler, store, o
   }), { project: (_args, out) => out && out.project_id, library: true });
   handle('read-library-file', withCtx((ctx, id) => library.readLibraryFile(ctx, str(id, 'library id', 64))));
   handle('read-annotations', withCtx((ctx, id) => library.readAnnotations(ctx, str(id, 'library id', 64))));
-  handle('write-annotations', withCtx((ctx, id, value) => library.writeAnnotations(ctx, str(id, 'library id', 64), value)));
+  // A pdf's ink saved (2026-11-12): when the pdf has an address on the web, its highlights and notes go to Curius as a
+  // page's do (curius/curius.cjs `paper`), in the background, never holding the save.
+  const paperToCurius = async (ctx, where, ink) => {
+    if (!curius || typeof curius.paper !== 'function' || !ink || typeof ink !== 'object') return;
+    try {
+      // by the library's row when it holds the pdf, so the address is the one the retrospective sends it under
+      let row = where.id ? await ctx.libraryDb.get(where.id) : null;
+      if (!row && where.url) { try { row = (await library.lookupItem(ctx, where.url)).row || null; } catch { row = null; } }
+      const url = row ? (row.type === 'pdf' ? row.url : null) : where.url;
+      if (url && /^https?:/i.test(url)) curius.paper(url, ink, (row && row.name) || '');
+    } catch { /* the save stands */ }
+  };
+  handle('write-annotations', withCtx(async (ctx, id, value) => { const out = await library.writeAnnotations(ctx, str(id, 'library id', 64), value); void paperToCurius(ctx, { id }, value); return out; }));
   // Ink on a pdf in the Browser pane, by its address (a link, or a file: address inside the home directory).
   handle('read-page-annotations', withCtx((ctx, input) => library.readPageAnnotations(ctx, str(input, 'address', 8192))));
-  handle('write-page-annotations', withCtx((ctx, input, value) => library.writePageAnnotations(ctx, str(input, 'address', 8192), value)));
+  handle('write-page-annotations', withCtx(async (ctx, input, value) => { const out = await library.writePageAnnotations(ctx, str(input, 'address', 8192), value); void paperToCurius(ctx, { url: input }, value); return out; }));
   // How a source's new annotations look and whether its suggested sections show (2026-11-11, store/annotation-settings.cjs).
   // `where` is { rowId } and / or { url }, as the Stage knows its tab. A change is told to every window
   // (`engelbart:annotation-settings`, the caller's too: its other tabs on the same source) and to `annotationSettingsChanged`

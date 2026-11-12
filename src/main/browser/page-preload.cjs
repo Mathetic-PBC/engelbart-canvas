@@ -133,7 +133,7 @@ const SECTION_WAIT = 3000; // ms a section's words not in the page yet are watch
 const BLOCKS = 'p,li,blockquote,dd,dt,td,th,figcaption,pre,h1,h2,h3,h4,h5,h6';
 const ARTICLE = 'article,main,[role="main"]';
 const CONTEXT = 32; // characters of prefix and of suffix a new quote keeps
-const MAX_EXACT = 5000; // a longer selection is not highlighted (views.cjs says the same)
+const MAX_EXACT = 100000; // a longer selection is not highlighted (views.cjs says the same). It was 5,000 until 2026-11-12: a long passage dragged over was silently not kept.
 const MAX_AFFIX = 64;
 const PAGE_TEXT = 4000; // characters of the page's text a live selection comes with, itself included
 const SKIP = new Set(['SCRIPT', 'STYLE', 'NOSCRIPT', 'TEMPLATE', 'TEXTAREA', 'SELECT', 'OPTION']);
@@ -1751,8 +1751,10 @@ function runInPage() {
     if (!at) { closeMention(); return; }
     const seq = (ink.seq += 1), was = ink.mention;
     ink.mention = { id: e.id, start: at.start, query: at.query, rows: was && was.id === e.id ? was.rows : [], idx: 0, seq, el: was ? was.el : null };
-    // the agents a note may start with, as a document's menu offers them (not Brainstorm or Discover); a note with no passage has nothing to ask about
-    const first = !spots.has(e.id) && !e.field.value.slice(0, at.start).trim();
+    // the agents a note may start with, as a document's menu offers them (not Brainstorm or Discover). A note with no
+    // passage asks too (Hudson, 2026-11-12: "@bart and @create dont work with the type anywhere annotations"): about the
+    // page, with the words nearest where it was typed.
+    const first = !e.field.value.slice(0, at.start).trim();
     const verbs = first ? ['bart', 'create'].filter((name) => name.startsWith(at.query.toLowerCase())) : [];
     Promise.resolve(ipcRenderer.invoke(CHANNELS.mention, at.query)).catch(() => []).then((rows) => {
       const open = ink.mention;
@@ -1804,9 +1806,22 @@ function runInPage() {
   /** The page's text around highlight `id`, as a selection's comes with it, for an @bart asked from its note. */
   function pageTextOf(id) {
     const quote = quotes.get(id);
-    if (!quote) return '';
+    if (!quote) return spots.has(id) ? pageTextAt(spots.get(id)) : '';
     const map = textMap(textNodes()), at = anchor(map.text, quote);
     return at ? textAround(map.text, at.start, at.end) : '';
+  }
+  /** The page's text around a note with no passage: about PAGE_TEXT characters from the first words at or under where it was typed. */
+  function pageTextAt(where) {
+    const map = textMap(textNodes());
+    if (!map.segs.length) return '';
+    const y = where.y - window.scrollY, range = document.createRange();
+    let start = map.segs[map.segs.length - 1].start;
+    for (const seg of map.segs) {
+      let box = null;
+      try { range.selectNodeContents(seg.node); box = range.getBoundingClientRect(); } catch { box = null; }
+      if (box && (box.width || box.height) && box.bottom >= y) { start = seg.start; break; }
+    }
+    return textAround(map.text, start, start);
   }
   /** @bart from highlight `id`'s note (Enter): main saves the note and asks (views.cjs, as the card asked). */
   function askFrom(id) {
@@ -1938,7 +1953,7 @@ function runInPage() {
         if (event.key === 'Escape') { event.preventDefault(); closeMention(); return; }
       }
       if (event.key === 'Escape') { event.preventDefault(); endEdit(); return; }
-      if (event.key === 'Enter' && !event.shiftKey && !event.metaKey && !event.ctrlKey && !event.altKey && !spots.has(e.id) && /^\s*@(?:bart|create)(?=\s|$)/i.test(e.field.value)) {
+      if (event.key === 'Enter' && !event.shiftKey && !event.metaKey && !event.ctrlKey && !event.altKey && /^\s*@(?:bart|create)(?=\s|$)/i.test(e.field.value)) {
         event.preventDefault();
         const m = info.get(e.id);
         if (!m || !noteQuestion(e.field.value)) return;

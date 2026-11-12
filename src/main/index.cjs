@@ -35,7 +35,7 @@ const { resolveShell } = require('./terminal/launch.cjs');
 const home = require('./store/home.cjs');
 const library = require('./store/library.cjs');
 const annotationSettings = require('./store/annotation-settings.cjs'); // the style a web page's new marks get (2026-11-11)
-const { createCurius, ORIGIN: CURIUS_ORIGIN, COOKIE: CURIUS_COOKIE } = require('./curius/curius.cjs'); // a web page's highlights and notes, on the person's Curius
+const { createCurius, paperMarks, ORIGIN: CURIUS_ORIGIN, COOKIE: CURIUS_COOKIE } = require('./curius/curius.cjs'); // a web page's highlights and notes, on the person's Curius
 const { createRunner } = require('./tools/run.cjs');
 const { detectTools } = require('./tools/detect.cjs');
 const { findBundledGit } = require('./tools/bundled-git.cjs');
@@ -1368,14 +1368,18 @@ if (!hasSingleInstanceLock) {
         try { const found = await library.lookupItem(ctx, url); rowId = found && found.row ? found.row.id : null; } catch { rowId = null; }
         return annotationSettings.get(ctx, { rowId, url }).curiusOff === true;
       },
-      // every saved web page with highlights, for "connect retrospectively"
+      // every saved page with ink, for "connect retrospectively": a web page's highlights, and (2026-11-12) a pdf's when
+      // the pdf has an address on the web: all that Hudson had annotated before was pdfs, and none of it went. A pdf's
+      // list is all it has (`whole`), so a highlight Curius was sent and that is gone here is removed there.
       past: async () => {
         const ctx = await store.context(), pages = [];
         for (const row of await ctx.libraryDb.list()) {
           if (!row || !row.url) continue;
           let ink = null;
           try { ink = await library.readAnnotations(ctx, row.id); } catch { ink = null; }
-          if (ink && Array.isArray(ink.web) && ink.web.length) pages.push({ url: row.url, title: row.name || '', marks: ink.web });
+          if (!ink || typeof ink !== 'object') continue;
+          if (Array.isArray(ink.web) && ink.web.length) pages.push({ url: row.url, title: row.name || '', marks: ink.web });
+          if (row.type === 'pdf') { const marks = paperMarks(ink); if (marks.length) pages.push({ url: row.url, title: row.name || '', marks, whole: true }); }
         }
         return pages;
       },

@@ -79,7 +79,7 @@ test('the @ menu offers Bart at the start of a highlight\'s note, and library it
   assert.deepEqual(later.view.mentionList().map((r) => r.key), ['r1'], 'not in the middle of a note: it could not ask from there');
   const free = viewer('@ba', { free: true });
   free.view.noteMention(free.ta, free.m, 2);
-  assert.deepEqual(free.view.mentionList().map((r) => r.key), ['r1'], 'a free note has no passage to ask about');
+  assert.deepEqual(free.view.mentionList().map((r) => r.key), ['verb:bart', 'r1'], 'a note typed anywhere asks too (2026-11-12): about its page');
   const none = viewer('@ba', { props: { onAsk: undefined } });
   none.view.noteMention(none.ta, none.m, 2);
   assert.deepEqual(none.view.mentionList().map((r) => r.key), ['r1'], 'nor one with nowhere to send it');
@@ -124,11 +124,24 @@ test('a page whose text pdf.js cannot give still asks, with no page text', async
   assert.deepEqual(asked.map((a) => [a.question, a.pageText]), [['why?', '']]);
 });
 
-test('Shift+Enter is a new line; a note without @bart, a free note, an empty question or a key still being composed do not ask', async () => {
+test('a note typed anywhere asks as a highlight\'s does (2026-11-12): Enter after @bart or @create sends the note and the page around where it sits', async () => {
+  for (const [typed, agent] of [['@bart what is this page about?', 'bart'], ['@create a summary of this page', 'create']]) {
+    const { view, m, ta, asked } = viewer(typed, { free: true });
+    m.text = '';
+    const enter = key('Enter');
+    view.noteKey(enter, ta, m, 2);
+    assert.ok(enter.prevented, 'Enter asks, it adds no line');
+    await settle();
+    assert.equal(asked.length, 1);
+    assert.deepEqual({ markId: asked[0].markId, page: asked[0].page, quote: asked[0].quote, note: asked[0].note, agent: asked[0].agent }, { markId: 'm1', page: 2, quote: '', note: typed, agent });
+    assert.ok(asked[0].pageText.includes('Results.'), 'the page\'s words go with it');
+  }
+});
+
+test('Shift+Enter is a new line; a note without @bart, an empty question or a key still being composed do not ask', async () => {
   const cases = [
     ['@bart why', key('Enter', { shiftKey: true }), {}],
     ['why @bart', key('Enter'), {}],
-    ['@bart why', key('Enter'), { free: true }],
     ['@bart why', key('Enter', { isComposing: true }), {}],
   ];
   for (const [typed, ev, options] of cases) {

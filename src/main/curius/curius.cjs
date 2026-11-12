@@ -9,11 +9,21 @@
 // of the highlights made before (Hudson: "a popup to either connect retrospectively on the right or to skip on the
 // left"; `choosePast`), and nothing goes until they have: 'all' sends every saved page's now (`past`) and any other
 // page's the next time it is opened (`seen`: a page that is not in the library is filed by a hash of its address, which
-// cannot be read back); 'none' sends only what is made from then on (`since`). What does NOT go: a pdf's marks (Curius anchors a highlight in a
-// page's text, and a pdf's are the viewer's own), a box (a picture, not words), a note that asks @bart and Bart's
-// answers (an exchange with an agent, not the person's comment), a preview or file: page, and any page Curius is
-// switched off for (store/annotation-settings.cjs `curiusOff`, the Stage's sliders menu). A highlight made while a page
-// was off stays here only, also after the page is switched on again.
+// cannot be read back); 'none' sends only what is made from then on (`since`).
+//
+// 2026-11-12 (Hudson: "Some of my annotations aren't getting in" and "the retrospective isn't working. like it should
+// add from like all the articles ive annotated in the past"): every annotation he had made before was on a pdf, and
+// none went. Now a pdf that has an address on the web goes as a page does: Curius keeps a highlight as its words on a
+// link, so the pdf's address is the link and each highlight's text a highlight on it (`paper`: the pdf's whole ink each
+// time it is saved, a highlight no longer in it removed there). A note with no passage (typed at an empty place of a
+// page, or anywhere on a pdf) has no highlight to hang on: the page's notes together are the link's own comment there
+// (`PUT /api/links/:id/comment`), under whatever comment the person wrote on Curius itself. No length is cut: a
+// highlight and a note go whole (they were cut at 8,000 characters).
+//
+// What does NOT go: a pdf with no address (a file from the disk: Curius keeps links), a box (a picture, not words), a
+// note that asks @bart or @create and the answers (an exchange with an agent, not the person's comment), a preview or
+// file: page, and any page Curius is switched off for (store/annotation-settings.cjs `curiusOff`, the Stage's sliders
+// menu). A highlight made while a page was off stays here only, also after the page is switched on again.
 //
 // Curius has no documented API. These calls are the ones its own browser extension (0.2.8.45) makes, read from its
 // source; none of the response shapes could be checked without an account, so every answer is read loosely
@@ -30,10 +40,13 @@
 //   POST /api/links/:id/highlights  { highlight: { highlightText, rawHighlight, leftContext, rightContext } }
 //   DELETE /api/links/:id/highlights { highlightText }
 //   PUT  /api/links/:id/highlight/comment { commentText, highlightId }
+//   PUT  /api/links/:id/comment { commentText }  the link's own comment (the extension's "upsertLinkComment")
 //
 // What Engelbart remembers, <data root>/annotations/curius.json: { connected, user, past ('all' | 'none' |
-// null: not said yet), since (ISO, with 'none'), marks: { [mark id]: { url, linkId, text, comment, local } } }: which marks are there (so one is sent once, and can be removed there after it is gone
-// here), and which stay here only (`local`).
+// null: not said yet), since (ISO, with 'none'), marks: { [mark id]: { url, linkId, text, comment, local } }, pages:
+// { [url]: { linkId, notes: { [mark id]: text }, sent, kept } } }: which marks are there (so one is sent once, and can
+// be removed there after it is gone here), which stay here only (`local`), and each page's notes with no passage (`notes`),
+// the comment last sent for them (`sent`) and the comment that was on the link before Engelbart wrote one (`kept`).
 
 const fs = require('node:fs');
 const path = require('node:path');
@@ -41,8 +54,8 @@ const path = require('node:path');
 const ORIGIN = 'https://curius.app';
 const COOKIE = 'jwt';
 const TIMEOUT_MS = 15000;
-const MAX_TEXT = 8000;
 const MAX_MARKS = 20000;
+const PAPER_WAIT_MS = 4000; // a pdf's ink is saved as a note is typed: what follows within this goes once
 
 const fileOf = (dataRoot) => path.join(dataRoot, 'annotations', 'curius.json');
 
@@ -55,14 +68,38 @@ function syncable(url) {
   } catch { return false; }
 }
 
-/** The words of a mark Curius can hold: a highlight's ({ quote: { exact } }); '' for a box or anything else. */
-const textOf = (mark) => (mark && mark.quote && typeof mark.quote.exact === 'string' && !mark.box ? mark.quote.exact.slice(0, MAX_TEXT) : '');
+/** The words of a mark Curius can hold, whole: a highlight's ({ quote: { exact } }); '' for a box or anything else. */
+const textOf = (mark) => (mark && mark.quote && typeof mark.quote.exact === 'string' && !mark.box ? mark.quote.exact : '');
 
-/** A mark's note as a Curius comment: the note, or '' when it asks @bart (that is said to Bart, not to Curius). */
+/** A mark's note as a Curius comment, whole: the note, or '' when it asks @bart or @create (that is said to an agent, not to Curius). */
 const commentOf = (mark) => {
   const note = mark && typeof mark.note === 'string' ? mark.note.trim() : '';
-  return /^@(?:bart|create)(\s|$)/i.test(note) ? '' : note.slice(0, MAX_TEXT);
+  return /^@(?:bart|create)(\s|$)/i.test(note) ? '' : note;
 };
+
+/** Whether a mark is a note with no passage (typed at an empty place): no words of the page, not a box, something written. */
+const bareNote = (mark) => !!(mark && !mark.box && !textOf(mark) && commentOf(mark));
+
+/**
+ * A pdf's ink ({ "<page>": [mark] }, a mark { id, rects, text, note }) as the marks Curius is sent: a highlight with words
+ * is { id, quote: { exact }, note }, its text one line (a pdf's text layer breaks lines where the page does); a note
+ * with no highlight under it is { id, note }. In page order. A box, and a mark with neither words nor a note, is left out.
+ */
+function paperMarks(ink) {
+  const out = [];
+  if (!ink || typeof ink !== 'object' || Array.isArray(ink)) return out;
+  const pages = Object.keys(ink).filter((key) => /^\d+$/.test(key) && Array.isArray(ink[key])).sort((a, b) => Number(a) - Number(b));
+  for (const page of pages) {
+    for (const m of ink[page]) {
+      if (!m || typeof m !== 'object' || typeof m.id !== 'string' || m.box) continue;
+      const words = Array.isArray(m.rects) && m.rects.length && typeof m.text === 'string' ? m.text.replace(/\s+/g, ' ').trim() : '';
+      const note = typeof m.note === 'string' ? m.note : '';
+      if (words) out.push({ id: m.id, quote: { exact: words, prefix: '', suffix: '' }, note, ...(typeof m.at === 'string' ? { at: m.at } : {}) });
+      else if (note.trim()) out.push({ id: m.id, note, ...(typeof m.at === 'string' ? { at: m.at } : {}) });
+    }
+  }
+  return out;
+}
 
 /** A mark as Curius's extension sends a highlight. */
 const highlightOf = (mark) => {
@@ -78,6 +115,11 @@ const linkOf = (answer) => {
 const highlightsOf = (link) => (link && Array.isArray(link.highlights) ? link.highlights.filter((h) => h && typeof h === 'object') : []);
 const sameText = (a, b) => String(a || '').replace(/\s+/g, ' ').trim() === String(b || '').replace(/\s+/g, ' ').trim();
 const highlightIn = (link, text) => highlightsOf(link).find((h) => sameText(h.highlight, text) || sameText(h.rawHighlight, text) || sameText(h.highlightText, text)) || null;
+/** The comment on a link itself, as its answer gives it (a string, or { text }); '' for none. */
+const linkComment = (link) => {
+  const c = link && link.comment;
+  return typeof c === 'string' ? c : c && typeof c === 'object' ? String(c.text || c.commentText || c.comment || '') : '';
+};
 const userOf = (answer) => {
   const user = answer && typeof answer === 'object' ? (answer.user && typeof answer.user === 'object' ? answer.user : answer) : null;
   if (!user || (user.id == null && !user.userLink)) return null;
@@ -98,7 +140,7 @@ function createCurius({ fetch, cookie, dataRoot, signIn = null, pageWords = asyn
     if (held) return held;
     let value = null;
     try { value = JSON.parse(fs.readFileSync(fileOf(await dataRoot()), 'utf8')); } catch { value = null; }
-    held = { connected: !!(value && value.connected), past: value && (value.past === 'all' || value.past === 'none') ? value.past : null, since: value && typeof value.since === 'string' ? value.since : null, user: (value && value.user && typeof value.user === 'object') ? value.user : null, marks: (value && value.marks && typeof value.marks === 'object' && !Array.isArray(value.marks)) ? value.marks : {} };
+    held = { connected: !!(value && value.connected), past: value && (value.past === 'all' || value.past === 'none') ? value.past : null, since: value && typeof value.since === 'string' ? value.since : null, user: (value && value.user && typeof value.user === 'object') ? value.user : null, marks: (value && value.marks && typeof value.marks === 'object' && !Array.isArray(value.marks)) ? value.marks : {}, pages: (value && value.pages && typeof value.pages === 'object' && !Array.isArray(value.pages)) ? value.pages : {} };
     return held;
   }
   async function write() {
@@ -165,12 +207,19 @@ function createCurius({ fetch, cookie, dataRoot, signIn = null, pageWords = asyn
   }
 
   /** Mark `mark` of `url` as Curius should have it now: its highlight there, and its note as the comment. */
-  async function send(url, mark, title) {
+  async function send(url, mark, title, { paper: ofPaper = false } = {}) {
     const text = textOf(mark), comment = commentOf(mark);
     const was = held.marks[mark.id] || null;
-    if (!text || (was && was.local)) return;
+    if (was && was.local) return;
     // made before connecting, and the person said to leave those: it stays here
     if (!was && held.past === 'none' && held.since && typeof mark.at === 'string' && mark.at < held.since) { held.marks[mark.id] = { url, local: true }; await write(); return; }
+    // a note with no passage is part of the page's own comment (`pageNotes`); one that was such and now has none goes from it
+    if (!text) {
+      const page = held.pages[url];
+      if (bareNote(mark)) { await pageNotes(url, { ...((page && page.notes) || {}), [mark.id]: comment }, title); return; }
+      if (page && page.notes && mark.id in page.notes) { const notes = { ...page.notes }; delete notes[mark.id]; await pageNotes(url, notes, title); }
+      return;
+    }
     if (was && sameText(was.text, text) && (was.comment || '') === comment) return;
     let link = null;
     if (!was || !sameText(was.text, text)) {
@@ -178,7 +227,7 @@ function createCurius({ fetch, cookie, dataRoot, signIn = null, pageWords = asyn
       if (!link) throw new Error('Curius did not save the page.');
       if (was && !sameText(was.text, text)) await call('DELETE', `/api/links/${link.id}/highlights`, { highlightText: was.text }).catch(() => null); // its words changed
       if (!highlightIn(link, text)) await step('Sending the highlight to Curius', () => call('POST', `/api/links/${link.id}/highlights`, { highlight: highlightOf(mark) }));
-      held.marks[mark.id] = { url, linkId: link.id, text, comment: '' };
+      held.marks[mark.id] = { url, linkId: link.id, text, comment: '', ...(ofPaper ? { paper: true } : {}) };
       await write();
     }
     const now = held.marks[mark.id];
@@ -193,6 +242,32 @@ function createCurius({ fetch, cookie, dataRoot, signIn = null, pageWords = asyn
     }
   }
 
+  /**
+   * The notes with no passage on `url` ({ [mark id]: text }) as the comment on its link: joined, a blank line between,
+   * under the comment that was there before Engelbart wrote one. Sent only when it differs from what was sent last; the
+   * page is saved to Curius for it when there is something to say.
+   */
+  async function pageNotes(url, notes, title) {
+    const page = held.pages[url] || { notes: {} };
+    const said = Object.values(notes).map((text) => String(text || '').trim()).filter(Boolean);
+    if (page.sent === undefined && !said.length) { if (held.pages[url]) { held.pages[url].notes = notes; await write(); } return; }
+    let link = null, kept = page.kept || '';
+    const compose = () => [kept, ...said].filter(Boolean).join('\n\n');
+    if (page.sent === undefined || compose() !== page.sent) {
+      // the page is saved there for a note; never only to say that the last one is gone
+      link = await linkFor(url, title, { make: said.length > 0, around: said.join('\n\n') });
+      if (!link && said.length) throw new Error('Curius did not save the page.');
+      if (link && page.sent === undefined) kept = linkComment(link).trim(); // what the person wrote there themselves stays on top
+      if (link && compose() !== (page.sent === undefined ? kept : page.sent)) {
+        const put = step('Sending the page\'s notes to Curius', () => call('PUT', `/api/links/${link.id}/comment`, { commentText: compose() }));
+        // the last note gone and nothing else to say: Curius may refuse an empty comment, and nothing is lost by it
+        await (compose() ? put : put.catch((error) => { if (error && error.signedOut) throw error; }));
+      }
+    }
+    held.pages[url] = { linkId: link ? link.id : page.linkId, notes, sent: compose(), ...(kept ? { kept } : {}) };
+    await write();
+  }
+
   const ready = async (url) => { await read(); return held.connected && !!held.past && syncable(url); };
 
   /** A highlight made, or its note or words changed, on web page `url` (`title`: the page's). */
@@ -205,8 +280,10 @@ function createCurius({ fetch, cookie, dataRoot, signIn = null, pageWords = asyn
     return inTurn(async () => {
       mark = latest.get(mark.id) || mark;
       latest.delete(mark.id);
-      if (!(await ready(url)) || !textOf(mark)) return;
-      if (!held.marks[mark.id] && await off(url)) { held.marks[mark.id] = { url, local: true }; await write(); return; } // made while the page is off: stays here
+      if (!(await ready(url)) || mark.box) return;
+      const noted = !!(held.pages[url] && held.pages[url].notes && mark.id in held.pages[url].notes);
+      if (!textOf(mark) && !bareNote(mark) && !noted) return; // nothing of it is, or was, on Curius
+      if (!held.marks[mark.id] && !noted && await off(url)) { held.marks[mark.id] = { url, local: true }; await write(); return; } // made while the page is off: stays here
       if (await off(url)) return;
       await send(url, mark, title);
     });
@@ -217,6 +294,13 @@ function createCurius({ fetch, cookie, dataRoot, signIn = null, pageWords = asyn
     return inTurn(async () => {
       await read();
       const was = held.marks[markId];
+      // a note with no passage: out of the page's comment
+      const page = held.pages[url];
+      if (page && page.notes && markId in page.notes) {
+        const notes = { ...page.notes }; delete notes[markId];
+        if (held.connected && !(await off(url))) await pageNotes(url, notes, '');
+        else { page.notes = notes; await write(); }
+      }
       if (!was) return;
       delete held.marks[markId];
       await write();
@@ -226,15 +310,49 @@ function createCurius({ fetch, cookie, dataRoot, signIn = null, pageWords = asyn
   }
 
   /** A page opened with these marks: the ones Curius has not been sent go there now (those from before it was connected). */
-  function seen(url, marks, title = '') {
-    const list = (Array.isArray(marks) ? marks : []).filter((m) => m && typeof m.id === 'string' && textOf(m));
-    if (!list.length) return Promise.resolve();
+  function seen(url, marks, title = '', { whole = false } = {}) {
+    const all = (Array.isArray(marks) ? marks : []).filter((m) => m && typeof m.id === 'string' && !m.box);
+    const list = all.filter((m) => textOf(m)), bare = all.filter((m) => !textOf(m) && bareNote(m));
+    if (!all.length && !whole) return Promise.resolve();
     return inTurn(async () => {
       if (!(await ready(url))) return;
       const todo = list.filter((m) => { const was = held.marks[m.id]; return !was || (!was.local && (!sameText(was.text, textOf(m)) || (was.comment || '') !== commentOf(m))); });
-      if (!todo.length || await off(url)) return;
-      for (const mark of todo) await send(url, mark, title);
+      const page = held.pages[url] || null;
+      // `whole`: `marks` is all the page has now (a pdf's ink as saved), so what Curius was sent and is not in it is removed there
+      const here = new Set(all.map((m) => m.id));
+      // (only a pdf's own, `paper`: a web page's marks are removed one by one as they are removed here, `markRemoved`)
+      const gone = whole ? Object.keys(held.marks).filter((id) => held.marks[id] && held.marks[id].paper && held.marks[id].url === url && !here.has(id)) : [];
+      // the page's notes with no passage, as they are now: those kept from before connecting (`local`) left out
+      const notes = {};
+      for (const m of bare) { const was = held.marks[m.id]; if (!(was && was.local) && !(!was && held.past === 'none' && held.since && typeof m.at === 'string' && m.at < held.since)) notes[m.id] = commentOf(m); }
+      // `marks` is every mark the page has (its list as it is opened, a saved page's, a pdf's ink), so these are all its notes
+      const before = (page && page.notes) || {};
+      const notesChanged = Object.keys(notes).length !== Object.keys(before).length || Object.keys(notes).some((id) => before[id] !== notes[id]);
+      if ((!todo.length && !gone.length && !notesChanged) || await off(url)) return;
+      for (const mark of todo) await send(url, mark, title, { paper: whole });
+      for (const id of gone) {
+        const was = held.marks[id];
+        delete held.marks[id];
+        await write();
+        if (was && !was.local && was.text && was.linkId != null) await call('DELETE', `/api/links/${was.linkId}/highlights`, { highlightText: was.text }).catch((error) => { if (error && error.signedOut) throw error; });
+      }
+      if (notesChanged) await pageNotes(url, notes, title);
     });
+  }
+
+  /**
+   * A pdf with an address on the web, its ink as it is now (`ink`: { "<page>": [mark] }): its highlights and notes go as a
+   * page's do, and a highlight no longer in it is removed there. Called on each save of the ink; a save that follows
+   * another within PAPER_WAIT_MS goes once, as it ended (a note is saved as it is typed).
+   */
+  const papers = new Map(); // url → { ink, title, timer }
+  function paper(url, ink, title = '') {
+    if (!syncable(url)) return;
+    const waiting = papers.get(url);
+    if (waiting) clearTimeout(waiting.timer);
+    const timer = setTimeout(() => { const now = papers.get(url); papers.delete(url); if (now) void seen(url, paperMarks(now.ink), now.title, { whole: true }); }, PAPER_WAIT_MS);
+    if (timer && typeof timer.unref === 'function') timer.unref();
+    papers.set(url, { ink, title, timer });
   }
 
   /** The account the Stage's session is signed in to Curius as, or null. */
@@ -272,6 +390,12 @@ function createCurius({ fetch, cookie, dataRoot, signIn = null, pageWords = asyn
     await read();
     if (!held.connected || (which !== 'all' && which !== 'none')) return statusNow();
     held.past = which; held.since = which === 'none' ? now() : null;
+    // skipped: what is there now stays here. A web mark says when it was made (`at`); a pdf's does not, so each is noted.
+    if (which === 'none') {
+      let pages = [];
+      try { pages = await past(); } catch { pages = []; }
+      for (const page of Array.isArray(pages) ? pages : []) for (const m of (page && Array.isArray(page.marks) ? page.marks : [])) if (m && typeof m.id === 'string' && typeof m.at !== 'string' && !held.marks[m.id]) held.marks[m.id] = { url: page.url, local: true };
+    }
     await write();
     changed();
     if (which === 'all') await sweep();
@@ -288,19 +412,31 @@ function createCurius({ fetch, cookie, dataRoot, signIn = null, pageWords = asyn
     if (!held.connected || held.past !== 'all') return;
     let pages = [];
     try { pages = await past(); } catch { pages = []; }
-    for (const page of Array.isArray(pages) ? pages : []) if (page && page.url) void seen(page.url, page.marks, page.title || '');
+    const list = (Array.isArray(pages) ? pages : []).filter((page) => page && page.url && syncable(page.url));
+    // only counts: how much there was to look at, so "nothing went" can be told from "there was nothing with an address"
+    log(`[engelbart] curius: the saved pages with ink: ${list.filter((p) => !p.whole).length} web, ${list.filter((p) => p.whole).length} pdf with an address, ${list.reduce((n, p) => n + (Array.isArray(p.marks) ? p.marks.length : 0), 0)} marks; ${Object.values(held.marks).filter((m) => m && !m.local).length} sent before`);
+    for (const page of list) void seen(page.url, page.marks, page.title || '', { whole: page.whole === true });
   }
 
   /** Disconnect: nothing more goes to Curius. What is there stays there; the Stage stays signed in to the site. */
   async function disconnect() {
     await read();
     held.connected = false; held.past = null; held.since = null; problem = '';
+    for (const waiting of papers.values()) clearTimeout(waiting.timer);
+    papers.clear();
     await write();
     changed();
     return statusNow();
   }
 
-  return { status, connect, disconnect, choosePast, sweep, markChanged, markRemoved, seen, idle: () => turn };
+  /** Everything asked of it so far done: a pdf's save still waiting goes now. */
+  const idle = async () => {
+    for (const [url, waiting] of [...papers]) { clearTimeout(waiting.timer); papers.delete(url); void seen(url, paperMarks(waiting.ink), waiting.title, { whole: true }); }
+    let last = null;
+    while (last !== turn) { last = turn; await last; }
+  };
+
+  return { status, connect, disconnect, choosePast, sweep, markChanged, markRemoved, seen, paper, idle };
 }
 
-module.exports = { createCurius, syncable, textOf, commentOf, highlightOf, linkOf, highlightIn, userOf, ORIGIN, COOKIE };
+module.exports = { createCurius, syncable, textOf, commentOf, bareNote, paperMarks, highlightOf, linkOf, linkComment, highlightIn, userOf, ORIGIN, COOKIE, PAPER_WAIT_MS };

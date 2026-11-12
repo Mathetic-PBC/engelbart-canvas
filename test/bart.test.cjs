@@ -455,17 +455,23 @@ test('stageBlock: the page in view first, then the nearest; noted before bare; w
   assert.equal(stageBlock(paper, 7, null), '<stage paper="Paper  A " path="/p/a.pdf" page="7" highlights="0"/>');
   const small = stageBlock(paper, 2, { 2: [hl('a', 'alpha', { note: 'mine', asks: [asked('why?', 'because')] })] });
   assert.equal(small, '<stage paper="Paper  A " path="/p/a.pdf" page="2" annotations="/d/annotations/x.json">\n<highlight page="2">\n<quote>\nalpha\n</quote>\n<note>\nmine\n</note>\n<ask>\n<question>\nwhy?\n</question>\n<answer>\nbecause\n</answer>\n</ask>\n</highlight>\n</stage>');
-  // Quotes past 600 and answers past 1,500 are cut in the middle.
-  const long = stageBlock(paper, 1, { 1: [hl('l', 'q'.repeat(5000), { asks: [asked('a?', 'w'.repeat(9000))] })] });
-  assert.ok(/<quote>\nq+\n\[… 4,4\d\d characters cut …\]\nq+\n<\/quote>/.test(long) && /characters cut[^]*characters cut/.test(long));
-  assert.ok(long.match(/<quote>\n([^]*?)\n<\/quote>/)[1].length <= 600 && long.match(/<answer>\n([^]*?)\n<\/answer>/)[1].length <= 1500);
+  // A passage and a note go whole (2026-11-12: a passage was cut past 600, a note past 1,500); only past what a mark may
+  // hold (20,000) is one cut in the middle. An answer past 1,500 is cut.
+  const whole = stageBlock(paper, 1, { 1: [hl('w', 'q'.repeat(5000), { note: 'n'.repeat(9000) })] });
+  assert.ok(whole.includes(`<quote>\n${'q'.repeat(5000)}\n</quote>`) && whole.includes(`<note>\n${'n'.repeat(9000)}\n</note>`) && !/characters cut/.test(whole));
+  const long = stageBlock(paper, 1, { 1: [hl('l', 'q'.repeat(25000), { asks: [asked('a?', 'w'.repeat(9000))] })] });
+  assert.ok(/<quote>\nq+\n\[… [\d,]+ characters cut …\]\nq+\n<\/quote>/.test(long) && /characters cut[^]*characters cut/.test(long));
+  assert.ok(long.match(/<quote>\n([^]*?)\n<\/quote>/)[1].length <= 20000 && long.match(/<answer>\n([^]*?)\n<\/answer>/)[1].length <= 1500);
   // Twenty bare highlights of ~560 characters on pages 1–20 and one noted on page 20: on page 10, the noted one and the
   // nearest pages are kept, the far ones left out.
   const ink = {};
   for (let p = 1; p <= 20; p += 1) ink[p] = [hl(`b${p}`, `p${p} `.padEnd(560, 'x'))];
   ink[20].push(hl('n20', 'noted far away', { note: 'keep me', y: 0.5 }));
-  const out = stageBlock(paper, 10, ink);
-  assert.ok(out.length <= STAGE_BUDGET, `${out.length}`);
+  // all of it fits the budget there is now (2026-11-12: 6,000 characters kept 11 of a page's 30 marks from Bart)
+  const all = stageBlock(paper, 10, ink);
+  assert.ok(all.length <= STAGE_BUDGET && !all.includes('<more') && all.includes('p1 x') && all.includes('p19 '), 'a paper\'s whole ink');
+  const out = stageBlock(paper, 10, ink, 6000);
+  assert.ok(out.length <= 6000, `${out.length}`);
   const pages = [...out.matchAll(/<highlight page="(\d+)">/g)].map((m) => Number(m[1]));
   assert.deepEqual(pages, [...pages].sort((a, b) => a - b), 'in page order');
   assert.ok(out.includes('keep me'), 'a noted highlight is kept over bare ones');
@@ -482,8 +488,10 @@ test('mentionedBlock: papers without highlights left out, a shared budget, every
   assert.equal(mentionedBlock([{ name: 'Empty', where: '/e.pdf', annotations: '/a/e.json', ink: { 1: [] } }, { name: 'None', where: '/n.pdf', annotations: '', ink: null }]), '');
   const a = { name: 'A', where: '/a.pdf', annotations: '/ink/a.json', ink: many('A', 30) };
   const b = { name: 'B', where: '/b.pdf', annotations: '/ink/b.json', ink: { ...many('B', 30), 30: [hl('Bn', 'noted at the end', { asks: [asked('q?', 'an answer')] })] } };
-  const out = mentionedBlock([a, { name: 'Empty', where: '/e.pdf', annotations: '', ink: {} }, b]);
-  assert.ok(out.length <= MENTIONED_BUDGET, `${out.length}`);
+  const whole = mentionedBlock([a, { name: 'Empty', where: '/e.pdf', annotations: '', ink: {} }, b]);
+  assert.ok(whole.length <= MENTIONED_BUDGET && !whole.includes('<more'), 'both papers\' whole ink fits the budget there is now');
+  const out = mentionedBlock([a, { name: 'Empty', where: '/e.pdf', annotations: '', ink: {} }, b], 14000);
+  assert.ok(out.length <= 14000, `${out.length}`);
   assert.ok(out.startsWith('<highlights from="mentioned">\n<paper name="A" path="/a.pdf" annotations="/ink/a.json">\n<highlight page="1">') && out.endsWith('</paper>\n</highlights>'));
   assert.ok(!out.includes('Empty'));
   assert.ok(out.includes('an answer'), 'the asked one is kept though it is on the last page');
