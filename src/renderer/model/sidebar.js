@@ -106,7 +106,8 @@ const time = (iso) => { const at = Date.parse(iso || ''); return Number.isNaN(at
 export function workspaceActivity(roots, recent = []) {
   const own = new Map(), within = new Map();
   const typed = new Map();
-  for (const entry of recent) if (entry && entry.workspaceId) typed.set(entry.workspaceId, Math.max(typed.get(entry.workspaceId) || 0, time(entry.at)));
+  // `wrote`: when it was typed in; `at` is when it was last used, gone to included (an entry from before 2026-11-13 has only `at`).
+  for (const entry of recent) if (entry && entry.workspaceId) typed.set(entry.workspaceId, Math.max(typed.get(entry.workspaceId) || 0, time(entry.wrote === undefined ? entry.at : entry.wrote)));
   const walk = (node) => {
     const mine = Math.max(time(node.edited), typed.get(node.id) || 0);
     own.set(node.id, mine);

@@ -5,9 +5,10 @@ const same = (a, b) => !!a && !!b && a.projectId === b.projectId && a.workspaceI
 
 /**
  * An agent waiting for you comes first, the one that has waited longest (its workspace, once however many wait there);
- * the workspace you are in never counts. With nothing waiting, the workspaces written in last take turns: the one after
- * where you are in `recent`, or its first when you are somewhere else. Writing in a workspace moves it to the front, so
- * after an edit the next row is where you came from; while you only look around, it cycles through all three.
+ * the workspace you are in never counts. With nothing waiting, the workspaces used last take turns: the one after where
+ * you are in `recent`, or its first when you are somewhere else. Going to a workspace or writing in it moves it to the
+ * front, so the next row is then where you came from; a turn made by ⌘J leaves the order as it was (main/store/
+ * projects.cjs recordUse `turn`), so press after press goes through all of them and round.
  * → { projectId, workspaceId, name, path, projectName, why: 'agent' | 'recent', at, waiting } | null
  */
 export function nextPlace({ here, recent = [], agents = [] }) {
@@ -29,7 +30,7 @@ export function nextPlace({ here, recent = [], agents = [] }) {
 
 /**
  * Every place the next row could take you, for its hover list (2026-09-23): the workspaces with an agent waiting (the
- * longest waiting first, once each), then the ones written in, newest first; never where you are, never twice. The
+ * longest waiting first, once each), then the ones used, in their order; never where you are, never twice. The
  * one ⌘J goes to is marked `next`.
  * → [{ projectId, workspaceId, name, path, projectName, why: 'agent' | 'recent', at, next }]
  */

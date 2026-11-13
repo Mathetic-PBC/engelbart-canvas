@@ -66,8 +66,8 @@ let tourTaken = 0;
 // The sidebar (workspace/Rail.jsx, 2026-10-07): the project and its switcher, Inbox, Agents, Connections, Library and Add
 // sources, the workspaces worked in last, and this workspace's sources. Its Library and Search bring library items in, Add
 // sources adds new ones, and a source's minus takes it out (meta.json `removed`); the Browser's Save and the @ menu add the
-// page in front. ⌘J goes to the workspace an agent waits in, else the one written in before (state.json `recent` and
-// `agents`, model/nav.js); typing in a document here records this workspace as written in.
+// page in front. ⌘J goes to the workspace an agent waits in, else round the ones used last (state.json `recent` and
+// `agents`, model/nav.js); going to a workspace records it as used, typing in a document here as written in.
 // Dragging the sidebar's edge resizes only the document; the right pane keeps its width until its own edge is dragged.
 // Post-its (2026-09-22) float over all of it (post-its/ProjectPostIts.jsx).
 // The middle column (MATH-23) can take the whole window: the document's full screen hides the sidebar and the right pane,
@@ -1541,6 +1541,16 @@ export default function Workspace({ tree, library, initialWorkspaceId, initialTa
     if (!active || !topic) return;
     if (nav.agents.some((agent) => agent.status === 'waiting' && agent.projectId === project.id && agent.workspaceId === topic.id)) api.seenAgents(project.id, topic.id).catch(() => {});
   }, [active, nav, topic && topic.id, project.id]); // eslint-disable-line react-hooks/exhaustive-deps
+  // Being in a workspace is using it (2026-11-13; until then only typing in one counted, and one read, annotated or worked
+  // in from a terminal was never among ⌘J's): told to the main process as it is gone to. `turned`: ⌘J went there, which
+  // keeps its place among the recent ones, so the next press goes on to the one after instead of back.
+  const turned = React.useRef(null);
+  React.useEffect(() => {
+    if (!active || !topic || typeof api.recordUse !== 'function') return;
+    const turn = turned.current === topic.id;
+    turned.current = null;
+    api.recordUse(project.id, topic.id, { turn }).catch(() => {});
+  }, [active, topic && topic.id, project.id]); // eslint-disable-line react-hooks/exhaustive-deps
   // The next row and ⌘J go only to this project's workspaces (2026-10-01); state.json keeps the other projects' places, and
   // their own windows show them. Filtered before nextPlace, which picks one: a pick from another project would empty the row.
   const navHere = React.useMemo(() => ({
@@ -1587,7 +1597,7 @@ export default function Workspace({ tree, library, initialWorkspaceId, initialTa
       const theirs = held.agents.filter((agent) => agent.projectId === project.id && agent.workspaceId === id);
       const bart = theirs.some((agent) => agent.status === 'waiting') ? 'waiting' : theirs.some((agent) => agent.status === 'running') ? 'running' : null;
       const edit = held.recent.find((entry) => entry.projectId === project.id && entry.workspaceId === id);
-      return { name: at.node.name, above, bart, editedAt: edit ? edit.at : null };
+      return { name: at.node.name, above, bart, editedAt: edit ? (edit.wrote === undefined ? edit.at : edit.wrote) : null }; // written in, not only gone to
     },
     read: (id) => {
       const open = peekRef.current.docs[`ws:${id}`];
@@ -1760,7 +1770,7 @@ export default function Workspace({ tree, library, initialWorkspaceId, initialTa
     if (entry.kind === 'repo' && sandboxes) sandboxes.clearNotifications([entry.notification.id]);
   };
   // ⌘J (2026-10-13: "Next agent needing attention"): what failed, then what needs you, then what finished, oldest first,
-  // never the one just gone to; with nothing waiting, the project written in before (model/nav.js nextPlace).
+  // never the one just gone to; with nothing waiting, the recent projects in turn (model/nav.js nextPlace).
   const lastAgent = React.useRef(null);
   const goNextAgentRef = React.useRef(() => {});
   goNextAgentRef.current = () => {
@@ -1770,6 +1780,7 @@ export default function Workspace({ tree, library, initialWorkspaceId, initialTa
       .sort((a, b) => AGENT_RANK[b.state] - AGENT_RANK[a.state] || time(a.at) - time(b.at));
     if (queue.length) { lastAgent.current = queue[0].id; goAgent(queue[0]); return; }
     lastAgent.current = null;
+    if (next && next.why === 'recent') turned.current = next.workspaceId;
     goTo(next);
   };
   const seenAll = () => {
@@ -2468,7 +2479,7 @@ export default function Workspace({ tree, library, initialWorkspaceId, initialTa
           width={rail}
           hidden={!railShown}
           project={project}
-          onOpenProject={(id) => { const last = nav.recent.find((entry) => entry.projectId === id); onOpenProject(id, last ? last.workspaceId : null); }}
+          onOpenProject={(id) => { const last = nav.recent.filter((entry) => entry.projectId === id).sort((x, y) => String(y.at).localeCompare(String(x.at)))[0]; onOpenProject(id, last ? last.workspaceId : null); }}
           onNewProject={onNewProject}
           onAllProjects={onHome}
           onRenameProject={renameProject}

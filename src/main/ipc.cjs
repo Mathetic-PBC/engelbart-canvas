@@ -397,7 +397,7 @@ function registerEngelbartIpc({ curius = null, ipcMain, trustedHandler, store, o
   // A project's Stage tabs (MATH-10): read once when its Stage opens, written as they change.
   handle('stage', withCtx((ctx, projectId) => projects.readStage(ctx, projectId)));
   handle('set-stage', withCtx((ctx, projectId, value) => projects.writeStage(ctx, projectId, value)));
-  // Where to go next (the sidebar's next row, ⌘J): the workspaces written in last and the agents running or waiting.
+  // Where to go next (the sidebar's next row, ⌘J): the workspaces used last and the agents running or waiting.
   // Every change is announced on `engelbart:nav`; the renderer reads `nav` again.
   const navChanged = () => notify('engelbart:nav', {});
   handle('nav', withCtx((ctx) => projects.readNav(ctx)));
@@ -507,6 +507,8 @@ function registerEngelbartIpc({ curius = null, ipcMain, trustedHandler, store, o
     } catch (error) { return { error: error && error.message ? error.message : 'The PDF could not be kept.' }; }
   });
   handle('record-edit', withCtx((ctx, pid, wid) => { projects.recordEdit(ctx, str(pid, 'project id', 64), str(wid, 'workspace id', 64)); navChanged(); return true; }));
+  // Going to a workspace is using it (2026-11-13); `turn`: ⌘J went there, and it keeps its place among the recent ones.
+  handle('record-use', withCtx((ctx, pid, wid, how) => { projects.recordUse(ctx, str(pid, 'project id', 64), str(wid, 'workspace id', 64), { turn: !!how && how.turn === true }); navChanged(); return true; }));
   handle('seen-agents', withCtx((ctx, pid, wid) => { const seen = projects.seenAgents(ctx, str(pid, 'project id', 64), str(wid, 'workspace id', 64)); if (seen) navChanged(); return seen; }));
   handle('list-projects', withCtx((ctx) => projects.listProjects(ctx)));
   saving('create-project', withCtx((ctx, input) => projects.createProject(ctx, projectInput(input))), { project: (_args, out) => out && out.id });

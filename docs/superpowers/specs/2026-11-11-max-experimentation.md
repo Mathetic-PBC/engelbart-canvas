@@ -180,3 +180,19 @@ Bart's `<stage>` held 11 of that page's 30 marks: a 6,000-character budget.
 - **Bounds on what a page may send**: a passage 100,000 characters (5,000: a longer selection was silently not highlighted), a note 200,000 (20,000: a longer one was dropped without a word). A question to an agent is still at most 8,000 characters, as from a document.
 
 Not known: how many of the 12 annotated pdfs have an address (the library was not opened; six have a copy under `assets/pdfs`). Not run against Curius itself: the link comment call and its answer's shape (`link.comment` is read loosely), and how Curius shows a pdf link's highlights. A highlight removed on Curius itself is not noticed here.
+
+## 2026-11-13
+
+Hudson: "Fix the … Command+J … it's not saving the last 3 … it should be save the ones I've used in the last hour or the
+last 3 that I've used, whichever has more. Right now Command+J like isn't even rotating between them." What his
+`state.json` showed (read only: counts, ages): `recent` held three workspaces, one of them the project's in front (the
+one he was in, 2 minutes old), the other two another project's, 14 hours old. ⌘J goes round one project's workspaces
+(2026-10-01), so it had nowhere to go.
+
+- **The last three are each project's own** (`cleanRecent`, `src/main/store/projects.cjs`). They were counted over all projects and then filtered to the window's project, which could leave one.
+- **Used, not written in.** Going to a workspace counts (`recordUse`, IPC `record-use`, told by the workspace screen as its workspace changes); until now only typing in its document or a note did, so a workspace read, annotated or worked in from a terminal was never among them. `wrote` on an entry keeps when it was last typed in or made (null for one only gone to; an entry without the key is from before and was written in): the sidebar's "worked in last" and a mention's peek ("edited … ago") read that, not `at`.
+- **An hour** (`RECENT_WINDOW`; it was thirty minutes).
+- **A turn of ⌘J keeps the order** (`recordUse` `turn`): the time is the new one, the place in the row is not. Moved to the front, as any other visit is, two presses would only go there and back. Kept by when each was used, not by its place in the row, since a turn leaves the row out of time order.
+- Not changed: an agent that needs you still comes before any of them; ⌘J stays within the window's project.
+
+Checked: `test/projects.test.cjs`, `test/nav-model.test.cjs`; `scripts/smoke-next-workspace.cjs` (the real app, hidden, disposable data: five used in the hour go round with nothing typed; a clicked one is then the front; the state above still turns through the project's three). Not seen in his own window. Until a second workspace of a project has been gone to after the restart, that project has the one entry it had.

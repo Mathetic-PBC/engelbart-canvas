@@ -58,6 +58,7 @@ const engelbartAPI = Object.freeze({
   setStage: invoke('set-stage'),
   nav: invoke('nav'),
   recordEdit: invoke('record-edit'),
+  recordUse: invoke('record-use'),
   seenAgents: invoke('seen-agents'),
   onNav: (callback) => subscribe('engelbart:nav', callback),
   // the sidebar's folders: the person's own, the same in every project, and every change of them ({ folders })

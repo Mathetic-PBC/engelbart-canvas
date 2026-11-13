@@ -29,6 +29,30 @@ test('next: with nothing waiting, the recent workspaces take turns; an edit make
   assert.equal(nextPlace({ here: here('a', Q), recent }).workspaceId, 'a', 'the same workspace id in another project is another place');
 });
 
+test('next: turns of ⌘J that keep the order go through every recent workspace and round, however many (2026-11-13)', async () => {
+  const { nextPlace } = await load();
+  // A turn leaves `recent` as it was (main/store/projects.cjs recordUse `turn`), so only `here` moves.
+  const recent = ['a', 'b', 'c', 'd', 'e'].map((id, i) => place(id, `2026-11-13T12:0${5 - i}:00.000Z`));
+  const seen = [];
+  let at = 'a';
+  for (let press = 0; press < 5; press += 1) { at = nextPlace({ here: here(at), recent }).workspaceId; seen.push(at); }
+  assert.deepEqual(seen, ['b', 'c', 'd', 'e', 'a']);
+  // Gone to by a click, a workspace is at the front: the next turn is where you came from, then on round.
+  const clicked = [place('d', '2026-11-13T12:10:00.000Z'), ...recent.filter((entry) => entry.workspaceId !== 'd')];
+  assert.equal(nextPlace({ here: here('d'), recent: clicked }).workspaceId, 'a');
+});
+
+test('workspaces worked in last: a recent entry counts by when it was written in, not when it was gone to', async () => {
+  const { workspaceActivity } = await import(pathToFileURL(path.join(__dirname, '../src/renderer/model/sidebar.js')).href);
+  const roots = [{ id: 'a', edited: '2026-11-13T09:00:00.000Z', children: [] }, { id: 'b', edited: '2026-11-13T09:00:00.000Z', children: [] }, { id: 'c', edited: '2026-11-13T09:00:00.000Z', children: [] }];
+  const { own } = workspaceActivity(roots, [
+    { workspaceId: 'a', at: '2026-11-13T12:00:00.000Z', wrote: null },
+    { workspaceId: 'b', at: '2026-11-13T12:00:00.000Z', wrote: '2026-11-13T11:00:00.000Z' },
+    { workspaceId: 'c', at: '2026-11-13T10:00:00.000Z' },
+  ]);
+  assert.deepEqual(['a', 'b', 'c'].map((id) => new Date(own.get(id)).toISOString().slice(11, 16)), ['09:00', '11:00', '10:00']);
+});
+
 test('next: an agent waiting for you comes first, the one that has waited longest; running ones and the one you are in never count', async () => {
   const { nextPlace } = await load();
   const recent = [place('a', '2026-09-22T12:00:00.000Z'), place('b', '2026-09-22T11:00:00.000Z')];

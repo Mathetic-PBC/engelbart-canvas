@@ -1335,17 +1335,21 @@ function removeFromFolder(ctx, folderId, id) {
 /* ------------------------------------------------------------- where to next */
 
 // What the sidebar's "next" row and ⌘J go to (2026-09-22), kept in state.json beside the views:
-//   recent: [{ projectId, workspaceId, at }]  the workspaces written in, newest first: every one written in during the last
-//           thirty minutes, or the last three, whichever is more (2026-09-23, Hudson: "whichever group contains MORE
-//           workspaces"). A workspace is written in when it is made, or when its document or a note open in it is typed
-//           into; looking around does not count.
+//   recent: [{ projectId, workspaceId, at, wrote }]  the workspaces used, the one used last first: of each project, every
+//           one used during the last hour, or its last three, whichever is more (2026-09-23, Hudson: "whichever group
+//           contains MORE workspaces"; 2026-11-13: "the ones I've used in the last hour or the last 3 that I've used").
+//           A workspace is used when it is gone to, made, or its document or a note open in it is typed into (`at`);
+//           `wrote` is when it was last made or typed into, null for one only gone to. The three are each project's
+//           own: ⌘J goes round one project's workspaces, and counted over all projects, three used elsewhere left the
+//           project in front with one, the one you are in, and ⌘J with nowhere to go. A turn of ⌘J is a use that keeps
+//           the workspace's place in the row (recordUse `turn`), or two presses would only go there and back.
 //   agents: [{ id, kind, projectId, workspaceId, doc, status, started, finished }]  every agent the app started that is
 //           still `running`, or has finished and is `waiting` for you to look (it is dropped when its workspace is
 //           visited). `kind` is 'bart' (the inline @bart asks) or 'build' (a Build's turn, 2026-09-25); `workspaceId`
 //           may be null for an agent that belongs to no workspace (a post-it's quick task). A `running` row from an
 //           earlier run of the app is stale and is not read.
 const RECENT_KEEP = 3;
-const RECENT_WINDOW = 30 * 60 * 1000;
+const RECENT_WINDOW = 60 * 60 * 1000;
 const MAX_RECENT = 100;
 const MAX_AGENTS = 50;
 const AGENT_KINDS = new Set(['bart', 'brainstorm', 'discover', 'create', 'build']);
@@ -1353,18 +1357,26 @@ const AGENT_STATUSES = new Set(['running', 'waiting']);
 const liveAgents = new Set(); // ids of the agents running in this process
 const isoOrNull = (value) => (typeof value === 'string' && value.length <= 40 && !Number.isNaN(Date.parse(value)) ? value : null);
 
-/** Newest first, once each: the first three whatever their age, then any other written in during the last thirty minutes. */
+/**
+ * Once each, in the order held: of each project, the three used last whatever their age, and any other used during the
+ * last hour. An entry with no `wrote` is from before going to a workspace counted (2026-11-13): it was written in then.
+ */
 function cleanRecent(value, now = Date.now()) {
-  const out = [];
+  const held = [];
   for (const entry of Array.isArray(value) ? value : []) {
     const input = plainObject(entry) || {};
     const projectId = idOrNull(input.projectId), workspaceId = idOrNull(input.workspaceId), at = isoOrNull(input.at);
-    if (!projectId || !workspaceId || !at || out.some((held) => held.projectId === projectId && held.workspaceId === workspaceId)) continue;
-    if (out.length >= RECENT_KEEP && !(now - Date.parse(at) <= RECENT_WINDOW)) continue;
-    out.push({ projectId, workspaceId, at });
-    if (out.length >= MAX_RECENT) break;
+    if (!projectId || !workspaceId || !at || held.some((had) => had.projectId === projectId && had.workspaceId === workspaceId)) continue;
+    held.push({ projectId, workspaceId, at, wrote: input.wrote === undefined ? at : isoOrNull(input.wrote) });
   }
-  return out;
+  const kept = new Set(), counts = new Map();
+  for (const entry of [...held].sort((a, b) => Date.parse(b.at) - Date.parse(a.at))) {
+    const had = counts.get(entry.projectId) || 0;
+    if (had >= RECENT_KEEP && !(now - Date.parse(entry.at) <= RECENT_WINDOW)) continue;
+    counts.set(entry.projectId, had + 1);
+    kept.add(entry);
+  }
+  return held.filter((entry) => kept.has(entry)).slice(0, MAX_RECENT);
 }
 
 // A highlight on a pdf (MATH-27): its mark's id (PaperView's, not a uuid), the library row or the address the pdf is, its page.
@@ -1423,14 +1435,23 @@ function readNav(ctx) {
   return { recent, agents };
 }
 
-/** A workspace was written in (or made): it moves to the front of `recent`, with the time. */
-function recordEdit(ctx, projectId, workspaceId) {
+/**
+ * A workspace was used: gone to, or (`wrote`) made or written in. It moves to the front of `recent`, with the time. A
+ * `turn` (⌘J went to it) keeps its place when it is already among them, so the next press goes on to the one after.
+ */
+function recordUse(ctx, projectId, workspaceId, { wrote = false, turn = false } = {}) {
   findWorkspace(ctx, projectId, workspaceId);
-  const held = readState(ctx).recent;
-  const recent = cleanRecent([{ projectId, workspaceId, at: nowIso() }, ...(Array.isArray(held) ? held : [])]);
+  const held = cleanRecent(readState(ctx).recent);
+  const at = held.findIndex((entry) => entry.projectId === projectId && entry.workspaceId === workspaceId);
+  const now = nowIso();
+  const entry = { projectId, workspaceId, at: now, wrote: wrote ? now : at < 0 ? null : held[at].wrote };
+  const recent = cleanRecent(turn && at >= 0 ? held.map((had, i) => (i === at ? entry : had)) : [entry, ...held.filter((had, i) => i !== at)]);
   writeState(ctx, { recent });
   return recent;
 }
+
+/** A workspace was written in (or made). */
+const recordEdit = (ctx, projectId, workspaceId) => recordUse(ctx, projectId, workspaceId, { wrote: true });
 
 function writeAgents(ctx, change) {
   const agents = change(cleanAgents(readState(ctx).agents));
@@ -1598,6 +1619,7 @@ module.exports = {
   writeStage,
   readNav,
   recordEdit,
+  recordUse,
   readStarred,
   setStarred,
   cleanDocRef,

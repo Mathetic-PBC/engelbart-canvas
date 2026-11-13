@@ -555,24 +555,80 @@ test('where to next: state.json keeps the last three workspaces written in and t
   assert.deepEqual(nav.agents.map((agent) => agent.id), ['kept']);
   assert.equal(nav.recent.length, 4);
 
-  // Older than thirty minutes: only the newest three stay, however many there were (2026-09-23).
+  // Older than an hour: only the newest three stay, however many there were (2026-09-23; an hour since 2026-11-13).
   const old = (minutes) => new Date(Date.now() - minutes * 60000).toISOString();
   fs.writeFileSync(file, JSON.stringify({ ...state, agents: [], recent: [
     { projectId: project.id, workspaceId: d.id, at: old(5) },
-    { projectId: project.id, workspaceId: a.id, at: old(40) },
-    { projectId: project.id, workspaceId: c.id, at: old(50) },
-    { projectId: project.id, workspaceId: b.id, at: old(60) },
+    { projectId: project.id, workspaceId: a.id, at: old(70) },
+    { projectId: project.id, workspaceId: c.id, at: old(80) },
+    { projectId: project.id, workspaceId: b.id, at: old(90) },
   ] }));
   assert.deepEqual(projects.readNav(ctx).recent.map((entry) => entry.name), ['Delta', 'Alpha', 'Gamma'], 'the last three when fewer than three are fresh');
   fs.writeFileSync(file, JSON.stringify({ ...state, agents: [], recent: [
     { projectId: project.id, workspaceId: d.id, at: old(1) },
     { projectId: project.id, workspaceId: a.id, at: old(2) },
     { projectId: project.id, workspaceId: c.id, at: old(3) },
-    { projectId: project.id, workspaceId: b.id, at: old(29) },
+    { projectId: project.id, workspaceId: b.id, at: old(55) },
   ] }));
-  assert.equal(projects.readNav(ctx).recent.length, 4, 'all four when all four are fresh');
+  assert.equal(projects.readNav(ctx).recent.length, 4, 'all four when all four were used in the last hour (the thirty minutes it was kept none past the third)');
   projects.recordEdit(ctx, project.id, a.id);
   assert.deepEqual(projects.readNav(ctx).recent.map((entry) => entry.name), ['Alpha', 'Delta', 'Gamma', 'Beta']);
+});
+
+test('where to next: a workspace gone to is one used, the last three are each project\'s own, and a turn of ⌘J keeps the order (2026-11-13)', async () => {
+  const project = await projects.createProject(ctx, 'Turns');
+  const other = await projects.createProject(ctx, 'Turns elsewhere');
+  const [a, b, c, d] = await Promise.all(['Alpha', 'Beta', 'Gamma', 'Delta'].map((name) => projects.createWorkspace(ctx, project.id, { name })));
+  const others = await Promise.all(['One', 'Two', 'Three'].map((name) => projects.createWorkspace(ctx, other.id, { name })));
+  const file = path.join(layout.testRoot, 'state.json');
+  const state = JSON.parse(fs.readFileSync(file, 'utf8'));
+  const old = (minutes) => new Date(Date.now() - minutes * 60000).toISOString();
+  const mine = () => projects.readNav(ctx).recent.filter((entry) => entry.projectId === project.id);
+  const names = () => mine().map((entry) => entry.name);
+
+  // Hudson's state.json on 2026-11-12: three in all, one of them this project's, so ⌘J had nowhere to go. Another
+  // project's workspaces, however lately used, take none of this project's three places.
+  fs.writeFileSync(file, JSON.stringify({ ...state, recent: [
+    ...others.map((workspace, i) => ({ projectId: other.id, workspaceId: workspace.id, at: old(1 + i) })),
+    { projectId: project.id, workspaceId: a.id, at: old(200) },
+    { projectId: project.id, workspaceId: b.id, at: old(900) },
+    { projectId: project.id, workspaceId: c.id, at: old(1500) },
+    { projectId: project.id, workspaceId: d.id, at: old(3000) },
+  ] }));
+  assert.deepEqual(names(), ['Alpha', 'Beta', 'Gamma'], 'this project\'s last three, whatever was used elsewhere since');
+  assert.equal(projects.readNav(ctx).recent.filter((entry) => entry.projectId === other.id).length, 3);
+  assert.ok(mine().every((entry) => entry.wrote === entry.at), 'an entry from before visits counted was a workspace written in');
+
+  // Going to a workspace is using it: it comes to the front, written in or not.
+  projects.recordUse(ctx, project.id, d.id);
+  assert.deepEqual(names(), ['Delta', 'Alpha', 'Beta'], 'gone to: the newest; the oldest of four leaves');
+  assert.equal(mine()[0].wrote, null, 'only gone to: not written in');
+  assert.throws(() => projects.recordUse(ctx, project.id, '99999999-9999-4999-8999-999999999999'), /Unknown workspace/);
+
+  // A turn of ⌘J keeps the order, so the next turn goes on to the one after and round; its time is the new one.
+  const before = mine()[1];
+  projects.recordUse(ctx, project.id, a.id, { turn: true });
+  assert.deepEqual(names(), ['Delta', 'Alpha', 'Beta'], 'a turn does not bring it to the front');
+  assert.ok(Date.parse(mine()[1].at) > Date.parse(before.at), 'and it was used now');
+  assert.equal(mine()[1].wrote, before.wrote, 'a turn is not writing: when it was written in stays');
+  projects.recordUse(ctx, project.id, c.id, { turn: true });
+  assert.deepEqual(names(), ['Gamma', 'Delta', 'Alpha'], 'a turn to one not among them is a visit like any other; the oldest used leaves, not the last in the row');
+
+  // Writing brings it to the front and is remembered as writing.
+  projects.recordEdit(ctx, project.id, a.id);
+  assert.deepEqual(names(), ['Alpha', 'Gamma', 'Delta']);
+  assert.equal(mine()[0].wrote, mine()[0].at);
+  projects.recordUse(ctx, project.id, a.id);
+  assert.ok(mine()[0].wrote && Date.parse(mine()[0].wrote) <= Date.parse(mine()[0].at), 'going to it again keeps when it was written in');
+
+  // Kept by when each was used, not by its place in the row: of four all older than the hour, the three used last stay.
+  fs.writeFileSync(file, JSON.stringify({ ...JSON.parse(fs.readFileSync(file, 'utf8')), recent: [
+    { projectId: project.id, workspaceId: a.id, at: old(500), wrote: null },
+    { projectId: project.id, workspaceId: b.id, at: old(90), wrote: null },
+    { projectId: project.id, workspaceId: c.id, at: old(80), wrote: null },
+    { projectId: project.id, workspaceId: d.id, at: old(70), wrote: null },
+  ] }));
+  assert.deepEqual(names(), ['Beta', 'Gamma', 'Delta'], 'the first in the row was used longest ago');
 });
 
 test('the sidebar\'s Starred: a project\'s starred library ids in state.json, oldest first, once each; another project\'s are its own (2026-10-07)', async () => {
