@@ -733,7 +733,7 @@ function createBrowserViews({ electron, getWindow, send, appName, fileRoot, onLa
   function contextMenu(contents, params, tab) {
     const template = [];
     if (tab && params.linkURL && allowed(params.linkURL, contents)) {
-      template.push({ label: 'Open Link in New Tab', click: () => send('browser:open-tab', { url: params.linkURL, from: tab }) });
+      template.push({ label: 'Open Link in New Tab', click: () => send('browser:open-tab', { url: params.linkURL, from: tab, background: true }) }); // no view yet: the Stage makes the tab
     }
     if (params.linkURL) template.push({ label: 'Copy Link', click: () => clipboard.writeText(params.linkURL) }, { type: 'separator' });
     if (params.isEditable) template.push({ role: 'cut' }, { role: 'copy' }, { role: 'paste' }, { role: 'selectAll' }, { type: 'separator' });
@@ -1694,7 +1694,13 @@ function createBrowserViews({ electron, getWindow, send, appName, fileRoot, onLa
     return true;
   }
 
-  /** New windows keep their opener. With features it is a popup; otherwise a tab around the contents Chromium made. */
+  /**
+   * New windows keep their opener. With features it is a popup; otherwise a tab: around the contents Chromium made (a
+   * window.open, a target=_blank link), or, when it made none, one the Stage makes and loads itself (2026-11-14). It
+   * makes none for a ⌘-click on a plain link, which is a navigation sent to another tab and not a window opened: the tab
+   * was made around nothing and the link never loaded. `background-tab` (a ⌘-click, a middle click) opens behind the
+   * page being read, as in any browser; `foreground-tab` (⌘⇧-click, target=_blank) comes to the front.
+   */
   function windowOpenHandler(from, contents) {
     return ({ url, disposition }) => {
       if (isGithubSignIn(url)) { void shell.openExternal(url).catch(() => {}); return { action: 'deny' }; }
@@ -1711,7 +1717,15 @@ function createBrowserViews({ electron, getWindow, send, appName, fileRoot, onLa
           },
         };
       }
-      return { action: 'allow', createWindow: (options) => adopt(options, from) };
+      const background = disposition === 'background-tab';
+      return {
+        action: 'allow',
+        createWindow: (options) => {
+          if (options && options.webContents) return adopt(options, from, background);
+          send('browser:open-tab', { url, from, background });
+          return contents; // no contents were made, so none are expected back
+        },
+      };
     };
   }
 
@@ -1733,12 +1747,12 @@ function createBrowserViews({ electron, getWindow, send, appName, fileRoot, onLa
     popup.on('closed', () => popups.delete(popup));
   }
 
-  function adopt(options, from) {
+  function adopt(options, from, background = false) {
     const win = getWindow();
     const view = new WebContentsView({ webContents: options.webContents, webPreferences: { ...WEB_PREFERENCES, partition } });
     const id = nextId('tab');
     attach(id, view, win);
-    send('browser:open-tab', { id, url: view.webContents.getURL(), from });
+    send('browser:open-tab', { id, url: view.webContents.getURL(), from, background });
     return view.webContents;
   }
 

@@ -687,18 +687,21 @@ const Stage = React.forwardRef(function Stage({ projectId, visible, full, onFull
     });
   }, []);
 
-  // A tab a page opened arrives with its view already made (id); nothing else is loaded here.
-  const adoptTab = React.useCallback((url, id, from) => {
+  // A tab a page opened arrives with its view already made (id); nothing else is loaded here. `background` (the link
+  // that asked for it was ⌘-clicked): behind the page being read.
+  const adoptTab = React.useCallback((url, id, from, background = false) => {
     const next = { ...blankTab(), id, url: url || 'about:blank', from: from || null, opened: true };
     setTabs((current) => [...current, next]);
-    setActiveId(next.id);
+    if (!background) setActiveId(next.id);
   }, []);
 
   // Where something being opened goes (model/stage.js placeTab); answers the tab's id, or null when it was open already.
   // `find`: a passage to find there once it is ready, given to the new tab or to the one that comes forward; `to`, where its section ends.
   // `newTab` (a ⌘-click on a link): a tab of its own, even when one shows it already. `sections`: an @discover guide's for
-  // the paper, which come with the passage and replace the tab's (model/stage.js withPassage).
-  const claim = (key, find = '', to = '', { newTab = false, sections = null, also = '', page = null } = {}) => {
+  // the paper, which come with the passage and replace the tab's (model/stage.js withPassage). `background` (a ⌘-click on
+  // a link in a page, 2026-11-14): a tab added stays behind the one in front, as in any browser; one that takes the place
+  // of the tab in front (a blank one, or at the most tabs) is in front as it was.
+  const claim = (key, find = '', to = '', { newTab = false, sections = null, also = '', page = null, background = false } = {}) => {
     const current = tabsRef.current;
     const front = Math.max(0, current.findIndex((t) => t.id === (frontRef.current || current[0].id)));
     const place = placeTab(current, front, key, { newTab, also });
@@ -718,6 +721,7 @@ const Stage = React.forwardRef(function Stage({ projectId, visible, full, onFull
     } else {
       tabsRef.current = [...current, fresh];
       setTabs((list) => [...list, fresh]);
+      if (background) return fresh.id;
     }
     frontRef.current = fresh.id;
     setActiveId(fresh.id);
@@ -781,6 +785,8 @@ const Stage = React.forwardRef(function Stage({ projectId, visible, full, onFull
   // Typed (or picked) into the tab in front: a path is read, anything else is where the page goes.
   const navigate = async (id, input) => {
     if (isGithubSignIn(kindOf(input).url)) { await api.openExternal(kindOf(input).url); setTyping(false); setDraft(stripScheme(tab.url)); return; }
+    // the address field is the front tab's: a tab loading behind it (a ⌘-clicked link) writes nothing there
+    const showDraft = (value) => { if ((frontRef.current || tabsRef.current[0].id) === id) setDraft(value); };
     update(id, (t) => ({ ...t, pdf: null, pdfForward: null, item: null, row: null }));
     let next = kindOf(input);
     const path = next.kind === 'disk' || next.kind === 'file' || (!hasScheme(input) && next.kind !== 'local' && next.kind !== 'sandbox' && next.kind !== 'blank' && looksLikePlace(input) && /^[.~/]|\.[a-z0-9]{1,8}(?:[#?].*)?$/i.test(input) && !/\.(com|org|net|io|dev|ai|app|edu|gov|co|xyz|me)(?:[/:#?].*)?$/i.test(input));
@@ -789,12 +795,12 @@ const Stage = React.forwardRef(function Stage({ projectId, visible, full, onFull
       try {
         const result = await api.stageFile(projectId, place);
         apply(id, result, null);
-        setDraft(stripScheme(result.path || place));
+        showDraft(stripScheme(result.path || place));
         return;
       } catch (error) {
         if (next.kind === 'file' || next.kind === 'disk') {
           update(id, (t) => ({ ...t, url: 'about:blank', file: { kind: 'error', path: input, name: basename(input), message: errorMessage(error) } }));
-          setDraft(input);
+          showDraft(input);
           return;
         }
         next = kindOf(`https://${input}`); // `report.html` that is no file here: a site after all
@@ -802,7 +808,7 @@ const Stage = React.forwardRef(function Stage({ projectId, visible, full, onFull
     }
     if (isPage(next)) load(id, next.url);
     update(id, (t) => ({ ...t, opened: false, file: null, url: next.url || input, web: isPage(next) && t.web ? { ...t.web, error: null } : t.web }));
-    setDraft(stripScheme(next.url || input));
+    showDraft(stripScheme(next.url || input));
   };
 
   // Opened from elsewhere — the sidebar, an @mention, a link in the document or the terminal, the all-projects screen.
@@ -1048,7 +1054,12 @@ const Stage = React.forwardRef(function Stage({ projectId, visible, full, onFull
     const offPdf = api.onBrowserPdf(receivePdf);
     const offFound = api.onBrowserFound((result) => { const h = keys.current; if (h && h.finding && result.id === h.tabId) setMatches({ matches: result.matches, active: result.active }); });
     const offShortcut = api.onBrowserShortcut(({ name, tab: from }) => { if (keys.current) keys.current.shortcut(name, from); });
-    const offOpen = api.onBrowserOpenTab(({ url, id, from }) => adoptTab(url, id, from));
+    // A tab a page asked for: with its view made (id), adopted; with none (a ⌘-click on a plain link, Open Link in New
+    // Tab), opened here as any link is, in a tab of its own.
+    const offOpen = api.onBrowserOpenTab(({ url, id, from, background }) => {
+      if (id) adoptTab(url, id, from, !!background);
+      else if (url && keys.current) keys.current.openInput(url, { newTab: true, background: !!background });
+    });
     const offClosed = api.onBrowserClosed(({ id }) => dropTab(id));
     const offLogin = api.onBrowserLogin((request) => setLogins((current) => [...current, request]));
     const offFocus = api.onBrowserFocusAddress(() => { if (addressRef.current) { addressRef.current.focus(); addressRef.current.select(); } });

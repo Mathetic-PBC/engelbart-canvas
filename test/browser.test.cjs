@@ -200,10 +200,30 @@ test('views: one page shows at a time, pages stay locked down, windows become ta
   assert.equal(opened[1].from, 'a');
   assert.equal(views.has(opened[1].id), true);
   assert.equal(fake.made.at(-1).webContents.marker, 'chromium-made');
+  assert.equal(opened[1].background, false);
   // window.close() from the page closes its tab.
   made.emit('destroyed');
   assert.equal(views.has(opened[1].id), false);
   assert.deepEqual(sent.at(-1), ['browser:closed', { id: opened[1].id }]);
+
+  // A ⌘-click on a plain link (2026-11-14) is a navigation sent to another tab: Chromium made no contents for it, so no
+  // view is made around nothing. The Stage is told the address and makes the tab, behind the page being read.
+  const before = fake.made.length;
+  const clicked = a.webContents.windowOpen({ url: 'https://example.com/next', disposition: 'background-tab' });
+  assert.equal(clicked.action, 'allow');
+  assert.equal(clicked.createWindow({ webContents: undefined, show: true }), a.webContents);
+  assert.deepEqual(sent.at(-1), ['browser:open-tab', { url: 'https://example.com/next', from: 'a', background: true }]);
+  assert.equal(fake.made.length, before, 'no view was made');
+  // ⌘⇧-click: the same, and it comes to the front.
+  a.webContents.windowOpen({ url: 'https://example.com/front', disposition: 'foreground-tab' }).createWindow({});
+  assert.deepEqual(sent.at(-1), ['browser:open-tab', { url: 'https://example.com/front', from: 'a', background: false }]);
+  // A ⌘-click on a link that asks for a window of its own: the contents Chromium made, adopted behind the page.
+  const behind = Object.assign(new EventEmitter(), { marker: 'chromium-made-behind' });
+  assert.equal(a.webContents.windowOpen({ url: 'https://example.com/blank', disposition: 'background-tab' }).createWindow({ webContents: behind }), behind);
+  assert.equal(sent.at(-1)[0], 'browser:open-tab');
+  assert.equal(sent.at(-1)[1].background, true);
+  assert.equal(views.has(sent.at(-1)[1].id), true);
+  behind.emit('destroyed');
 
   // HTTP authentication asks the person; no answer, or a malformed one, cancels.
   const given = [];
