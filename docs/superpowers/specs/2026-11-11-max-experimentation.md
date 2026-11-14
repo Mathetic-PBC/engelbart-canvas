@@ -196,3 +196,14 @@ one he was in, 2 minutes old), the other two another project's, 14 hours old. �
 - Not changed: an agent that needs you still comes before any of them; ⌘J stays within the window's project.
 
 Checked: `test/projects.test.cjs`, `test/nav-model.test.cjs`; `scripts/smoke-next-workspace.cjs` (the real app, hidden, disposable data: five used in the hour go round with nothing typed; a clicked one is then the front; the state above still turns through the project's three). Not seen in his own window. Until a second workspace of a project has been gone to after the restart, that project has the one entry it had.
+
+Hudson, the same day: "Add a 'Create daily journal' button when i click on a project … where it basically creates a
+subproject titled mm-dd-yyyy everyday, just like obsidian does."
+
+- **A daily journal** is a project whose `meta.json` has `journal: true` (`setJournal`, `journalToday`, `ensureJournals` in `src/main/store/projects.cjs`; IPC `set-journal`). Its menu in the sidebar (a right click on its row) has **Create daily journal** after "Create project within …": the project is marked, today's project is made in it and gone to. Marked, the row reads **Stop daily journal**, which only unmarks it: the days made stay.
+- **Each day's is made** when the app starts, five seconds past each midnight while it runs, and when the computer wakes (`src/main/journal-clock.cjs`, started in `index.cjs`); the project's windows read their tree again. Only today's: a day the app never ran has none, as in Obsidian. The day is the computer's own time zone.
+- **The name is `mm-dd-yyyy`** (his words). A project already there named with two digits of the year (`11-13-26`, as his two were) is that day's, and no second one is put beside it; the next ones made have four.
+- Refused where nothing can be made under the project (four levels deep); the menu's row is disabled there.
+- Not done: opening today's when the app starts; a template for a day's page; days made for a journal on a second machine at once (each machine makes its own when its day turns, and the same name is found, not made twice).
+
+Checked: `test/projects.test.cjs`, `test/journal-clock.test.cjs`, `scripts/smoke-daily-journal.cjs` (the real app, hidden, disposable data: the menu, today's made and gone to, Stop, Create again the same day makes no second). Not seen in his own window; the midnight run only with a stand-in clock.

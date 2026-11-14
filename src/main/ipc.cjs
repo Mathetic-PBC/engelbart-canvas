@@ -763,6 +763,8 @@ function registerEngelbartIpc({ curius = null, ipcMain, trustedHandler, store, o
     navChanged();
     return created;
   }), { project: first });
+  // A daily journal (2026-11-13): the project is marked (or no longer is), and today's project is made in it when it has none.
+  saving('set-journal', withCtx((ctx, pid, wid, on) => projects.setJournal(ctx, str(pid, 'project id', 64), str(wid, 'workspace id', 64), on === true)), { project: first });
   saving('rename-workspace', withCtx((ctx, pid, wid, name) => projects.renameWorkspace(ctx, str(pid, 'project id', 64), str(wid, 'workspace id', 64), str(name, 'name'))), { project: first });
   // Delete in the switcher: the workspace, and all nested in it, into the sidebar's trash for a week; Restore there.
   saving('trash-workspace', withCtx((ctx, pid, wid) => { const out = projects.trashWorkspace(ctx, str(pid, 'project id', 64), str(wid, 'workspace id', 64)); navChanged(); return out; }), { project: first });

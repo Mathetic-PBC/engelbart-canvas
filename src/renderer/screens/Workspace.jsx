@@ -1639,6 +1639,18 @@ export default function Workspace({ tree, library, initialWorkspaceId, initialTa
   };
   const addTopic = () => createWorkspace().catch(onError);
 
+  // A project's menu, Create daily journal (2026-11-13): it is marked, today's project is made in it when it has none,
+  // and that one is gone to; Stop daily journal only unmarks it. Each later day's is made by the main process.
+  const setJournal = async (id, on) => {
+    try {
+      const out = await api.setJournal(project.id, id, on);
+      await reload();
+      if (on && out && out.today) selectTopic(out.today.id);
+    } catch (error) {
+      onError(error);
+    }
+  };
+
   const renameWorkspace = async (id, name) => {
     try {
       await api.renameWorkspace(project.id, id, name);
@@ -2494,6 +2506,7 @@ export default function Workspace({ tree, library, initialWorkspaceId, initialTa
           onCreateWorkspace={createWorkspace}
           onRenameWorkspace={renameWorkspace}
           onDeleteWorkspace={deleteTopic}
+          onJournal={typeof api.setJournal === 'function' ? setJournal : null}
           onOpenVersion={(version) => { goToVersion(version.workspaceId, { file: version.file, title: version.title }).catch(onError); }}
           onGoAgent={goAgent}
           onDismissAgent={dismissAgent}

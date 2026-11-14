@@ -438,6 +438,7 @@ export default function Rail({
   project, onOpenProject, onNewProject, onAllProjects, onRenameProject, onOpenProjectPage = () => {}, projectCounts = new Map(),
   roots = [], hereId = null, recent = [], visits = [], entries = [],
   onSelectWorkspace, onCreateWorkspace, onRenameWorkspace, onDeleteWorkspace, onOpenVersion,
+  onJournal = null, // (id, on): a project becomes a daily journal, or stops being one (2026-11-13)
   onGoAgent = () => {}, onDismissAgent = null, onNextAgent = () => {}, onSeenAll = () => {}, onToggleRail = () => {}, railHidden = false,
   rows = [], activeRowId = null, flashId = null,
   library = [], inRail = () => false, onOpenRow, onRenameRow, onRemoveRow, onLinkRow, onOpenHeld, onDropItems,
@@ -585,6 +586,10 @@ export default function Rail({
     setMenu({ at: { x: event.clientX, y: event.clientY }, items: [
       { label: 'Open', icon: <I.WorkspaceIcon size={14} />, onClick: () => go(id) },
       { label: `Create project within ${at.node.name}`, icon: <I.PlusIcon size={14} />, disabled: at.level >= MAX_DEPTH, title: at.level >= MAX_DEPTH ? 'Projects go four levels deep' : undefined, onClick: () => create(id) },
+      // A daily journal (2026-11-13): a project named mm-dd-yyyy is made in it each day, today's at once (and gone to).
+      ...(onJournal ? [at.node.journal
+        ? { label: 'Stop daily journal', icon: <I.CalendarIcon size={14} />, onClick: () => onJournal(id, false) }
+        : { label: 'Create daily journal', icon: <I.CalendarIcon size={14} />, disabled: at.level >= MAX_DEPTH, title: at.level >= MAX_DEPTH ? 'Projects go four levels deep' : undefined, onClick: () => onJournal(id, true) }] : []),
       { label: 'Rename', icon: <I.PencilIcon size={14} />, onClick: () => setRenaming(id) },
       { separator: true },
       { label: 'Delete', icon: <I.TrashIcon size={14} />, danger: true, onClick: () => onDeleteWorkspace(id) },

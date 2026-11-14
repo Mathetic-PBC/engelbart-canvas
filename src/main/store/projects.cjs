@@ -567,7 +567,8 @@ function workspaceRecord(dir) {
   const archives = (Array.isArray(meta.archives) ? meta.archives : [])
     .filter((entry) => entry && typeof entry.file === 'string' && ARCHIVE_RE.test(entry.file))
     .map((entry) => ({ file: entry.file, clearedAt: typeof entry.clearedAt === 'string' ? entry.clearedAt : null, title: typeof entry.title === 'string' ? entry.title.slice(0, 200) : '' }));
-  return { id: meta.id, name: path.basename(dir), context, removed, picked, chars, builds, archives, dir, created: meta.created || null };
+  // A daily journal (2026-11-13, meta.json `journal`): a project named for the day is made in it each day (journalToday).
+  return { id: meta.id, name: path.basename(dir), context, removed, picked, chars, builds, archives, dir, created: meta.created || null, journal: meta.journal === true };
 }
 
 function docChars(dir) {
@@ -596,7 +597,7 @@ function findWorkspace(ctx, projectId, workspaceId) {
 }
 
 function publicWorkspace(workspace) {
-  return { id: workspace.id, name: workspace.name, context: workspace.context, removed: workspace.removed, picked: workspace.picked || [], chars: workspace.chars, builds: workspace.builds || [], archives: workspace.archives || [], created: workspace.created };
+  return { id: workspace.id, name: workspace.name, context: workspace.context, removed: workspace.removed, picked: workspace.picked || [], chars: workspace.chars, builds: workspace.builds || [], archives: workspace.archives || [], created: workspace.created, journal: workspace.journal === true };
 }
 
 /** Every workspace of a project, flat, with its path from the project directory ("Agents/Inline chat agent"). */
@@ -748,6 +749,58 @@ function patchWorkspaceMeta(workspace, patch) {
   const meta = readJson(path.join(workspace.dir, 'meta.json'));
   writeJson(path.join(workspace.dir, 'meta.json'), { ...meta, ...patch });
   return publicWorkspace(workspaceRecord(workspace.dir));
+}
+
+/* ------------------------------------------------------------ daily journals */
+
+// A daily journal (2026-11-13, Hudson: "a subproject titled mm-dd-yyyy everyday, just like obsidian does"): a project
+// whose meta.json has `journal: true`. Each day a project named for that day is made in it: when it is marked, when the
+// app starts, when the day changes while the app runs and when the computer wakes (../journal-clock.cjs). A day is the
+// person's own (the computer's time zone). Only today's is made: a day the app never ran has none. One he named
+// himself with two digits of the year ("11-13-26", as his were before this) is that day's, and no second is put beside it.
+const two = (n) => String(n).padStart(2, '0');
+const journalName = (date = new Date()) => `${two(date.getMonth() + 1)}-${two(date.getDate())}-${date.getFullYear()}`;
+const journalNames = (date) => [journalName(date), `${two(date.getMonth() + 1)}-${two(date.getDate())}-${two(date.getFullYear() % 100)}`];
+
+/** Today's project in the journal `workspace` (of the project at `projectDir`), made when there is none. → { today, made } */
+async function journalToday(ctx, projectId, workspace, now = new Date()) {
+  const names = journalNames(now);
+  const held = workspaceRecords(workspace.dir).find((child) => names.includes(child.name));
+  if (held) return { today: publicWorkspace(held), made: false };
+  return { today: await createWorkspace(ctx, projectId, { name: names[0], parentId: workspace.id }), made: true };
+}
+
+/**
+ * A project becomes a daily journal, today's project made in it at once, or stops being one (the days made stay).
+ * Refused, and not marked, where nothing can be made under it. → { journal, today: the day's | null, made }
+ */
+async function setJournal(ctx, projectId, workspaceId, on, now = new Date()) {
+  const { project, workspace } = findWorkspace(ctx, projectId, workspaceId);
+  if (!on) return { journal: patchWorkspaceMeta(workspace, { journal: false }), today: null, made: false };
+  if (nestingOf(project.dir, workspace.dir) >= MAX_NESTING) throw new Error('Projects go four levels deep: there is no room for one inside this one.');
+  const day = await journalToday(ctx, projectId, workspace, now);
+  return { journal: patchWorkspaceMeta(workspace, { journal: true }), ...day };
+}
+
+/** Every journal of every project given its project for today. → the ones made: [{ projectId, workspaceId, parentId, name }] */
+async function ensureJournals(ctx, now = new Date()) {
+  const made = [];
+  for (const project of projectRecords(ctx)) {
+    const walk = async (parentDir, depth) => {
+      if (depth > 32) return;
+      for (const workspace of workspaceRecords(parentDir)) {
+        if (workspace.journal) {
+          try {
+            const day = await journalToday(ctx, project.id, workspace, now);
+            if (day.made) made.push({ projectId: project.id, workspaceId: day.today.id, parentId: workspace.id, name: day.today.name });
+          } catch { /* no room under it, or it cannot be written: the other journals still get theirs */ }
+        }
+        await walk(workspace.dir, depth + 1);
+      }
+    };
+    await walk(project.dir, 0);
+  }
+  return made;
 }
 
 async function setWorkspaceContext(ctx, projectId, workspaceId, entries) {
@@ -1590,6 +1643,9 @@ module.exports = {
   trashedWorkspaces,
   restoreWorkspace,
   setWorkspaceContext,
+  journalName,
+  setJournal,
+  ensureJournals,
   addWorkspaceBuild,
   patchWorkspace: (ctx, projectId, workspaceId, patch) => patchWorkspaceMeta(findWorkspace(ctx, projectId, workspaceId).workspace, patch),
   writeTextAtomic,

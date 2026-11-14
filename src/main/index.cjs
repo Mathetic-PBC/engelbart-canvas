@@ -98,6 +98,7 @@ const { agentDesign } = require('./agent-map/design.cjs');
 const { createChatBenchmark, askChat } = require('./agent-map/benchmark.cjs');
 const { createUpdates } = require('./updates.cjs');
 const projects = require('./store/projects.cjs');
+const { createJournalClock } = require('./journal-clock.cjs');
 const { createWindows, placement } = require('./windows.cjs');
 // Import your context (2026-10-13, the "Onboarding" workspace): its provider rule, browsers, discovery agents, whether the
 // folders macOS guards may already be read, and the Agent trace.
@@ -757,6 +758,15 @@ if (!hasSingleInstanceLock) {
       : createNameChat({ readModels: bartModels, runDirectory: path.join(app.getPath('userData'), 'name-runs'), codexHome: path.join(app.getPath('userData'), 'codex-home-name'), tools });
     sweeper.start();
     powerMonitor.on('resume', () => sweeper.sweepSoon());
+    // The daily journals (2026-11-13, ./journal-clock.cjs): each one's project for the day, made now, past each midnight
+    // and on waking; a project that got one has its windows read their tree again.
+    const journalClock = createJournalClock({
+      getContext: () => store.context(),
+      ensure: (ctx, at) => projects.ensureJournals(ctx, at),
+      onMade: (projectId) => { if (windows) windows.broadcast('engelbart:project-changed', { projectId }); },
+    });
+    journalClock.start();
+    powerMonitor.on('resume', () => { journalClock.wake(); });
     // Search (2026-11-11, ./store/search.cjs): every row's document, built once after an upgrade (a few seconds) and kept
     // current after each change to the library and every few minutes. Alongside, the words of pages known by their address
     // alone are read through the Stage's session, as a pdf saved as a link is (./context/page-texts.cjs).

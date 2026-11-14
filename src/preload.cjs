@@ -209,6 +209,7 @@ const engelbartAPI = Object.freeze({
   setProjectDirectory: invoke('set-project-directory'),
   createWorkspace: invoke('create-workspace'),
   renameWorkspace: invoke('rename-workspace'),
+  setJournal: invoke('set-journal'),
   trashWorkspace: invoke('trash-workspace'),
   restoreWorkspace: invoke('restore-workspace'),
   setWorkspaceContext: invoke('set-workspace-context'),

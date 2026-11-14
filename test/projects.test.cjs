@@ -776,3 +776,52 @@ test('ipc: trash-project stops the project\'s running @bart asks and its Builds 
   for (const [name, channel] of [['trashProject', 'trash-project'], ['restoreProject', 'restore-project'], ['trashedProjects', 'trashed-projects']]) assert.ok(preload.includes(`${name}: invoke('${channel}')`), name);
 });
 
+
+test('a daily journal: a project marked as one gets a project named mm-dd-yyyy for the day, once a day (2026-11-13)', async () => {
+  const project = await projects.createProject(ctx, 'Days');
+  const journal = await projects.createWorkspace(ctx, project.id, { name: 'Journaling' });
+  const plain = await projects.createWorkspace(ctx, project.id, { name: 'Not a journal' });
+  const tree = async () => (await projects.loadProject(ctx, project.id)).workspaces;
+  const kids = async (id) => { const walk = (list) => list.flatMap((node) => (node.id === id ? [node] : walk(node.children))); return walk(await tree())[0].children.map((node) => node.name); };
+  const day = (d, hour = 9) => new Date(2026, 10, d, hour); // November 2026, the person's own time
+  assert.equal(projects.journalName(day(13)), '11-13-2026');
+  assert.equal(projects.journalName(new Date(2027, 0, 5, 23, 59)), '01-05-2027');
+
+  // Marked: today's is made at once, and told.
+  const on = await projects.setJournal(ctx, project.id, journal.id, true, day(13));
+  assert.equal(on.journal.journal, true);
+  assert.deepEqual([on.today.name, on.made], ['11-13-2026', true]);
+  assert.deepEqual(await kids(journal.id), ['11-13-2026']);
+  assert.equal((await tree()).find((node) => node.id === journal.id).journal, true, 'the tree says which projects are journals');
+  assert.equal((await tree()).find((node) => node.id === plain.id).journal, false);
+
+  // The same day again, by the clock or by the menu: the one there is.
+  assert.deepEqual(await projects.ensureJournals(ctx, day(13, 23)), []);
+  const again = await projects.setJournal(ctx, project.id, journal.id, true, day(13, 23));
+  assert.deepEqual([again.today.id, again.made], [on.today.id, false]);
+
+  // The next day: one more, in every journal, and none in a project that is not one.
+  const made = await projects.ensureJournals(ctx, day(14, 0));
+  assert.deepEqual(made.map((entry) => [entry.projectId, entry.parentId, entry.name]), [[project.id, journal.id, '11-14-2026']]);
+  assert.deepEqual(await kids(journal.id), ['11-13-2026', '11-14-2026']);
+  assert.deepEqual(await kids(plain.id), []);
+
+  // A day he named himself with two digits of the year (his "11-13-26") is that day's: no second one beside it.
+  const short = await projects.createWorkspace(ctx, project.id, { name: 'Short years' });
+  await projects.createWorkspace(ctx, project.id, { name: '11-15-26', parentId: short.id });
+  const kept = await projects.setJournal(ctx, project.id, short.id, true, day(15));
+  assert.deepEqual([kept.today.name, kept.made], ['11-15-26', false]);
+  assert.deepEqual(await kids(short.id), ['11-15-26']);
+
+  // Stopped: the days made stay, no more are made.
+  const off = await projects.setJournal(ctx, project.id, journal.id, false, day(15));
+  assert.deepEqual([off.journal.journal, off.today], [false, null]);
+  assert.deepEqual((await projects.ensureJournals(ctx, day(16))).map((entry) => entry.parentId), [short.id]);
+  assert.deepEqual(await kids(journal.id), ['11-13-2026', '11-14-2026']);
+
+  // No room under it (projects go four levels deep): refused, and it is not marked.
+  const deep = await projects.createWorkspace(ctx, project.id, { name: 'Deep', parentId: on.today.id });
+  await assert.rejects(() => projects.setJournal(ctx, project.id, deep.id, true, day(16)), /four levels deep/);
+  assert.deepEqual(await projects.ensureJournals(ctx, day(16, 12)), [], 'and the clock makes nothing there');
+  await assert.rejects(() => projects.setJournal(ctx, project.id, '99999999-9999-4999-8999-999999999999', true), /Unknown workspace/);
+});
