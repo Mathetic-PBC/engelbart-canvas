@@ -155,14 +155,32 @@ test('fieldCaret: a field in a scaled box (a PDF note at another zoom) has its c
 
 /* ------------------------------------------------------------------------------------------------ answers on a highlight */
 
-test('noteQuestion: a note asks when it starts with @bart; what follows is the question, lines and flags and all', async () => {
-  const { noteQuestion } = await load();
+test('noteQuestion: a note asks where it says @bart, anywhere in it (2026-11-15); what follows is the question, lines and flags and all', async () => {
+  const { noteQuestion, noteAgent, asksAt, noteShown, askedByNote } = await load();
   assert.equal(noteQuestion('@bart why κ?'), 'why κ?');
   assert.equal(noteQuestion('  @Bart --opus why\nand how?'), '--opus why\nand how?');
   assert.equal(noteQuestion('@bart'), '');
-  assert.equal(noteQuestion('see @bart why'), null, 'only at its start');
+  assert.equal(noteQuestion('see @bart why'), 'why', 'in the middle of a line');
+  const note = 'alas, the question is how inertia helps...\n\n@bart are there any essays on this?';
+  assert.equal(noteQuestion(note), 'are there any essays on this?', 'on a line under the person\'s own words');
+  assert.equal(noteAgent(note), 'bart');
+  assert.equal(noteAgent('a thought\n@Create a table'), 'create');
+  assert.equal(noteAgent('a thought'), null);
   assert.equal(noteQuestion('@barty'), null);
+  assert.equal(noteQuestion('me@bart.com'), null);
   assert.equal(noteQuestion(null), null);
+  // Enter asks with the caret at or after the name; before it, it is a new line in the person's own words
+  assert.equal(asksAt(note, note.length), true);
+  assert.equal(asksAt(note, note.indexOf('@bart')), true);
+  assert.equal(asksAt(note, 4), false);
+  assert.equal(asksAt('a thought', 3), false);
+  assert.equal(asksAt('@bart why', 0), true, 'a note that starts with it asks from anywhere, as before');
+  // once asked, the card shows the person's own words and not the question (the folded line under them is the exchange)
+  assert.equal(noteShown(note, true), 'alas, the question is how inertia helps...');
+  assert.equal(noteShown(note, false), note);
+  assert.equal(noteShown('@bart why', true), '');
+  assert.equal(noteShown('a thought', true), 'a thought');
+  assert.equal(askedByNote('are there any essays on this?', note), true, 'the note\'s own question, asked under its words');
 });
 
 test('withAsk adds an answer to its mark once, and leaves the marks alone when the mark is gone', async () => {

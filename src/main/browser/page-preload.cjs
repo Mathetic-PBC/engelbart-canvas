@@ -656,11 +656,28 @@ function spotInput(value) {
   return { x: Math.round(x), y: Math.round(y), vw: Math.round(vw), ...(Number.isFinite(room) && room > 0 && room < 1e6 ? { room: Math.round(room) } : {}) };
 }
 
-/** A note's words split for drawing: a leading @bart (the document's blue label) and the rest. → { label, rest }. */
-function noteParts(note) {
+/**
+ * Where a note asks an agent: its first @bart or @create, anywhere in it (Hudson, 2026-11-15: "It only lets me @bart in
+ * an annotation at the top, not in line"), at the note's start or after a space or a line break, and never inside a
+ * library mention's words. → { start, end, token, agent, before, question } or null. shared/note-ask.cjs's rule, which
+ * a page's own script cannot load: the two are held to the same answers by test/note-ask.test.cjs.
+ */
+function askOf(note) {
   const text = String(note == null ? '' : note);
-  const m = text.match(/^(\s*)(@(?:bart|create))(?=\s|$)/i);
-  return m ? { label: m[2], rest: text.slice(m[0].length) } : { label: '', rest: text };
+  if (!text.includes('@')) return null;
+  const held = [...text.matchAll(/@\[[^\]\n]+\]\(lib:[\w-]+(?::[^)\s]+)?\)/g)].map((m) => [m.index, m.index + m[0].length]);
+  for (const m of text.matchAll(/(^|\s)(@(bart|create))(?=\s|$)/gi)) {
+    const start = m.index + m[1].length, end = start + m[2].length;
+    if (held.some(([from, to]) => start > from && start < to)) continue;
+    return { start, end, token: m[2], agent: m[3].toLowerCase(), before: text.slice(0, start), question: text.slice(end).trim() };
+  }
+  return null;
+}
+/** A note's words split for drawing: the person's own before the agent's name, the name (the document's blue label)
+ *  and the question after it. → { lead, label, rest }; a note that asks nothing is all `rest`. */
+function noteParts(note) {
+  const text = String(note == null ? '' : note), ask = askOf(text);
+  return ask ? { lead: ask.before, label: ask.token, rest: text.slice(ask.end) } : { lead: '', label: '', rest: text };
 }
 /**
  * A note's words as they are drawn while no one types in it (Hudson, 2026-11-11: "add back the md formatting to the
@@ -722,11 +739,10 @@ function mdTokens(text) {
   });
   return out;
 }
-/** What a note asks Bart: the words after a leading @bart, or null (views.cjs bartQuestion, pdf/canvas.js noteQuestion). */
+/** What a note asks Bart: the words after its @bart, or null (views.cjs bartQuestion, pdf/canvas.js noteQuestion). */
 function noteQuestion(note) {
-  const m = String(note == null ? '' : note).match(/^\s*@(?:bart|create)(?=\s|$)([\s\S]*)$/i);
-  const question = m ? m[1].trim() : '';
-  return question || null;
+  const ask = askOf(note);
+  return (ask && ask.question) || null;
 }
 
 /** The ::highlight() name a mark is painted under: one from before styles HIGHLIGHT as ever; else its colour, kind and
@@ -1551,20 +1567,25 @@ function runInPage() {
       const asked = !!parts.label && (m.asks.length > 0 || (running.get(id) || []).length > 0);
       // the note's line a token's line is: the words drawn start after whatever stands before them (a leading @bart)
       const whole = String(m.note == null ? '' : m.note), lineBase = (whole.slice(0, whole.length - parts.rest.length).match(/\n/g) || []).length;
-      if (asked) parts.label = parts.rest = '';
+      // the person's own words before the question stay, with no space left where the question was (2026-11-15)
+      if (asked) { parts.label = parts.rest = ''; parts.lead = parts.lead.replace(/\s+$/, ''); }
+      const words = (text, base) => {
+        for (const t of mdTokens(text)) {
+          if (t.kind === 'text') nodes.push(document.createTextNode(t.text));
+          else if (t.kind === 'check') {
+            const box = make('span', t.done ? 'check done' : 'check');
+            box.dataset.line = String(t.line + base);
+            box.setAttribute('role', 'checkbox');
+            box.setAttribute('aria-checked', String(t.done));
+            if (t.done) box.append(glyph('tick', 2));
+            nodes.push(box);
+          } else if (t.kind === 'mention') { const chip = make('span', 'mention', t.text); chip.dataset.lib = t.id; nodes.push(chip); }
+          else nodes.push(make(t.kind === 'bold' ? 'b' : t.kind === 'italic' ? 'i' : t.kind === 'code' ? 'code' : 'span', t.kind === 'link' ? 'link' : '', t.text));
+        }
+      };
+      if (parts.lead) words(parts.lead, 0);
       if (parts.label) nodes.push(make('span', 'bart', parts.label));
-      for (const t of mdTokens(parts.rest)) {
-        if (t.kind === 'text') nodes.push(document.createTextNode(t.text));
-        else if (t.kind === 'check') {
-          const box = make('span', t.done ? 'check done' : 'check');
-          box.dataset.line = String(t.line + lineBase);
-          box.setAttribute('role', 'checkbox');
-          box.setAttribute('aria-checked', String(t.done));
-          if (t.done) box.append(glyph('tick', 2));
-          nodes.push(box);
-        } else if (t.kind === 'mention') { const chip = make('span', 'mention', t.text); chip.dataset.lib = t.id; nodes.push(chip); }
-        else nodes.push(make(t.kind === 'bold' ? 'b' : t.kind === 'italic' ? 'i' : t.kind === 'code' ? 'code' : 'span', t.kind === 'link' ? 'link' : '', t.text));
-      }
+      if (parts.rest) words(parts.rest, lineBase);
       held.words.replaceChildren(...nodes);
     }
     // One line for the whole exchange (Hudson, 2026-11-11: "one response should be the conversation hyperlink, right
@@ -1754,7 +1775,8 @@ function runInPage() {
     // the agents a note may start with, as a document's menu offers them (not Brainstorm or Discover). A note with no
     // passage asks too (Hudson, 2026-11-12: "@bart and @create dont work with the type anywhere annotations"): about the
     // page, with the words nearest where it was typed.
-    const first = !e.field.value.slice(0, at.start).trim();
+    // Anywhere in the note since 2026-11-15, after a space or a line break, while nothing before it asks already.
+    const before = e.field.value.slice(0, at.start), first = !/\S$/.test(before) && !askOf(before);
     const verbs = first ? ['bart', 'create'].filter((name) => name.startsWith(at.query.toLowerCase())) : [];
     Promise.resolve(ipcRenderer.invoke(CHANNELS.mention, at.query)).catch(() => []).then((rows) => {
       const open = ink.mention;
@@ -1953,7 +1975,9 @@ function runInPage() {
         if (event.key === 'Escape') { event.preventDefault(); closeMention(); return; }
       }
       if (event.key === 'Escape') { event.preventDefault(); endEdit(); return; }
-      if (event.key === 'Enter' && !event.shiftKey && !event.metaKey && !event.ctrlKey && !event.altKey && /^\s*@(?:bart|create)(?=\s|$)/i.test(e.field.value)) {
+      // Enter asks with the caret at or after the agent's name; before it, it is a new line in the person's own words
+      const ask = event.key === 'Enter' && !event.shiftKey && !event.metaKey && !event.ctrlKey && !event.altKey ? askOf(e.field.value) : null;
+      if (ask && e.field.selectionStart >= ask.start) {
         event.preventDefault();
         const m = info.get(e.id);
         if (!m || !noteQuestion(e.field.value)) return;
@@ -2160,4 +2184,4 @@ function runInPage() {
 }
 
 if (typeof window !== 'undefined' && typeof document !== 'undefined' && typeof require === 'function') runInPage();
-else if (typeof module === 'object' && module && module.exports) module.exports = { CHANNELS, HIGHLIGHT, PAINT, SECTION, SECTIONS, MAX_SECTIONS, SECTION_MAX, SECTION_WAIT, findWords, matchWords, sectionEnd, CONTEXT, MAX_EXACT, MAX_AFFIX, PAGE_TEXT, BOX_TEXT, EDGE, HANDLES, HANDLE_HIT, MIN_BOX, CURSORS, EDGE_CURSOR, LIVE_RESIZE, VISIBILITY, CLICK_SLOP, inRects, highlightAt, holdingHighlight, textMap, rangeOf, snapWords, quoteOf, textAround, anchor, alike, chooseAnchor, fractionsOf, placeIn, sameElement, refind, boxAt, handleAt, cursorFor, resizeRect, shows, NOTE_W, NOTE_MIN, NOTE_MAX, NOTE_GAP, NOTE_EDGE, NOTE_SPACE, UNDER_GAP, NOTE_THIN, COLUMN_SHARE, COLUMN_SLACK, PRESS_MOVE, HANDLE, FONT_NAME, lineBoxes, colorOf, groundOfRgb, groundBehind, columnIndex, notePlace, spaceNotes, pageKey, noteParts, mdTokens, toggleCheck, mentionQuery, mentionToken, spotInput, noteQuestion, paintName };
+else if (typeof module === 'object' && module && module.exports) module.exports = { CHANNELS, HIGHLIGHT, PAINT, SECTION, SECTIONS, MAX_SECTIONS, SECTION_MAX, SECTION_WAIT, findWords, matchWords, sectionEnd, CONTEXT, MAX_EXACT, MAX_AFFIX, PAGE_TEXT, BOX_TEXT, EDGE, HANDLES, HANDLE_HIT, MIN_BOX, CURSORS, EDGE_CURSOR, LIVE_RESIZE, VISIBILITY, CLICK_SLOP, inRects, highlightAt, holdingHighlight, textMap, rangeOf, snapWords, quoteOf, textAround, anchor, alike, chooseAnchor, fractionsOf, placeIn, sameElement, refind, boxAt, handleAt, cursorFor, resizeRect, shows, NOTE_W, NOTE_MIN, NOTE_MAX, NOTE_GAP, NOTE_EDGE, NOTE_SPACE, UNDER_GAP, NOTE_THIN, COLUMN_SHARE, COLUMN_SLACK, PRESS_MOVE, HANDLE, FONT_NAME, lineBoxes, colorOf, groundOfRgb, groundBehind, columnIndex, notePlace, spaceNotes, pageKey, noteParts, askOf, mdTokens, toggleCheck, mentionQuery, mentionToken, spotInput, noteQuestion, paintName };

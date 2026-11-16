@@ -3,6 +3,7 @@ import katex from 'katex';
 import { hammerSvg } from './hammer.js';
 import { isAddress, webLabel } from './web-name.js';
 import { citationOf, citationRuns, citationNumbers, citationHtml, citationMoreHtml } from './cite.js';
+import { noteAsk } from '../../shared/note-ask.cjs';
 
 export { isAddress, sameAddress, webLabel, webName } from './web-name.js'; // a web page's mention (2026-10-17)
 // Ported verbatim from design/goal-canvas/Goal Canvas.dc.html (lines 403–404, 439–456, 692–730, 801–812).
@@ -847,11 +848,13 @@ export function inlineHtml(text, opts) {
 // match the shown note's child nodes. The only agent a note asks is Bart (PaperView mentionList).
 const LIB_SPLIT = /(@\[[^\]\n]+\]\(lib:[\w-]+(?::[\w.~%/-]+)?\))/;
 // @create too since 2026-11-11 (Hudson: "for @mentioning in annotation it should still have the presets like @create and @bart").
-export const NOTE_AGENT_RE = /^(\s*)(@(?:bart|create))(?=\s|$)/i;
+// Anywhere in the note since 2026-11-15 (../../shared/note-ask.cjs: the first one, after a space or a line break), no
+// longer its first word alone: what is before it is the note's own pieces, then the name, then the question's.
+const piecesOf = (s) => s.split(LIB_SPLIT).filter(Boolean);
 export const noteParts = (text, opts) => {
-  const s = String(text ?? ''), lead = opts && opts.agents ? s.match(NOTE_AGENT_RE) : null;
-  if (!lead) return s.split(LIB_SPLIT).filter(Boolean);
-  return [lead[1], lead[2], ...s.slice(lead[0].length).split(LIB_SPLIT)].filter(Boolean);
+  const s = String(text ?? ''), ask = opts && opts.agents ? noteAsk(s) : null;
+  if (!ask) return piecesOf(s);
+  return [...piecesOf(ask.before), ask.token, ...piecesOf(s.slice(ask.end))];
 };
 /**
  * An agent's name in a note, as the document's label (inlineHtml's AGENT_TOKEN): blue, weight 500, the document's font. The
@@ -867,7 +870,7 @@ export const agentLabelHtml = (token) => `<span data-agent="${esc(token.slice(1)
  * `opts.agents` its leading @bart a label (agentLabelHtml).
  */
 export function noteHtml(text, opts) {
-  const lead = opts && opts.agents ? String(text ?? '').match(NOTE_AGENT_RE) : null, at = lead ? (lead[1] ? 1 : 0) : -1;
+  const ask = opts && opts.agents ? noteAsk(text) : null, at = ask ? piecesOf(ask.before).length : -1; // the name's piece
   let seen = 0; // the line breaks before the piece being drawn
   return noteParts(text, opts).map((p, i) => {
     const lineAt = seen;
@@ -926,8 +929,8 @@ export function noteMdHtml(text, base = 0) {
  * ink, with its leading @bart a label. The field's own text is transparent over it.
  */
 export function noteInkHtml(text, opts) {
-  const s = String(text ?? ''), lead = s.match(NOTE_AGENT_RE);
-  return lead ? esc(lead[1]) + (opts && opts.agentPlain ? agentPlainHtml(lead[2]) : agentLabelHtml(lead[2])) + esc(s.slice(lead[0].length)) : esc(s);
+  const s = String(text ?? ''), ask = noteAsk(s);
+  return ask ? esc(ask.before) + (opts && opts.agentPlain ? agentPlainHtml(ask.token) : agentLabelHtml(ask.token)) + esc(s.slice(ask.end)) : esc(s);
 }
 /** Where in a note's text a click lands: `offset` characters into its `part`-th piece; a mention's piece is passed whole. */
 export function noteOffset(text, part, offset, opts) {

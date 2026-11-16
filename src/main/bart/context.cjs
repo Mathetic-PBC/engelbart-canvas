@@ -341,7 +341,7 @@ async function buildContext(ctx, projectId, { ref, workspaceId, askId, agent = '
     return markPlace(scoped ? stripAgentReplies(body, agent, { show: true, askId }) : stripTitles(body), askId);
   };
   let from = `the workspace "${workspace.name}"`;
-  let paper = null, pointed = null;
+  let paper = null, pointed = null, askedFrom = '';
   if (ref.kind === 'mark') {
     const space = await expandDoc(ctx, projectId, { kind: 'workspace', workspaceId }, { seen });
     const web = ref.source === 'web'; // a highlight on a web page (MATH-54): no page
@@ -352,6 +352,11 @@ async function buildContext(ctx, projectId, { ref, workspaceId, askId, agent = '
     const box = held && isBox(held) ? { crop: cropPath(held, path.join(ctx.dataRoot, 'annotations')), text: String(held.text || '') } : null;
     const asked = { ...(highlight || {}), ...(box ? { box, note: highlight && highlight.note ? highlight.note : String(held.note || '') } : {}) };
     documents.push(block('workspace', space.title, shown(space.body)), highlightBlock(paper, ref.page, asked));
+    // The passage again for a follow-up in the same session (`now`), without the page's text around it, which that
+    // session was given (Hudson, 2026-11-15: "responding to bart in annotation doesnt get past message history"; the
+    // history was there, in the session, but the follow-up carried every highlight of the page in <stage> and nothing
+    // that said which one its exchange is on, so "this" was read as another highlight's passage).
+    askedFrom = highlightBlock(paper, ref.page, { ...asked, pageText: '' });
     const bare = !box && !String((asked && asked.quote) || '').trim(); // a note with no passage: it is about the page
     from = box ? `a box on the web page "${attrOf(paper.name, 200)}", opened from the workspace "${workspace.name}"`
       : web ? `${bare ? 'a note written on' : 'a highlight on'} the web page "${attrOf(paper.name, 200)}", opened from the workspace "${workspace.name}"`
@@ -391,7 +396,7 @@ async function buildContext(ctx, projectId, { ref, workspaceId, askId, agent = '
     const mentioned = await mentionedPapers(ctx, project, rows.filter((row) => seen.has(row.id) && row.id !== pointed && !(front && front.id === row.id)));
     const marked = mentionedBlock(mentioned);
     documents.push(staged, ...(marked ? [marked] : []));
-    now = `${staged}\n\n${marked || NO_HIGHLIGHTS}`;
+    now = [staged, marked || NO_HIGHLIGHTS, askedFrom].filter(Boolean).join('\n\n');
   }
   const madeIn = await projects.notesMadeIn(project.dir);
   const own = scoped ? [...madeIn].filter(([, at]) => at === workspace.id).map(([id]) => id) : [];

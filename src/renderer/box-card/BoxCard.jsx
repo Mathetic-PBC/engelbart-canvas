@@ -6,7 +6,7 @@ import 'katex/dist/katex.min.css';
 import '../wave.css'; // .eb-wave, the document's text at work (this page has no styles.css)
 import { inlineHtml, noteInkHtml } from '../model/doc.js';
 import { citationNumbers, citationSources, citationSourcesHtml, openCitationRun, CITE_CSS } from '../model/cite.js';
-import { noteQuestion, askedByNote, runningLabel } from '../pdf/canvas.js';
+import { noteQuestion, noteAsk, asksAt, askedByNote, runningLabel } from '../pdf/canvas.js';
 import { NOTE_INK, NOTE_TYPE, ANSWER_FONT, ANSWER_INK, QUESTION_INK, ERROR_INK, ANSWER_GAP, CARD_GROUND, cardCss, styleOf } from '../pdf/card-look.js';
 import { WAVE_SPAN, keepWaves } from '../ui/wave.js';
 import { CARD_SHADE } from '../../shared/selection-card.cjs';
@@ -204,7 +204,7 @@ function BoxCard({ msg }) {
   };
   const key = (event) => {
     if (event.key !== 'Enter' || event.shiftKey || event.nativeEvent.isComposing) return;
-    const question = noteQuestion(event.currentTarget.value);
+    const question = asksAt(event.currentTarget.value, event.currentTarget.selectionStart) ? noteQuestion(event.currentTarget.value) : null;
     if (question == null) return;
     event.preventDefault();
     if (!question) return;
@@ -250,10 +250,10 @@ ${cardCss('[data-thread]')}
 /** The note at the popup's top, as the page draws it: a leading @bart in blue in the note's own type (not the document's
  *  sans label), the rest in its ink. */
 function ThreadNote({ note, look }) {
-  const m = String(note || '').match(/^(\s*)(@(?:bart|create))(?=\s|$)/i);
+  const ask = noteAsk(note); // anywhere in the note since 2026-11-15
   return (
     <div data-thread-note="1" style={{ flex: 'none', ...look, whiteSpace: 'pre-wrap', overflowWrap: 'break-word' }}>
-      {m ? <><span style={{ color: '#0070f3' }}>{m[2]}</span>{shownMentions(String(note).slice(m[0].length))}</> : shownMentions(note)}
+      {ask ? <>{ask.before ? shownMentions(ask.before) : null}<span style={{ color: '#0070f3' }}>{ask.token}</span>{shownMentions(String(note).slice(ask.end))}</> : shownMentions(note)}
     </div>
   );
 }

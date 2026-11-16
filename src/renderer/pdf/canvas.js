@@ -132,6 +132,8 @@ export const PRESS_MOVE = 4; // px: a press that moves less is a click, not a dr
 
 // What a mark keeps of an answer, and putting one on it: shared with main, which lands an answer itself (2026-10-06).
 export { answerOf, askEntry, withAsk } from '../../shared/mark-answers.cjs';
+import { noteAsk } from '../../shared/note-ask.cjs';
+export { noteAsk };
 
 export const THREAD_IDLE_MS = 30 * 60_000; // main's bart/ask.cjs: how long after its last turn a session can be resumed
 
@@ -177,15 +179,28 @@ export function runningBack(current, list, ended = new Set()) {
   return back.length ? { ...current, ...Object.fromEntries(back.map((ask) => [ask.askId, ask])) } : current;
 }
 
-/** A note asks Bart when it starts with @bart: → the question (what follows, flags and all), or null. */
+/** A note asks Bart where it says @bart, anywhere in it since 2026-11-15 (../../shared/note-ask.cjs; its start alone
+ *  until then): → the question (what follows, flags and all; '' with nothing after it yet), or null. */
 export function noteQuestion(note) {
-  const m = String(note == null ? '' : note).match(/^\s*@(?:bart|create)(?=\s|$)([\s\S]*)$/i);
-  return m ? m[1].trim() : null;
+  const ask = noteAsk(note);
+  return ask ? ask.question : null;
 }
-/** Which agent a note asks: 'bart' or 'create' (2026-11-11: a note may start with @create, which makes a file), or null. */
+/** Which agent a note asks: 'bart' or 'create' (2026-11-11: @create makes a file), or null. */
 export function noteAgent(note) {
-  const m = String(note == null ? '' : note).match(/^\s*@(bart|create)(?=\s|$)/i);
-  return m ? m[1].toLowerCase() : null;
+  const ask = noteAsk(note);
+  return ask ? ask.agent : null;
+}
+/** Whether Enter with the caret at `caret` asks: the note asks, and the caret is at or after the agent's name. Before
+ *  it Enter is a new line, so the person's own words above a question can still be written in lines. */
+export function asksAt(note, caret) {
+  const ask = noteAsk(note);
+  return !!ask && (!Number.isFinite(caret) || caret >= ask.start);
+}
+/** A note as its card shows it once its question has an exchange under it (`asked`): the person's own words before the
+ *  agent's name, and nothing of the question (the folded line under it is the exchange). Else the note itself. */
+export function noteShown(note, asked) {
+  const text = String(note == null ? '' : note), ask = asked ? noteAsk(text) : null;
+  return ask ? ask.before.replace(/\s+$/, '') : text;
 }
 
 /**

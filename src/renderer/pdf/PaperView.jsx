@@ -127,11 +127,11 @@ import { mergeLineRects, bandRects, placeHighlight, boxSeed, selectionParts, sca
 import { nextFind, createTargetGate, sectionSpans, paintSection, clearFind, FIND, FIND_ACTIVE } from '../model/find.js';
 import { wheelZooms, wheelZoom, createPageCache } from '../model/paper-zoom.js';
 import { nearOrder, allOrder, tooFar, DRAW_AHEAD, columnGeometry, settleView, nextTick } from '../model/paper-draw.js';
-import { mentionAt, libMention, fileMention, fileMentionOf, noteHtml, noteInkHtml, noteParts, noteOffset, inlineHtml, esc, LIB_MENTION_RE, NOTE_AGENT_RE, toggleNoteCheck } from '../model/doc.js';
+import { mentionAt, libMention, fileMention, fileMentionOf, noteHtml, noteInkHtml, noteParts, noteOffset, inlineHtml, esc, LIB_MENTION_RE, toggleNoteCheck } from '../model/doc.js';
 import { isFolderRow, folderRows, firstPick, parentRel } from '../model/rail.js';
 import { ERROR_INK, CARD_GROUND, cardCss, styleOf as styleDecl } from './card-look.js';
 import { cleanStyle, styleOfMark, LEGACY_PDF, groundOf, inkColor, noteType, answerType, highlightPaint, rgba } from '../../shared/annotation-style.cjs';
-import { sideSpace, deskGeom, placeOf, posOf, spaceBoxes, noteQuestion, noteAgent, askedByNote, turnsOf, shownAsks, keptMarks, runningLabel, textColumn, fitWidth, freeNoteWidth, noteScale, NOTE_FLOOR, HIDE_ROOM, FREE_MIN, FREE_FIT, EDGE_PAD, NOTE_W, NOTE_MIN, BOX_GAP, SIDE_GAP, POS_DY, PRESS_MOVE } from './canvas.js';
+import { sideSpace, deskGeom, placeOf, posOf, spaceBoxes, noteQuestion, noteAgent, noteAsk, asksAt, noteShown, askedByNote, turnsOf, shownAsks, keptMarks, runningLabel, textColumn, fitWidth, freeNoteWidth, noteScale, NOTE_FLOOR, HIDE_ROOM, FREE_MIN, FREE_FIT, EDGE_PAD, NOTE_W, NOTE_MIN, BOX_GAP, SIDE_GAP, POS_DY, PRESS_MOVE } from './canvas.js';
 import { fieldCaret } from '../workspace/caret.js';
 import { matchPassage } from '../../shared/passage-text.cjs';
 import { citationNumbers, citationSources, citationSourcesHtml, citationTip, openCitationRun, libraryName, streamingText, CITE_CSS } from '../model/cite.js';
@@ -2163,8 +2163,9 @@ export default class PaperView extends React.Component {
     };
     // a question to Bart with its exchange under it is not drawn again above it (2026-11-11, Hudson: "dont show the og
     // prompt since there is a hyperlink"): the folded line is the card, and the popup shows the question
-    const asked = (asks.length || runs.length) && NOTE_AGENT_RE.test(String(m.note || '')) && this.editing !== m.id;
-    if (m.note != null && !asked) box.appendChild(this.noteSection(m, page));
+    // The person's own words before the question stay (2026-11-15: a note asks from anywhere in it, not its start alone).
+    const asked = this.askedFrom(m);
+    if (m.note != null && (!asked || noteShown(m.note, true).trim())) box.appendChild(this.noteSection(m, page));
     if (asks.length || runs.length) box.appendChild(this.threadLine(m, asks, runs, page));
     // The handles (2026-11-11; one small move icon at the lower right since 2026-10-16, which Hudson kept missing): each
     // in a container of its own, shown with the card's. Move: pressed, the card is dragged, as a press on its words
@@ -2194,6 +2195,11 @@ export default class PaperView extends React.Component {
   // @bart is blue: the field's own text is transparent, its caret and selection are not, and the two wrap alike (same
   // look, same width). The name is in the note's own type since 2026-11-11 (Hudson: "i hate that @bart … is in a
   // standard font"), no longer the document's label drawn over it.
+  // Whether the mark's note is a question with its exchange under it, shown or coming, and no one is typing in it.
+  askedFrom(m) {
+    if (!m || this.editing === m.id || !noteAsk(m.note)) return false;
+    return shownAsks(m).length > 0 || this.runsOf(m.id) > 0;
+  }
   noteSection(m, page) {
     const sec = makeEl('div', 'flex:none;padding-bottom:4px', { cardNote: '1' }), look = this.noteLookOf(m, page);
     if (this.editing === m.id || !String(m.note).trim() || !this.showsNotes()) {
@@ -2679,7 +2685,7 @@ export default class PaperView extends React.Component {
   noteView(m, page) {
     const view = document.createElement('div');
     view.dataset.noteView = m.id;
-    view.innerHTML = noteHtml(m.note, { libName: (id) => this.libName(id), fileState: (id, rel) => this.fileState(id, rel), agents: this.asksFrom(m), agentPlain: true, md: true });
+    view.innerHTML = noteHtml(noteShown(m.note, this.askedFrom(m)), { libName: (id) => this.libName(id), fileState: (id, rel) => this.fileState(id, rel), agents: this.asksFrom(m), agentPlain: true, md: true });
     view.onmousedown = (ev) => {
       ev.stopPropagation(); // not a click on the page: no new note, the pending selection stays (as in a field)
       if (ev.button !== 0) return;
@@ -2717,10 +2723,10 @@ export default class PaperView extends React.Component {
     const r = typeof document.caretRangeFromPoint === 'function' ? document.caretRangeFromPoint(ev.clientX, ev.clientY) : null;
     if (!r || !view.contains(r.startContainer)) return null;
     let node = r.startContainer;
-    const opts = { agents: this.asksFrom(m) }; // the pieces noteView drew (model/doc.js noteParts)
-    if (node === view) return r.startOffset ? noteOffset(m.note, r.startOffset - 1, Infinity, opts) : 0; // between two pieces
+    const opts = { agents: this.asksFrom(m) }, shown = noteShown(m.note, this.askedFrom(m)); // the pieces noteView drew (model/doc.js noteParts)
+    if (node === view) return r.startOffset ? noteOffset(shown, r.startOffset - 1, Infinity, opts) : 0; // between two pieces
     while (node.parentNode !== view) node = node.parentNode;
-    return noteOffset(m.note, [...view.childNodes].indexOf(node), node === r.startContainer && node.nodeType === Node.TEXT_NODE ? r.startOffset : Infinity, opts);
+    return noteOffset(shown, [...view.childNodes].indexOf(node), node === r.startContainer && node.nodeType === Node.TEXT_NODE ? r.startOffset : Infinity, opts);
   }
   // The note's field in place of its text, with the keyboard and the caret at `at` (the end when null). The note typed
   // in until now is left first, as a click away from it leaves it: an empty one goes, a written one shows as text.
@@ -2801,7 +2807,7 @@ export default class PaperView extends React.Component {
   // How far down its page a mark is, as a share of the page's height: a highlight's `y`, a free note's `pos`.
   shareDown(m, page) { const g = this.geo[page], free = !(m.rects || []).length, y = Number(free && m.pos && Number.isFinite(Number(m.pos.y)) ? m.pos.y : m.y); return g && g.pageH && Number.isFinite(y) ? (y * g.pageW) / g.pageH : null; }
   pageOf(m) { for (const [page, list] of Object.entries(this.marks || {})) if ((list || []).includes(m)) return Number(page); return 0; }
-  // The menu's rows: library items, and Bart where it can ask (MATH-27): a highlight's note, at its start. A note does not
+  // The menu's rows: library items, and Bart where it can ask (MATH-27): a note, anywhere in it since 2026-11-15. A note does not
   // ask the other agents, make a note, name a workspace or a page the library does not hold.
   mentionList() {
     const open = this.state.mention;
@@ -2809,12 +2815,15 @@ export default class PaperView extends React.Component {
     const m = ((this.marks || {})[open.page] || []).find((x) => x && x.id === open.markId);
     const browse = this.browsing();
     if (browse) return folderRows({ browse, listing: browse.listing, query: open.query.toLowerCase() });
-    const bart = this.asksFrom(m) && !String((m && m.note) || '').slice(0, open.start).trim();
+    // Anywhere in the note since 2026-11-15, after a space or a line break, while nothing before it asks already.
+    const before = String((m && m.note) || '').slice(0, open.start);
+    const bart = this.asksFrom(m) && !/\S$/.test(before) && !noteAsk(before);
     // Zotero's row (MATH-65 build 2) is the documents' alone: a note mentions library items.
     return (this.props.mentionItems(open.query.toLowerCase()) || []).filter((r) => r && ((r.kind === 'item' && r.row && r.row.id && !r.row.zotero) || (bart && r.kind === 'verb' && (r.verb === 'bart' || r.verb === 'create'))));
   }
   // Keys in a note's field: the menu's first while it is open (↑ ↓ move, Enter or Tab picks, Escape closes it alone),
-  // then Enter in a highlight's note that starts with @bart asks (Shift+Enter is a new line), then Escape leaves the note.
+  // then Enter in a note that says @bart asks, with the caret at or after the name (Shift+Enter, and Enter above the
+  // name, is a new line; canvas.js asksAt), then Escape leaves the note.
   // None reaches the page or the Stage.
   noteKey(ev, ta, m, page) {
     ev.stopPropagation();
@@ -2829,7 +2838,7 @@ export default class PaperView extends React.Component {
       if (ev.key === 'Escape') { ev.preventDefault(); this.closeMention(); return; }
     }
     if (ev.key === 'Enter' && !ev.shiftKey && !ev.isComposing && this.asksFrom(m)) {
-      const question = noteQuestion(ta.value);
+      const question = asksAt(ta.value, ta.selectionStart) ? noteQuestion(ta.value) : null;
       if (question != null) {
         ev.preventDefault();
         if (question) this.askFrom(ta, m, page || this.pageOf(m), question);

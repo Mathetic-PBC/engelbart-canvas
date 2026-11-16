@@ -587,6 +587,12 @@ test('buildContext with the Stage: <stage> for the pdf in front, <highlights> fo
   const mark = { kind: 'mark', id: 'o2', rowId: open.id, page: 2 };
   const fromMark = await buildContext(ctx, project.id, { ref: mark, workspaceId: workspace.id, askId: 's2', highlight: { quote: 'on page two', note: '@bart why?' }, stage: { rowId: open.id, url: null, page: 2, kind: 'pdf' } });
   assert.match(fromMark.documents, /<\/workspace>\n\n<highlight paper="Open Paper" [^]*<\/highlight>\n\n<stage paper="Open Paper"[^]*<\/stage>\n\n<highlights from="mentioned">\n<paper name="Cited Paper"[^]*<\/highlights>$/);
+  // A follow-up in the same session is told which passage its exchange is on (2026-11-15): the <highlight> again after
+  // the Stage's and the mentioned ones', without the page's text, which the session was given with its first question.
+  const again = await buildContext(ctx, project.id, { ref: mark, workspaceId: workspace.id, askId: 's2', highlight: { quote: 'on page two', note: '@bart why?', pageText: 'the page around it' }, stage: { rowId: open.id, url: null, page: 2, kind: 'pdf' } });
+  assert.match(again.documents, /<page_text>\nthe page around it\n<\/page_text>/, 'a first question has the page\'s text');
+  assert.match(again.now, /^<stage paper="Open Paper"[^]*<\/stage>\n\n<highlights from="mentioned">[^]*<\/highlights>\n\n<highlight paper="Open Paper" path="[^"]+" page="2">\n<quote>\non page two\n<\/quote>\n<note>\n@bart why\?\n<\/note>\n<\/highlight>$/);
+  assert.ok(!again.now.includes('<page_text>'), 'not the page\'s text again');
   const markOnly = await buildContext(ctx, project.id, { ref: mark, workspaceId: workspace.id, askId: 's2', highlight: { quote: 'on page two', note: '' } });
   assert.ok(!markOnly.documents.includes('<paper name="Open Paper"'), 'not in <highlights> for being asked from');
   for (const row of [open, cited, plain]) await ctx.libraryDb.remove(row.id); // the tests below grant no ~/Downloads
@@ -598,6 +604,7 @@ test('the system prompt tells @bart what <stage> and <highlights> are, after <hi
   assert.ok(at('- <highlight>, when') < at('- <stage>: what is in front in the Stage') && at('- <stage>:') < at('- <highlights>, when the documents mention PDFs') && at('- <highlights>') < at('- <conversation>'));
   assert.match(BART_SYSTEM_PROMPT, /read it only when <more> says some were left out/);
   assert.ok(!/read it again for a follow-up/.test(BART_SYSTEM_PROMPT), 'a follow-up is sent the highlights: no reading them off disk');
+  assert.match(BART_SYSTEM_PROMPT, /A follow-up asked from a highlight's note carries that <highlight> again too, without <page_text>: the question continues your exchange on that passage/);
 });
 
 test('there are no intros (2026-10-14): an @discover line is Discover\'s alone, and a routed Build is asked for its Build prompt as any is', async () => {

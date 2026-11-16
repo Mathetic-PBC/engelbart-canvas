@@ -302,7 +302,12 @@ test('noteHtml: with agents, a note\'s leading @bart is the document\'s label; l
   const shown = noteHtml('@bart why @[P](lib:x)?', { agents: true, libName: () => 'Paper' });
   assert.match(shown, /^<span data-agent="bart" [^>]*>@bart<span aria-hidden="true" style="[^"]*color:#0070f3;font:500 [^"]*var\(--font-sans\)[^"]*">@bart<\/span><\/span> why <span data-mention="Paper" data-lib="x"/);
   assert.equal(noteHtml('@bart why', {}), '@bart why', 'without agents it reads as typed');
-  assert.equal(noteHtml('why @bart', { agents: true }), 'why @bart', 'only at the start');
+  // anywhere in the note since 2026-11-15: the words before it are the note's, the name a piece of its own
+  assert.match(noteHtml('why\n@bart so', { agents: true, agentPlain: true }), /^why\n<span data-agent="bart" style="color:#0070f3">@bart<\/span> so$/);
+  assert.deepEqual(noteParts('a @[P](lib:x)\n@bart q', { agents: true }), ['a ', '@[P](lib:x)', '\n', '@bart', ' q']);
+  assert.equal(noteOffset('why\n@bart so', 2, 1, { agents: true }), 10, 'a click in the question lands after the name');
+  assert.equal(noteInkHtml('why\n@bart so', { agentPlain: true }), 'why\n<span data-agent="bart" style="color:#0070f3">@bart</span> so');
+  assert.equal(noteHtml('me@bart.com', { agents: true }), 'me@bart.com');
   assert.equal(noteHtml('@barty', { agents: true }), '@barty');
   assert.doesNotMatch(noteHtml('@[bart](lib:x)', { agents: true }), /data-agent/, 'a library mention stays one');
   assert.deepEqual(noteParts(' @Bart q', { agents: true }), [' ', '@Bart', ' q'], 'a piece of its own, as the shown note\'s nodes are');
@@ -333,4 +338,31 @@ test('a highlight\'s note starting with @bart shows the label, both shown and in
   // A free note asks too (2026-11-12): its @bart is the label as a highlight's is.
   const free = await viewer({ 1: [{ id: 'f', rects: [], side: null, y: 0.5, note: '@bart hi', text: '', pos: { x: 0.1, y: 0.5 } }] }, { onOpenMention() {}, onAsk() {} });
   assert.match(free.s.notes.querySelector('[data-note-view="f"]').innerHTML, /data-agent="bart"/);
+});
+
+test('a note asks from anywhere in it (2026-11-15): @bart under the person\'s own words is blue, Enter after it asks, and once asked the words stay', async () => {
+  const NOTE = 'alas, how can inertia help...\n\n@bart are there any essays on this?';
+  const asked = [];
+  const { view, s } = await viewer({ 1: [{ id: 'h', rects: [{ x: 0.1, y: 0.2, w: 0.5, h: 0.02 }], side: 'right', y: 0.2, note: NOTE, text: 'x' }] }, { onOpenMention() {}, onAsk(ask) { asked.push(ask); } });
+  const shown = s.notes.querySelector('[data-note-view="h"]');
+  assert.match(shown.innerHTML, /^alas, how can inertia help\.\.\.\n\n<span data-agent="bart" style="color:#0070f3">@bart<\/span> are there any essays on this\?$/, 'not asked yet: the whole note, the name blue');
+  view.editNote(view.marks[1][0], 1, null);
+  const ta = s.notes.querySelector('textarea[data-mark="h"]'), ink = s.notes.querySelector('[data-note-ink="h"]');
+  assert.match(ink.innerHTML, /^alas, how can inertia help\.\.\.\n\n<span data-agent="bart" style="color:#0070f3">@bart<\/span> are there/, 'blue while typed in too');
+  // Enter in the person's own words, before the name, is a new line: nothing is asked and the key is left alone
+  const key = (at) => { const ev = { key: 'Enter', shiftKey: false, isComposing: false, prevented: false, stopPropagation() {}, preventDefault() { this.prevented = true; } }; ta.selectionStart = ta.selectionEnd = at; view.noteKey(ev, ta, view.marks[1][0], 1); return ev; };
+  assert.equal(key(4).prevented, false);
+  assert.equal(asked.length, 0);
+  // Enter after it asks: the question is what follows the name, the note goes whole, to Bart
+  assert.equal(key(NOTE.length).prevented, true);
+  await new Promise((resolve) => setTimeout(resolve, 2100)); // the page's text is waited for, two seconds at most
+  assert.equal(asked.length, 1);
+  assert.deepEqual([asked[0].question, asked[0].note, asked[0].agent, asked[0].markId], ['are there any essays on this?', NOTE, 'bart', 'h']);
+  // Once it has an answer under it, the card keeps the person's own words and leaves the question to the exchange
+  const after = await viewer({ 1: [{ id: 'h', rects: [{ x: 0.1, y: 0.2, w: 0.5, h: 0.02 }], side: 'right', y: 0.2, note: NOTE, text: 'x', asks: [{ id: 'a1', question: 'are there any essays on this?', answer: 'Two.', at: new Date().toISOString() }] }] }, { onOpenMention() {}, onAsk() {} });
+  assert.equal(after.s.notes.querySelector('[data-note-view="h"]').innerHTML, 'alas, how can inertia help...', 'the words before the question, and none of it');
+  assert.ok(after.s.notes.querySelector('[data-thread-line]') || after.s.notes.querySelector('[data-thread-state]'), 'with the exchange\'s line under them');
+  // A note that is only a question shows no words of its own once asked, as before
+  const only = await viewer({ 1: [{ id: 'h', rects: [{ x: 0.1, y: 0.2, w: 0.5, h: 0.02 }], side: 'right', y: 0.2, note: '@bart why?', text: 'x', asks: [{ id: 'a1', question: 'why?', answer: 'So.', at: new Date().toISOString() }] }] }, { onOpenMention() {}, onAsk() {} });
+  assert.equal(only.s.notes.querySelector('[data-note-view="h"]'), null);
 });

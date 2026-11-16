@@ -50,6 +50,7 @@ test('what can go to Curius', () => {
   for (const url of ['file:///Users/x/a.html', 'http://127.0.0.1:3000/', 'http://localhost/', 'engelbart://app/x', '']) assert.equal(syncable(url), false, url);
   assert.equal(textOf({ id: 'b', box: { x: 0 }, quote: { exact: 'x' } }), '', 'a box is a picture');
   assert.equal(commentOf({ note: '@bart why?' }), '', 'a question to Bart is not a comment');
+  assert.equal(commentOf({ note: 'my thought\n\n@bart why?' }), 'my thought', 'the words before a question are (2026-11-15: a note asks from anywhere in it)');
   assert.equal(commentOf({ note: ' my thought ' }), 'my thought');
 });
 

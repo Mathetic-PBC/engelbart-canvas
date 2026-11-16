@@ -50,6 +50,7 @@
 
 const fs = require('node:fs');
 const path = require('node:path');
+const { noteAsk } = require('../../shared/note-ask.cjs');
 
 const ORIGIN = 'https://curius.app';
 const COOKIE = 'jwt';
@@ -71,10 +72,11 @@ function syncable(url) {
 /** The words of a mark Curius can hold, whole: a highlight's ({ quote: { exact } }); '' for a box or anything else. */
 const textOf = (mark) => (mark && mark.quote && typeof mark.quote.exact === 'string' && !mark.box ? mark.quote.exact : '');
 
-/** A mark's note as a Curius comment, whole: the note, or '' when it asks @bart or @create (that is said to an agent, not to Curius). */
+/** A mark's note as a Curius comment, whole: the note, less what it asks @bart or @create (that is said to an agent,
+ *  not to Curius; shared/note-ask.cjs). The person's own words before a question stay a comment (2026-11-15). */
 const commentOf = (mark) => {
-  const note = mark && typeof mark.note === 'string' ? mark.note.trim() : '';
-  return /^@(?:bart|create)(\s|$)/i.test(note) ? '' : note;
+  const note = mark && typeof mark.note === 'string' ? mark.note : '', ask = noteAsk(note);
+  return (ask ? ask.before : note).trim();
 };
 
 /** Whether a mark is a note with no passage (typed at an empty place): no words of the page, not a box, something written. */

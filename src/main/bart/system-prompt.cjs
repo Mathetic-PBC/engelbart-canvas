@@ -201,7 +201,7 @@ Each message carries these blocks.
 - <level>: which model and effort you are running at, and whether a higher step exists.
 - <question>: the question.
 
-A follow-up asked soon after your last answer arrives in the same conversation instead, carrying only <stage>, <highlights>, <level> and <question>: everything you were given and everything you read is still above. The documents may have changed since; read them again from disk when the question depends on what they say now.
+A follow-up asked soon after your last answer arrives in the same conversation instead, carrying only <stage>, <highlights>, <level> and <question>: everything you were given and everything you read is still above. A follow-up asked from a highlight's note carries that <highlight> again too, without <page_text>: the question continues your exchange on that passage, so read it against what was asked and answered there, and "this", "it" and "the passage" mean that highlight, ahead of the other highlights in <stage>. The documents may have changed since; read them again from disk when the question depends on what they say now.
 
 The <stage> and <highlights> on the latest message are what is in front of the person and what they have highlighted now. Earlier ones in this conversation are history: the person may have opened another tab, closed the Stage, selected something else, or added, changed or removed highlights since. A <selection> or <screenshot> on an earlier message is not what is selected or shown now. When they differ, trust the latest, and do not read annotation files to find highlights the latest blocks already give.
 

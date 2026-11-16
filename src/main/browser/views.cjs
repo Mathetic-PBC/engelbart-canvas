@@ -7,6 +7,7 @@ const LAYER = require('./box-layer-preload.cjs');
 const CARD = require('./box-card-preload.cjs');
 const SEL = require('../../shared/selection-card.cjs');
 const STYLE = require('../../shared/annotation-style.cjs');
+const { noteAsk } = require('../../shared/note-ask.cjs');
 const { assertTrustedRenderer } = require('../ipc-validation.cjs');
 const OVERLEAF = require('../overleaf/editor.cjs');
 
@@ -212,14 +213,13 @@ const THREAD_MIN_H = 160;
 const THREAD_SETTLE_MS = 400; // the popup's own opening can blur it once: a blur this soon after does not close it
 /** What a note asks Bart: the words after a leading @bart, or null for a note that asks nothing (pdf/canvas.js noteQuestion). */
 function bartQuestion(note) {
-  const m = String(note == null ? '' : note).match(/^\s*@(?:bart|create)(?=\s|$)([\s\S]*)$/i);
-  const question = m ? m[1].trim() : '';
-  return question || null;
+  const ask = noteAsk(note); // anywhere in the note since 2026-11-15 (shared/note-ask.cjs), not its start alone
+  return (ask && ask.question) || null;
 }
 /** Which agent a note asks: 'create' when it starts with @create (2026-11-11), else 'bart'. */
 /** A web mark's passage as a question carries it: its quote's words; '' for a note with no passage (`spot`); null for anything else. */
 const passageOfMark = (m) => (m && m.quote && typeof m.quote.exact === 'string' ? m.quote.exact : m && !m.quote && PAGE.spotInput(m.spot) ? '' : null);
-const agentOfNote = (note) => (/^\s*@create(?=\s|$)/i.test(String(note == null ? '' : note)) ? 'create' : 'bart');
+const agentOfNote = (note) => { const ask = noteAsk(note); return ask ? ask.agent : 'bart'; };
 const CARD_MAX_H = 1600;
 // Whether the card is hidden while the page scrolls and shown again where the box is once it stops (the page says when:
 // page-preload.cjs SCROLL_END_MS). Off: it follows. Measured on GitHub and Wikipedia (2026-10-07, a 240px wheel scroll

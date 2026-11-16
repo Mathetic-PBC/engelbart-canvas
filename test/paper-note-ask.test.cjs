@@ -76,7 +76,13 @@ test('the @ menu offers Bart at the start of a highlight\'s note, and library it
   assert.deepEqual(view.mentionList().map((r) => r.key), ['verb:bart', 'r1'], 'Bart, and items; not Note');
   const later = viewer('see @ba');
   later.view.noteMention(later.ta, later.m, 2);
-  assert.deepEqual(later.view.mentionList().map((r) => r.key), ['r1'], 'not in the middle of a note: it could not ask from there');
+  assert.deepEqual(later.view.mentionList().map((r) => r.key), ['verb:bart', 'r1'], 'after the person\'s own words too (2026-11-15): a note asks from anywhere in it');
+  const joined = viewer('see@ba');
+  joined.view.noteMention(joined.ta, joined.m, 2);
+  assert.deepEqual(joined.view.mentionList().map((r) => r.key), ['r1'], 'not inside a word: that asks nothing');
+  const twice = viewer('@bart why @ba');
+  twice.view.noteMention(twice.ta, twice.m, 2);
+  assert.deepEqual(twice.view.mentionList().map((r) => r.key), ['r1'], 'nor in a note that asks already: the first name is the one asked');
   const free = viewer('@ba', { free: true });
   free.view.noteMention(free.ta, free.m, 2);
   assert.deepEqual(free.view.mentionList().map((r) => r.key), ['verb:bart', 'r1'], 'a note typed anywhere asks too (2026-11-12): about its page');
@@ -141,7 +147,8 @@ test('a note typed anywhere asks as a highlight\'s does (2026-11-12): Enter afte
 test('Shift+Enter is a new line; a note without @bart, an empty question or a key still being composed do not ask', async () => {
   const cases = [
     ['@bart why', key('Enter', { shiftKey: true }), {}],
-    ['why @bart', key('Enter'), {}],
+    ['why not', key('Enter'), {}],
+    ['me@bart.com why', key('Enter'), {}],
     ['@bart why', key('Enter', { isComposing: true }), {}],
   ];
   for (const [typed, ev, options] of cases) {
@@ -156,6 +163,20 @@ test('Shift+Enter is a new line; a note without @bart, an empty question or a ke
   empty.view.noteKey(enter, empty.ta, empty.m, 2);
   assert.ok(enter.prevented, 'nothing to ask: Enter adds no line either');
   assert.deepEqual(empty.asked, []);
+  // @bart under the person's own words asks (2026-11-15); Enter with the caret above it is a line of their own
+  const under = viewer('why\n@bart so?');
+  under.ta.selectionStart = under.ta.selectionEnd = 2;
+  const above = key('Enter');
+  under.view.noteKey(above, under.ta, under.m, 2);
+  assert.equal(above.prevented, false, 'above the name: a line break');
+  await settle();
+  assert.deepEqual(under.asked, []);
+  under.ta.selectionStart = under.ta.selectionEnd = under.ta.value.length;
+  const below = key('Enter');
+  under.view.noteKey(below, under.ta, under.m, 2);
+  assert.ok(below.prevented);
+  await settle();
+  assert.deepEqual(under.asked.map((a) => [a.question, a.note]), [['so?', 'why\n@bart so?']]);
 });
 
 test('addAsk: a finished answer joins its mark once, is drawn and saved; again it is neither (main tells every window); a mark that is gone takes nothing', () => {

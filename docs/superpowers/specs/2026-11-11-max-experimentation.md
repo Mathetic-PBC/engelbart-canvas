@@ -220,3 +220,51 @@ the newset fable model"
 - **Fable: nothing to add.** The lists (`src/main/bart/models.cjs`) name Fable by the alias `fable`, and Claude Code resolves the alias. Asked on this Mac (Claude Code 2.1.325): `--model fable` answers as `claude-fable-5-2`, with @bart's own flags at `xhigh` and at `max`. It is in @bart's list and ladder, Build's list, a sticky's quick task, Settings, and `--fable` on a line. Not pinned to `claude-fable-5-2` (as Sonnet and Haiku are pinned): a pin would hold on a Claude Code too old to know 5.2 by its alias, and would stop following the next Fable; the alias was the choice of 2026-09-29 and stands.
 
 Checked: `test/browser.test.cjs`; `scripts/smoke-link-new-tab.cjs` (the real app, hidden, disposable data: ⌘-click and ⌘⇧-click in a page on disk, a link the page routes itself, ⌘-click on the document's link twice, a `target=_blank` link from a server on this machine). A hidden window's page from a server takes no synthetic input, so the in-page clicks are on pages on disk; the handler is the same one. Not seen in his own window.
+
+## 2026-11-15
+
+Hudson: "It only lets me @bart in an annotation at the top, not in line. fix." (a note with his own words, a blank
+line, then `@bart are there any essays…`), and "looks like responding to bart in annotation doesnt get past message
+history for that document, please fix."
+
+### A note asks from anywhere in it
+
+- Cause: six parsers each anchored `@bart` / `@create` to the note's first word (pdf: `canvas.js` noteQuestion and
+  noteAgent, `doc.js` NOTE_AGENT_RE; web: `page-preload.cjs` noteParts, noteQuestion and its Enter test; main:
+  `views.cjs` bartQuestion and agentOfNote; `curius.cjs` commentOf; the box card's ThreadNote). Tests said so in words
+  ("only at its start"): it was a decision of 2026-10-06, not an accident.
+- Now one rule, `src/shared/note-ask.cjs` noteAsk: the first `@bart` or `@create` that stands at the note's start or
+  after a space or line break and ends at one. Before it: the person's own note. After it: the question, lines and
+  flags and all. Not inside a word (`me@bart.com`), not inside a library mention's name. The page's own script cannot
+  load shared files and keeps a copy (askOf); `test/note-ask.test.cjs` holds the two to the same answers.
+- Decisions of mine, not his words:
+  - Mid-line counts too ("see @bart why"), not only a line's start. He said "in line".
+  - The first name asks; a later one is words of the question.
+  - Enter asks only with the caret at or after the name. Above it Enter is a new line, so his own words can still be
+    written in lines. A note that starts with the name asks from anywhere, as before.
+  - Once asked, the card keeps his own words and folds only the question into the exchange's line (before, a note
+    that asked was not drawn at all above its exchange).
+  - Curius gets the words before the name as the comment (before: nothing of a note that asked).
+  - The @ menu offers Bart and Create after a space or line break anywhere, unless the note already asks.
+
+### A follow-up from a note names its passage
+
+- His hypothesis (the follow-up is not given the history) is false, checked on his own run: the app's run log and
+  Claude Code's transcript for that exchange show one session with four user turns (124k characters, then three of
+  about 3k), each follow-up resumed in it.
+- What the follow-up lacked: any word of which passage its exchange is on. A resumed turn is sent `<stage>` (every
+  highlight on the page, five there), `<highlights>`, `<level>`, `<question>`. One of the other four highlights was the
+  passage Bart took "this" for. The instructions also say to trust the latest `<stage>` over earlier messages.
+- Now `context.cjs` puts the `<highlight>` block again at the end of `now` for a question asked from a mark (quote and
+  note, no `<page_text>`: the session has it), and Bart's instructions say a follow-up carries it and that "this", "it"
+  and "the passage" mean it, ahead of the Stage's other highlights.
+- Not shown: that Bart now answers "what is a counterexample?" as he meant it. That is a model's reading, tested by
+  no run here; the change removes one measured ambiguity, not all of them. Annotation questions run on Sonnet at high
+  (forAnnotation), which is a second candidate cause left alone.
+
+Checked: `npm test` 2,431 tests, 2,430 pass, 0 fail, 1 old skip. New hidden smoke `scripts/smoke-inline-ask.cjs` (the
+web page's note typed, drawn, asked, and the follow-up's message read from the run log); `smoke-annotations` and
+`smoke-link-new-tab` still pass. A hidden page's picture cannot be taken ("Current display surface not available"):
+the note as drawn is read through the debugger's pierced DOM instead. The pdf side is tested in the view's unit
+harness, not in the app.
+

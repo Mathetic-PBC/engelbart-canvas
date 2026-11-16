@@ -155,10 +155,13 @@ test('a highlight in focus: Backspace or Delete removes it, Enter or a character
 });
 
 test('a note\'s words: a leading @bart is its label; what it asks', () => {
-  assert.deepEqual(PAGE.noteParts('@bart what is this'), { label: '@bart', rest: ' what is this' });
-  assert.deepEqual(PAGE.noteParts('  @Bart\nwhy'), { label: '@Bart', rest: '\nwhy' });
-  assert.deepEqual(PAGE.noteParts('@bartholomew'), { label: '', rest: '@bartholomew' });
-  assert.deepEqual(PAGE.noteParts(null), { label: '', rest: '' });
+  assert.deepEqual(PAGE.noteParts('@bart what is this'), { lead: '', label: '@bart', rest: ' what is this' });
+  assert.deepEqual(PAGE.noteParts('my thought\n\n@bart what is this'), { lead: 'my thought\n\n', label: '@bart', rest: ' what is this' }, 'anywhere in the note (2026-11-15): the words before it are the note\'s');
+  assert.equal(PAGE.noteQuestion('my thought\n\n@bart what is this'), 'what is this');
+  assert.equal(PAGE.noteQuestion('my thought\n@bart '), null);
+  assert.deepEqual(PAGE.noteParts('  @Bart\nwhy'), { lead: '  ', label: '@Bart', rest: '\nwhy' });
+  assert.deepEqual(PAGE.noteParts('@bartholomew'), { lead: '', label: '', rest: '@bartholomew' });
+  assert.deepEqual(PAGE.noteParts(null), { lead: '', label: '', rest: '' });
   // the marks a person writes by hand, drawn while the note is not typed in (2026-11-11)
   assert.deepEqual(PAGE.mdTokens('a **bold** and *it* `code` [link](https://x.org/a)'), [
     { kind: 'text', text: 'a ' }, { kind: 'bold', text: 'bold' }, { kind: 'text', text: ' and ' }, { kind: 'italic', text: 'it' }, { kind: 'text', text: ' ' },
@@ -589,7 +592,7 @@ test('a note with no passage: typing after a click on an empty place starts one;
 });
 
 test('a note may start with @create: it asks, as @bart does, and the agent goes with the question', async () => {
-  assert.deepEqual(PAGE.noteParts('@create a diagram of this'), { label: '@create', rest: ' a diagram of this' });
+  assert.deepEqual(PAGE.noteParts('@create a diagram of this'), { lead: '', label: '@create', rest: ' a diagram of this' });
   assert.equal(PAGE.noteQuestion('@Create a diagram of this'), 'a diagram of this');
-  assert.deepEqual(PAGE.noteParts('@creature'), { label: '', rest: '@creature' });
+  assert.deepEqual(PAGE.noteParts('@creature'), { lead: '', label: '', rest: '@creature' });
 });
