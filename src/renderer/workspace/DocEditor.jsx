@@ -662,6 +662,7 @@ export default class DocEditor extends React.Component {
         const near = e.button === 0 && !inFollow(e) ? this.nearLink(e.target, e.clientX, e.clientY) : null;
         if (near) { this.nearA = near; e.preventDefault(); return; }
         if (e.button === 0 && !inFollow(e)) { this.held = true; this.byMouse = true; }
+        if (e.button === 0 && !inFollow(e) && this.lockedDrag(e)) e.preventDefault();
       },
       // While the button is down a selection is only noted: redrawing the line under a drag (to show its source) lost the
       // highlight. The line becomes the caret's once the button comes up, after this click is handled.
@@ -785,6 +786,7 @@ export default class DocEditor extends React.Component {
     if (this.state.mention && this.props.onMentionOpen) this.props.onMentionOpen(false);
     if (this.lastKey === this.key()) this.reportView(this.props, true);
     this.dropEdit(this.props);
+    if (this.lockedDragStop) this.lockedDragStop();
     this.mounted = false; clearTimeout(this.pickerT); clearTimeout(this.peekT); clearTimeout(this.viewT); clearInterval(this.clock);
     if (this.scrollRef.current && this.scrollRef.current.removeEventListener) this.scrollRef.current.removeEventListener('wheel', this.noZoom);
     if (this.resizeObs) this.resizeObs.disconnect();
@@ -3768,6 +3770,67 @@ export default class DocEditor extends React.Component {
     e.clipboardData.setData('text/html', selectionHtml(text));
     const over = this.across(); if (over) e.clipboardData.setData(OWN_LINES, this.acrossSource(over));
     if (cut && !this.props.readOnly && !this.deleteAcross()) { this.bulkDelete = true; document.execCommand('delete'); this.bulkDelete = false; }
+  }
+  // A drag that begins in a line that cannot be typed in (2026-11-16, Hudson: "fix copying of @bart messages they dont
+  // work"): a question once asked and each line of its answer are islands of their own in the editor
+  // (contenteditable="false"), and the browser keeps a selection begun by the mouse in one inside it, so a drag down an
+  // answer took its first paragraph and no more, and ⌘C copied that. A selection set here is not kept in (it is drawn
+  // across the lines, and editorCopy reads it), so the drag is done here: the press puts the caret where it landed and
+  // gives the editor the keyboard, as the browser's does; each move takes the selection to the text under the pointer;
+  // held at the pane's top or bottom edge, the pane scrolls and the selection goes with it. A second or third press
+  // (a word, a line) is the browser's, and so is a press on what is selected already (it drags that text). With Shift,
+  // the selection is taken from where it began to the press. → whether the press was taken.
+  lockedDrag(e) {
+    const ed = this.editorEl(), sel = getSelection();
+    if (!ed || !sel || e.detail > 1 || typeof document.caretPositionFromPoint !== 'function') return false;
+    const inside = (node) => !!node && ed.contains(node) && !(node.nodeType === 1 ? node : node.parentElement).closest('textarea, input');
+    const lockedAt = (node) => { const el = node && (node.nodeType === 1 ? node : node.parentElement); return !!(el && el.closest && el.closest('[data-line][data-readonly]')); };
+    const from = e.shiftKey && sel.rangeCount && inside(sel.anchorNode) ? { node: sel.anchorNode, offset: sel.anchorOffset } : null;
+    if (!(lockedAt(e.target) || (from && lockedAt(from.node)))) return false;
+    // What cannot be selected (a run at work, a card's foot) starts no selection, as before; nor does a press on a box's own scrollbar.
+    const hit = e.target.nodeType === 1 ? e.target : e.target.parentElement;
+    if (!hit || getComputedStyle(hit).userSelect === 'none') return false;
+    if ((hit.scrollHeight > hit.clientHeight && e.offsetX >= hit.clientWidth) || (hit.scrollWidth > hit.clientWidth && e.offsetY >= hit.clientHeight)) return false;
+    const pointAt = (x, y) => {
+      const page = this.scrollRef.current, box = page && page.getBoundingClientRect ? page.getBoundingClientRect() : null;
+      const px = box ? Math.min(Math.max(x, box.left + 1), box.right - 1) : x, py = box ? Math.min(Math.max(y, box.top + 1), box.bottom - 1) : y;
+      let at = null; try { at = document.caretPositionFromPoint(px, py); } catch { at = null; }
+      return at && inside(at.offsetNode) ? { node: at.offsetNode, offset: at.offset } : null;
+    };
+    const first = pointAt(e.clientX, e.clientY); if (!first) return false;
+    if (!from && !sel.isCollapsed && sel.rangeCount) { try { if (sel.getRangeAt(0).isPointInRange(first.node, first.offset)) return false; } catch { /* a range of another document */ } }
+    const anchor = from || first;
+    const take = (to) => { try { sel.setBaseAndExtent(anchor.node, anchor.offset, to.node, to.offset); return true; } catch { return false; } };
+    if (document.activeElement !== ed && ed.focus) ed.focus({ preventScroll: true });
+    if (!take(first)) return false;
+    let last = { x: e.clientX, y: e.clientY }, frame = 0;
+    const extend = () => { const to = pointAt(last.x, last.y); if (to && !take(to)) stop(); };
+    // Past the pane's top or bottom edge (or within EDGE of it) the pane scrolls, faster the further past, while the button is down.
+    const EDGE = 24;
+    const pace = () => {
+      const page = this.scrollRef.current, box = page && page.getBoundingClientRect ? page.getBoundingClientRect() : null; if (!box) return 0;
+      const over = last.y < box.top + EDGE ? last.y - (box.top + EDGE) : last.y > box.bottom - EDGE ? last.y - (box.bottom - EDGE) : 0;
+      return Math.max(-28, Math.min(28, Math.round(over / 3)));
+    };
+    const scroll = () => {
+      frame = 0; const by = pace(), page = this.scrollRef.current; if (!by || !page) return;
+      const was = page.scrollTop; page.scrollTop = was + by;
+      if (page.scrollTop !== was) { extend(); frame = requestAnimationFrame(scroll); }
+    };
+    const move = (ev) => {
+      if (ev.buttons != null && !(ev.buttons & 1)) { stop(); return; }
+      last = { x: ev.clientX, y: ev.clientY }; extend();
+      if (!frame && pace() && typeof requestAnimationFrame === 'function') frame = requestAnimationFrame(scroll);
+    };
+    const stop = () => {
+      if (frame && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(frame); frame = 0;
+      window.removeEventListener('mousemove', move, true); window.removeEventListener('mouseup', stop, true);
+      if (this.lockedDragStop === stop) this.lockedDragStop = null;
+    };
+    if (this.lockedDragStop) this.lockedDragStop();
+    this.lockedDragStop = stop;
+    window.addEventListener('mousemove', move, true); window.addEventListener('mouseup', stop, true);
+    return true;
   }
   // Dragging an image's corner (2026-10-12; any of its four since 2026-10-15) sizes it live; letting go writes the width
   // into its line. A left corner widens it as it is dragged left.

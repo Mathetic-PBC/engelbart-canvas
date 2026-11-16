@@ -305,3 +305,18 @@ Checked: `npm test` 2,433 tests, 2,432 pass, 0 fail, 1 old skip. Hidden smokes: 
 keyboard following the shown page is tested with stand-in views only: a hidden window has no keyboard focus to move.
 The sign-ins picker was not opened from Settings in a run (it reads this Mac's browsers).
 
+
+## 2026-11-16
+
+**Copying an @bart exchange from a document** (Hudson: "fix copying of @bart messages they dont work"). What was
+found, in a hidden run: the answer's Copy button, ⌘C over a selection, the web popup's Copy and a selection in it all
+worked. What did not: a drag begun inside the exchange never left the line it began on, so a drag down an answer
+selected one paragraph and ⌘C copied that. Cause: a question once asked and each line of its answer are
+`contenteditable="false"` islands in the editor, and Chromium keeps a mouse selection begun in one inside it. A selection
+set by script is not kept in: it is painted across the lines and `editorCopy` reads it. So `DocEditor.lockedDrag` does
+the drag for a press in such a line (caret at the press, the editor focused, the selection taken to the text under the
+pointer, the pane scrolled at its top and bottom edge). Left to the browser: a double or triple press, a press on what
+is already selected, a line that cannot be selected, and a drag begun in a line of the person's own (which still takes
+each of the exchange's lines whole or not at all). My reading of "messages" as the exchange in a document rests on his
+last runs being document asks; the request named no place. `scripts/smoke-answer-select.cjs`. `smoke-edit-question.cjs`
+fails on this branch before and after (it expects an Edit button no answer's foot draws).
