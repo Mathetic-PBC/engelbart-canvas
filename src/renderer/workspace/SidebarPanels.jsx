@@ -963,7 +963,7 @@ export function ProjectMenu({ anchor, project, counts = new Map(), onSwitch, onN
             {list === null && <div style={{ padding: '7px 10px', ...text(13, '#8f8f8f') }}>Loading…</div>}
             {(list || []).map((candidate) => (
               <button key={candidate.id} type="button" className="hov-wash" data-sb-project={candidate.id} onClick={() => { onClose(); if (candidate.id !== project.id) onSwitch(candidate.id); }} style={item}>
-                <I.ProjectIcon size={15} style={{ color: '#4d4d4d' }} />
+                {/* no icon before a project's name (Hudson, 2026-11-16: "get rid of these icons"; the same stack on every row said nothing) */}
                 <span style={{ flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', fontWeight: candidate.id === project.id ? 500 : 400 }}>{candidate.name}</span>
                 <Count summary={counts.get(candidate.id)} />
                 <span className="sb-slot-chev">{candidate.id === project.id && <I.CheckIcon size={14} style={{ color: '#171717' }} />}</span>
