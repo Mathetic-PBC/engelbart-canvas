@@ -9,11 +9,11 @@ import { usePreviewTouch, useSandboxes } from '../ui/SandboxProgress.jsx';
 import { previewLibraryId } from '../model/sandbox-notifications.js';
 import { KindGlyph, SEARCH, FOLDER, Expand, Collapse } from '../ui/Icons.jsx';
 import { kindOf, stripScheme, OPEN_IN_BROWSER } from '../model/address.js';
-import { MAX_TABS, SAVE_LABEL, TAB_ICON_SIDE_W, tabLook, tabWidth, WAKE_RETRY_MS, addressKey, afterClose, landTab, landingFinds, linkPlan, looksLikePlace, onStage, placeTab, previewName, previewWait, restoreTabs, stageRows, stageSnapshot, tabKey, tabPlace, parseTable, withPassage, withFoundSections, tabSource, sourceKey, sameSource } from '../model/stage.js';
+import { MAX_TABS, CLOSED_MAX, closedEntry, SAVE_LABEL, TAB_ICON_SIDE_W, tabLook, tabWidth, WAKE_RETRY_MS, addressKey, afterClose, landTab, landingFinds, linkPlan, looksLikePlace, onStage, placeTab, previewName, previewWait, restoreTabs, stageRows, stageSnapshot, tabKey, tabPlace, parseTable, withPassage, withFoundSections, tabSource, sourceKey, sameSource } from '../model/stage.js';
 import { markdownBlocks, inlineRuns } from '../model/markdown.js';
 import PaperView from '../pdf/PaperView.jsx';
 import { withAsk } from '../pdf/canvas.js';
-import ImportSignins from './ImportSignins.jsx';
+import { ComposeIcon } from '../ui/SidebarIcons.jsx';
 import AnnotationMenu, { SlidersGlyph } from './AnnotationMenu.jsx';
 import FindCard from '../ui/FindCard.jsx';
 import { ContextMenu } from './SidebarPanels.jsx';
@@ -72,14 +72,6 @@ const IS_MAC = typeof navigator !== 'undefined' && /Mac/i.test(navigator.platfor
 
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
 const EASE = 'cubic-bezier(.25,.1,.25,1)';
-const DEVICES = [
-  { id: 'fit', name: 'Fit panel', w: 0, h: 0 },
-  { id: 'se', name: 'iPhone SE', w: 375, h: 667 },
-  { id: '12', name: 'iPhone 12 Pro', w: 390, h: 844 },
-  { id: '15', name: 'iPhone 15 Pro Max', w: 430, h: 932 },
-  { id: 'px8', name: 'Pixel 8', w: 412, h: 915 },
-  { id: 'ipad', name: 'iPad mini', w: 768, h: 1024 },
-];
 const ERR_CONNECTION_REFUSED = -102;
 const RETRY_MS = 2000;
 const STAGE_SAVE_MS = 150; // the tabs are kept this long after they last changed (and at once when the page goes away)
@@ -426,10 +418,7 @@ const Stage = React.forwardRef(function Stage({ projectId, visible, full, onFull
   const [tabs, setTabs] = React.useState(() => [blankTab()]);
   const [activeId, setActiveId] = React.useState(() => null);
   const [draft, setDraft] = React.useState('');
-  const [menu, setMenu] = React.useState(null); // { x, y }
-  const [device, setDevice] = React.useState('fit');
-  const [importing, setImporting] = React.useState(false); // the "Import sign-ins…" picker is open (MATH-18)
-  const [customW, setCustomW] = React.useState('390');
+  const [noting, setNoting] = React.useState(false); // the note on what is in front is being made (save.onNote)
   const [occluded, setOccluded] = React.useState(false);
   const [snapshot, setSnapshot] = React.useState(null);
   const [logins, setLogins] = React.useState([]); // HTTP authentication a page (or a popup) is waiting on
@@ -462,7 +451,6 @@ const Stage = React.forwardRef(function Stage({ projectId, visible, full, onFull
   const saveCard = React.useRef(null);
   const saveButton = React.useRef(null);
   const addressRef = React.useRef(null);
-  const menuRef = React.useRef(null);
   const slotRef = React.useRef(null); // where the page goes
   // What claim() decides from: the tabs and the one in front as of the last decision, not the last render — several
   // things opened in one go (files picked together) each see where the one before them went.
@@ -656,13 +644,6 @@ const Stage = React.forwardRef(function Stage({ projectId, visible, full, onFull
     }
     Promise.resolve(api.setSectionsHidden(where, !on)).then((settings) => takeSettings(id, key, settings), (error) => { if (onError) onError(error); });
   };
-
-  React.useEffect(() => {
-    if (!menu) return undefined;
-    const close = (event) => { if (menuRef.current && !menuRef.current.contains(event.target)) setMenu(null); };
-    window.addEventListener('mousedown', close);
-    return () => window.removeEventListener('mousedown', close);
-  }, [menu]);
 
   /* -------------------------------------------------------------------------------------------- tabs */
 
@@ -860,8 +841,26 @@ const Stage = React.forwardRef(function Stage({ projectId, visible, full, onFull
     const go = () => { if (addressRef.current) { addressRef.current.focus({ preventScroll: true }); addressRef.current.select(); } };
     requestAnimationFrame(() => { go(); requestAnimationFrame(go); });
   };
-  const closeTab = (id) => { quiet(api.browserClose(id)); dropTab(id); setHover(null); };
-  const select = (t) => { setActiveId(t.id); setMenu(null); setTyping(false); setHover(null); };
+  // The tabs closed by hand, the last one last, as what brings each back (model/stage.js closedEntry): ⌘⇧T, as in a
+  // browser (Hudson, 2026-11-15: "cmd + shift + t should bring back a closed tab"). Kept while the workspace is open.
+  const closed = React.useRef([]);
+  const closeTab = (id) => {
+    const gone = tabsRef.current.find((t) => t.id === id), entry = gone ? closedEntry(gone) : null;
+    if (entry) closed.current = [...closed.current, entry].slice(-CLOSED_MAX);
+    quiet(api.browserClose(id)); dropTab(id); setHover(null);
+  };
+  // The tab closed last comes back in a tab of its own, in front; a lone tab nothing was opened in gives way to it.
+  const reopenTab = () => {
+    const entry = closed.current[closed.current.length - 1];
+    if (!entry || tabsRef.current.length >= MAX_TABS) return false;
+    closed.current = closed.current.slice(0, -1);
+    const back = { ...blankTab(), restore: { ...entry } };
+    setTabs((current) => (current.length === 1 && current[0].url === 'about:blank' && !current[0].item && !current[0].file && !current[0].pdf && !current[0].restore ? [back] : [...current, back]));
+    setActiveId(back.id);
+    setTyping(false);
+    return true;
+  };
+  const select = (t) => { setActiveId(t.id); setTyping(false); setHover(null); };
 
   // ⌘1–9 (MATH-12, 2026-10-06): the Stage's n-th tab, when the Stage is what was last clicked (Workspace decides).
   const tabAt = (index) => { const t = tabs[index]; if (!t) return false; select(t); return true; };
@@ -1118,7 +1117,7 @@ const Stage = React.forwardRef(function Stage({ projectId, visible, full, onFull
     window.addEventListener('resize', place);
     place();
     return () => { cancelled = true; observer.disconnect(); window.removeEventListener('resize', place); };
-  }, [showing, visible, page, !!failed, occluded, tab.id, device, customW, finding, full]);
+  }, [showing, visible, page, !!failed, occluded, tab.id, finding, full]);
 
   // A local server that is not up yet: keep knocking while its tab is in front.
   React.useEffect(() => {
@@ -1334,7 +1333,10 @@ const Stage = React.forwardRef(function Stage({ projectId, visible, full, onFull
     openInput,
     shortcut: (name, from) => {
       if (name === 'new-tab') { if (onShow) onShow(); newTab(); return; }
-      if (name === 'close-tab') { if (onShow) onShow(); closeTab(from || tab.id); return; }
+      // ⌘W closes the tab in front, whichever page the key was pressed in (2026-11-15): a link that opens a tab in front
+      // leaves the keyboard in the page it was clicked in, and ⌘W then closed that page's tab, the one behind.
+      if (name === 'close-tab') { if (onShow) onShow(); closeTab(tab.id); return; }
+      if (name === 'reopen-tab') { if (onShow) onShow(); reopenTab(); return; }
       if (typeof name === 'string' && /^tab-[1-9]$/.test(name)) { const t = tabs[Number(name.slice(4)) - 1]; if (t) select(t); return; } // ⌘1–9 pressed in a page
       if (!visible) return;
       if (!from && /^find/.test(String(name)) && docHas()) return;
@@ -1348,7 +1350,11 @@ const Stage = React.forwardRef(function Stage({ projectId, visible, full, onFull
       const key = event.key.toLowerCase();
       const inside = rootRef.current && event.target && rootRef.current.contains(event.target);
       const take = () => { event.preventDefault(); event.stopPropagation(); };
-      if ((key === 't' || key === 'w') && !event.shiftKey) {
+      if (key === 't' && event.shiftKey) {
+        if (inTerminal(event.target) || docHas() || !visible) return;
+        take();
+        keys.current.shortcut('reopen-tab', null);
+      } else if ((key === 't' || key === 'w') && !event.shiftKey) {
         if (inTerminal(event.target)) return; // the terminal's own tabs
         if (docHas()) return; // the middle canvas's tabs (Workspace.jsx)
         if (key === 't' && !visible) return; // the Terminal shows: ⌘T opens a terminal there (TerminalPane, 2026-09-25)
@@ -1485,10 +1491,11 @@ const Stage = React.forwardRef(function Stage({ projectId, visible, full, onFull
       : edges.right ? `linear-gradient(90deg,#000 calc(100% - ${FADE}px),transparent)` : 'none';
   const hoverTab = hover ? tabs.find((t) => t.id === hover.id) : null;
 
-  const dev = DEVICES.find((d) => d.id === device);
-  const width = device === 'custom' ? (Number(customW) || 390) : (dev ? dev.w : 0);
-  const slotStyle = width ? { flex: 'none', width, height: '100%', background: '#fff', margin: '0 auto' } : { flex: 1, width: '100%', background: '#fff' };
-  const menuW = Math.min(240, (window.innerWidth || 1200) - 16);
+  // The page fills the panel. Until 2026-11-15 a ⋮ menu here set a device's width (iPhone SE … iPad mini, or a custom
+  // one), with zoom, Open in default browser, Developer tools and Import sign-ins: Hudson, "get rid of this drop down and
+  // replace it with an icon … create a new note for the current resource". Zoom keeps its keys (⌘+ ⌘− ⌘0, main's),
+  // Import sign-ins is in Settings (ui/Settings.jsx); the rest went with the menu.
+  const slotStyle = { flex: 1, width: '100%', background: '#fff' };
   const tabsFull = tabs.length >= MAX_TABS;
   const listOpen = typing && rows.length > 0;
 
@@ -1628,45 +1635,12 @@ const Stage = React.forwardRef(function Stage({ projectId, visible, full, onFull
           <AnnotationMenu at={annotMenu} anchor={slidersRef} settings={annot} sections={sectionsHere ? sectionsHere.length : 0} onStyle={pickStyle} onSections={showSections} curius={curiusHere ? !(annot && annot.curiusOff) : null} onCurius={setCurius} onClose={closeAnnotMenu} />
         )}
         {saving && saveState === 'none' && <SaveCard key={pageInput} title={pageTitle || stripScheme(pageInput)} onSave={save.onSave} onClose={() => setSaving(false)} cardRef={saveCard} />}
-        <div style={{ position: 'relative' }} ref={menuRef}>
-          <button type="button" className="hov-wash" onClick={(event) => { const r = event.currentTarget.getBoundingClientRect(); setMenu(menu ? null : { x: r.right, y: r.bottom }); }} aria-label="More" style={{ ...ICON_BUTTON, background: menu ? '#f2f2f2' : 'transparent', font: '600 16px/1 var(--font-sans)', color: '#4d4d4d' }}>⋮</button>
-          {menu && (
-            <div data-overlay="1" style={{ position: 'fixed', left: clamp(menu.x - menuW, 8, (window.innerWidth || 1200) - menuW - 8), top: menu.y + 6, zIndex: 60, width: menuW, padding: 4, background: '#fff', border: '1px solid #eaeaea', borderRadius: 8, animation: `rise 160ms ${EASE}` }}>
-              <div style={{ padding: '6px 10px', font: '500 9px/1 var(--font-sans)', letterSpacing: '1.6px', textTransform: 'uppercase', color: '#8f8f8f' }}>Device preset</div>
-              {DEVICES.map((d) => (
-                <div key={d.id} className="hov-wash" onClick={() => { setDevice(d.id); setMenu(null); }} style={{ display: 'flex', alignItems: 'center', gap: 10, padding: '7px 10px', borderRadius: 6, cursor: 'pointer' }}>
-                  <span style={{ flex: 'none', width: 14, textAlign: 'center', font: '12px/1 var(--font-sans)', color: '#171717' }}>{device === d.id ? '✓' : ''}</span>
-                  <span style={{ flex: 1, font: '13px/1.4 var(--font-sans)', color: '#171717' }}>{d.name}</span>
-                  <span style={{ font: '11px/1 var(--font-mono)', color: '#8f8f8f' }}>{d.w ? `${d.w}×${d.h}` : ''}</span>
-                </div>
-              ))}
-              <div style={{ display: 'flex', alignItems: 'center', gap: 10, padding: '8px 10px', borderTop: '1px solid #eaeaea', marginTop: 4 }}>
-                <span style={{ flex: 1, font: '13px/1.4 var(--font-sans)', color: '#171717' }}>Custom width</span>
-                <input value={customW} onChange={(event) => { setCustomW(event.target.value.replace(/\D/g, '')); setDevice('custom'); }} inputMode="numeric" aria-label="Custom width" style={{ width: 64, padding: '4px 8px', border: '1px solid #eaeaea', borderRadius: 6, background: '#fafafa', font: '12px/1.4 var(--font-mono)', color: '#171717', textAlign: 'right' }} />
-              </div>
-              {page && (
-                <div style={{ marginTop: 4 }}>
-                  {[['zoom-in', 'Zoom in', '⌘+'], ['zoom-out', 'Zoom out', '⌘−'], ['zoom-reset', 'Actual size', '⌘0']].map(([name, label, keys]) => (
-                    <div key={name} className="hov-wash" data-stage-zoom={name} onClick={() => { quiet(api.browserCommand(tab.id, name)); setMenu(null); }} style={{ display: 'flex', alignItems: 'center', padding: '7px 10px 7px 34px', borderRadius: 6, cursor: 'pointer', font: '13px/1.4 var(--font-sans)', color: '#171717' }}>
-                      <span style={{ flex: 1 }}>{label}</span>{IS_MAC && <span style={{ color: '#8f8f8f' }}>{keys}</span>}
-                    </div>
-                  ))}
-                </div>
-              )}
-              {((page && web) || (pdf && WEB_URL.test(pdf.url))) && (
-                <div style={{ borderTop: '1px solid #eaeaea', marginTop: 4, paddingTop: 4 }}>
-                  <div className="hov-wash" onClick={() => { quiet(api.openExternal(pdf ? pdf.url : web.url || tab.url)); setMenu(null); }} style={{ padding: '7px 10px 7px 34px', borderRadius: 6, cursor: 'pointer', font: '13px/1.4 var(--font-sans)', color: '#171717' }}>Open in default browser</div>
-                  {page && <div className="hov-wash" onClick={() => { quiet(api.browserCommand(tab.id, 'devtools')); setMenu(null); }} style={{ padding: '7px 10px 7px 34px', borderRadius: 6, cursor: 'pointer', font: '13px/1.4 var(--font-sans)', color: '#171717' }}>Developer tools</div>}
-                </div>
-              )}
-              {IS_MAC && (
-                <div style={{ borderTop: '1px solid #eaeaea', marginTop: 4, paddingTop: 4 }}>
-                  <div className="hov-wash" data-stage-import="1" onClick={() => { setMenu(null); setImporting(true); }} style={{ padding: '7px 10px 7px 34px', borderRadius: 6, cursor: 'pointer', font: '13px/1.4 var(--font-sans)', color: '#171717' }}>Import sign-ins…</div>
-                </div>
-              )}
-            </div>
-          )}
-        </div>
+        {/* A note on what is in front (2026-11-15, where the ⋮ menu was): named after it, its first line the item's
+            mention; what the library does not hold yet is added to it first (the workspace's `save.onNote`). One made
+            for it already opens instead. */}
+        {saveState && !made && save.onNote && !typing && (
+          <button type="button" className="hov-wash" data-stage-note="1" disabled={noting} onClick={() => { setNoting(true); Promise.resolve(save.onNote()).catch((error) => { if (onError) onError(error); }).finally(() => setNoting(false)); }} aria-label="New note on this" title="New note on this" style={{ ...ICON_BUTTON, display: 'flex', alignItems: 'center', justifyContent: 'center', color: '#4d4d4d', opacity: noting ? 0.5 : 1 }}><ComposeIcon size={16} /></button>
+        )}
         {listOpen && (
           <div data-overlay="1" data-stage-list="1" onMouseDown={(event) => event.preventDefault()} style={{ position: 'absolute', left: 92, right: 10, top: 44, zIndex: 40, maxHeight: 420, overflowY: 'auto', boxSizing: 'border-box', padding: 6, background: '#fff', border: '1px solid #c9c9c9', borderRadius: 8, boxShadow: '0 12px 32px rgba(0,0,0,.06)', animation: `rise 160ms ${EASE}` }}>
             {rows.map((r, i) => {
@@ -1792,7 +1766,6 @@ const Stage = React.forwardRef(function Stage({ projectId, visible, full, onFull
         />,
         document.body,
       )}
-      {importing && <ImportSignins onClose={() => setImporting(false)} onOpenSite={(url) => openInput(url)} />}
     </div>
   );
 });

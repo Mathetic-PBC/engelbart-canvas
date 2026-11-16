@@ -103,11 +103,58 @@ app.whenReady().then(async () => {
     assert.match(await front(), /a\.html$/, 'behind the page being read, which stays in front');
     console.log('PASS ⌘-click on a link in a page opens it in a new tab, behind the page');
 
+    // ⌘W in the tab a link opened closes that tab alone: the page it was opened from stays (Hudson, 2026-11-15).
+    {
+      const b = webContents.getAllWebContents().find((w) => !w.isDestroyed() && shown(w) === 'b');
+      await click(wc, await js(wc, '(()=>{const r=[...document.querySelectorAll("[data-stage-tab]")].at(-1).getBoundingClientRect();return{x:Math.round(r.x+Math.min(r.width/2,30)),y:Math.round(r.y+r.height/2)}})()'));
+      await pause(500);
+      assert.match(await front(), /b\.html$/, 'the tab the link opened is in front');
+      b.focus();
+      await key(b, 'w', { modifiers: ['meta'] });
+      await pause(900);
+      console.log('     after ⌘W in the tab a ⌘-click opened:', await tabs(), pages());
+      assert.deepEqual(pages(), ['a'], '⌘W closes the tab the link opened, and not the page it was opened from');
+      assert.equal(await tabs(), before, 'one tab fewer');
+      assert.match(await front(), /a\.html$/);
+      console.log('PASS ⌘W in a tab a link opened closes that tab alone');
+      await press(a, '#plain', ['meta']); // opened again, for what follows
+      await pause(900);
+      assert.deepEqual(pages(), ['a', 'b']);
+    }
+
     await press(a, '#plain', ['meta', 'shift']);
     await pause(900);
     assert.deepEqual(pages(), ['a', 'b', 'b'], '⌘⇧-click: a tab of its own too');
     assert.match(await front(), /b\.html$/, 'and that one comes to the front');
     console.log('PASS ⌘⇧-click on a link in a page opens it in a new tab, in front');
+
+    // The click was in page A, so A's page still has the keyboard while the new tab is in front: ⌘W pressed now closes
+    // the tab in front, not the page it was opened from (Hudson, 2026-11-15). ⌘⇧T brings the closed tab back, in front.
+    await key(a, 'w', { modifiers: ['meta'] });
+    await pause(900);
+    console.log('     after ⌘W with the keyboard still in the page the link was clicked in:', await tabs(), pages(), (await front()).slice(-6));
+    assert.deepEqual(pages(), ['a', 'b'], 'the tab in front closed; the page it was opened from is still there');
+    console.log('PASS ⌘W closes the tab a link opened in front, and leaves the page it was opened from');
+    const afterClose = await tabs();
+    await key(a, 'T', { modifiers: ['meta', 'shift'] });
+    await until(() => pages().length === 3, 'the closed tab back');
+    await pause(700);
+    assert.deepEqual(pages(), ['a', 'b', 'b'], '⌘⇧T: the tab closed last is back');
+    assert.equal(await tabs(), afterClose + 1);
+    assert.match(await front(), /b\.html$/, 'in front');
+    await key(a, 'T', { modifiers: ['meta', 'shift'] });
+    await pause(700);
+    assert.equal(await tabs(), afterClose + 2, 'and the one closed before it, the next time');
+    await key(webContents.getAllWebContents().find((w) => !w.isDestroyed() && shown(w) === 'b'), 'w', { modifiers: ['meta'] });
+    await pause(700);
+    assert.deepEqual(pages(), ['a', 'b', 'b']);
+    await key(a, 'T', { modifiers: ['meta', 'shift'] });
+    await pause(700);
+    assert.deepEqual(pages(), ['a', 'b', 'b', 'b'].slice(0, 4));
+    await key(webContents.getAllWebContents().find((w) => !w.isDestroyed() && shown(w) === 'b'), 'w', { modifiers: ['meta'] });
+    await pause(700);
+    assert.deepEqual(pages(), ['a', 'b', 'b']);
+    console.log('PASS ⌘⇧T brings back the tab closed last, in front, then the one before it');
 
     await press(wc, '[data-stage-tab]'); // back to page A's tab
     await pause(400);

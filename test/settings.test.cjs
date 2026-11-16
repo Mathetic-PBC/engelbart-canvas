@@ -3,6 +3,8 @@
 // Settings › Intelligence (2026-10-06, MATH-53): the default model and effort per agent and provider, written into the
 // models file (src/main/bart/settings.cjs), and the last action winning over a pick by hand (src/main/bart/choices.cjs).
 
+// Import sign-ins is a Mac's page of Settings (2026-11-15): these tests run as on another machine unless one says otherwise.
+Object.defineProperty(global, 'navigator', { value: { platform: 'Win32' }, configurable: true });
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -421,6 +423,18 @@ test('the gear opens the settings window at Models, then Connections and Import 
   const started = events.filter((type) => type === 'engelbart:guided-setup').length;
   assert.deepEqual([closed, started], [1, 1], 'it closes the window and starts Import your context');
   assert.equal(PAGES[0].title, 'Models', '2026-10-13: "change Model to Models"');
+  // Import sign-ins (2026-11-15: "move import sign ins to settings"; the Stage's ⋮ menu had it): a Mac's, an action as
+  // Import context is: it closes the window and opens the picker.
+  const signins = PAGES.find((page) => page.id === 'import-signins');
+  assert.deepEqual([signins.section, signins.title, signins.Body, typeof signins.run], ['Settings', 'Import sign-ins', undefined, 'function']);
+  try {
+    Object.defineProperty(global, 'navigator', { value: { platform: 'MacIntel' }, configurable: true });
+    assert.deepEqual(ids({ test: null }), ['model', 'connections', 'guided-setup', 'import-signins'], 'after Import context, on a Mac');
+  } finally { Object.defineProperty(global, 'navigator', { value: { platform: 'Win32' }, configurable: true }); }
+  assert.deepEqual(ids({ test: null }), ['model', 'connections', 'guided-setup'], 'nowhere else: it reads a Mac\'s browsers');
+  const did = [];
+  signins.run({ close: () => did.push('close'), signins: () => did.push('picker') });
+  assert.deepEqual(did, ['close', 'picker']);
   assert.deepEqual([PAGES[1].section, PAGES[1].title, PAGES[1].Body.name], ['Settings', 'Connections', 'ConnectionsPage']);
   const source = fs.readFileSync(path.join(__dirname, '../src/renderer/ui/Settings.jsx'), 'utf8');
   assert.ok(!source.includes('⚙'), 'a drawn gear, not the character');
@@ -476,7 +490,7 @@ test('the column: the search field first, headings only over pages listed, "No r
   assert.match(all, /<input type="text" aria-label="Search settings" data-settings-search="1" placeholder="Search…"/);
   assert.ok(!/autofocus/i.test(all), 'not focused on open');
   assert.ok(all.indexOf('data-settings-search') < all.indexOf('>Settings<'), 'above the first heading');
-  assert.deepEqual(items(all), ['model', 'connections', 'guided-setup', 'test-data']);
+  assert.deepEqual(items(all), ['model', 'connections', 'guided-setup', 'import-signins', 'test-data']);
   assert.ok(all.includes('>Settings<') && all.includes('>Developer<'));
   assert.match(all, /<div style="display:flex;flex-direction:column;gap:2px"><button/, 'a 2px gap between items');
   assert.ok(all.includes('margin:16px 0 4px'), 'a later heading keeps its 16px');

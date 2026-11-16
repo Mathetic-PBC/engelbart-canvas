@@ -268,3 +268,40 @@ web page's note typed, drawn, asked, and the follow-up's message read from the r
 the note as drawn is read through the debugger's pierced DOM instead. The pdf side is tested in the view's unit
 harness, not in the app.
 
+### The Stage's note button, Import sign-ins in Settings, ⌘W, ⌘⇧T, long mentions (same day, later)
+
+Hudson: "move import sign ins to settings. then get rid of this drop down and replace it with an icon … create a new
+note for the current resource. title it the name of what im reading and then the first body text should automatically
+be @source and if i make a note for that resource it should be auto-added to library"; "hitting cmd w on a tab that was
+opened as a hyperlink should not close the tab it was oopened from too in the stage"; "cmd + shift + t should bring back
+a closed tab"; "shorten if too long" (a web page's mention running off the document's column).
+
+- "This drop down" was read as the Stage's ⋮ menu, where Import sign-ins was. It is gone. With it went, with no other
+  way to them: the device widths (iPhone SE … iPad mini, custom width), Developer tools, and Open in default browser
+  (the Cloudflare notice still has its own). Zoom keeps ⌘+ ⌘− ⌘0.
+- Import sign-ins is a page of Settings (a Mac's), an action as Import context is: the window closes and the picker
+  opens. "Sign in again" opens the site on the Stage of the workspace behind (window event `engelbart:open-on-stage`,
+  which the workspace takes); with no workspace behind there is no such button.
+- The note button (the sidebar's New note icon) shows where the Save button does. Pressed: a page the library does not
+  hold is saved as Save with "also here" does; one it holds comes into the workspace; a note named after the item is
+  made in this workspace, its text the item's mention and a line break, and it opens in front with the caret under the
+  mention. Mine, not his words: a note of this workspace whose first line already mentions the item is opened, not
+  made again; a Stage that had the whole window gives the document its side back. The note and the page have the same
+  name in the sidebar.
+- ⌘W. Cause: a link that opens a tab in front leaves the keyboard in the page it was clicked in, now hidden, and ⌘W
+  closed the tab whose page sent the key (`closeTab(from || tab.id)`). Reproduced hidden (key sent to the opener while
+  the new tab is in front: the opener closed). Now ⌘W closes the tab in front, and in main the keyboard goes with the
+  page shown when the page hidden for it had it (`show`). His word "too" (both closing on one press) was not
+  reproduced: one press closed one tab, the wrong one. Electron's source for what it does with the contents
+  `createWindow` returns could not be read from the binary; that part of last round's change is unexamined.
+- ⌘⇧T: the Stage keeps the tabs closed by hand (25, while the workspace is open, as what a kept tab is: a library row
+  or an address) and brings the last back in front. From a page main sends it (`reopen-tab`); in the app's window it is
+  the Stage's while the Stage shows and has ⌘T. Not kept across a relaunch; scroll place and history do not come back.
+- A library mention longer than 40 characters is cut with an ellipsis where it is drawn (22em, never wider than its
+  line); the text is whole underneath and the pointer resting on it says the name. In documents and in notes.
+
+Checked: `npm test` 2,433 tests, 2,432 pass, 0 fail, 1 old skip. Hidden smokes: new `scripts/smoke-stage-note.cjs`;
+`smoke-link-new-tab` extended (⌘W from the opener's page, ⌘⇧T); `smoke-inline-ask`, `smoke-annotations` pass. The
+keyboard following the shown page is tested with stand-in views only: a hidden window has no keyboard focus to move.
+The sign-ins picker was not opened from Settings in a run (it reads this Mac's browsers).
+

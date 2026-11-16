@@ -4,7 +4,8 @@ import { api, errorMessage } from '../api.js';
 
 // "Import sign-ins…" (MATH-18, 2026-10-06): a picker that reads the person's own browsers and writes the sign-ins they
 // tick into the Stage's session, so those sites open already signed in. It shows domains and counts only — cookie values
-// never leave the main process (src/main/browser/import-cookies.cjs). Opened from the Stage's ⋮ menu and, as an opt-in
+// never leave the main process (src/main/browser/import-cookies.cjs). Opened from Settings (2026-11-15; the Stage's ⋮
+// menu until then, which is gone) and, as an opt-in
 // step, from Onboarding. `onOpenSite(url)` opens a site on the Stage (the "Sign in again" button); `onClose` dismisses.
 // `opensLater` (Onboarding, 2026-10-06): there is no Stage yet, so the site is kept for when the project opens, the picker
 // stays, and the row says so.
@@ -150,7 +151,7 @@ export default function ImportSignins({ onClose, onOpenSite, opensLater = false 
               <span style={{ flex: 1, font: '13.5px/1.4 var(--font-sans)', color: '#171717' }}>{check.site}</span>
               {check.signedIn === true && <span style={{ font: '12.5px/1 var(--font-sans)', color: '#1f9d55' }}>✓ signed in</span>}
               {check.signedIn !== true && later[check.domain] && <span data-import-later={check.domain} style={{ font: '12.5px/1 var(--font-sans)', color: '#8f8f8f' }}>opens on the Stage when you finish</span>}
-              {check.signedIn !== true && !later[check.domain] && (
+              {check.signedIn !== true && !later[check.domain] && onOpenSite && (
                 <button type="button" className="hov-ink" data-import-signin={check.domain} onClick={() => {
                   if (onOpenSite) onOpenSite(SITE_URL[check.domain] || `https://${check.domain}`);
                   if (opensLater) setLater((now) => ({ ...now, [check.domain]: true }));

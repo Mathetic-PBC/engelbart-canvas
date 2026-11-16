@@ -1818,6 +1818,7 @@ function createBrowserViews({ electron, getWindow, send, appName, fileRoot, onLa
       else if (key === ']') command(id, 'forward');
       else if (key === 'j') send('engelbart:next-workspace', {}); // the workspace's ⌘J, which a page in front would otherwise swallow
       else if (key === 't' && !input.shift) { focusApp(); send('browser:shortcut', { name: 'new-tab', tab: id }); }
+      else if (key === 't' && input.shift) send('browser:shortcut', { name: 'reopen-tab', tab: id }); // ⌘⇧T: the tab closed last comes back
       else if (key === 'w' && !input.shift) send('browser:shortcut', { name: 'close-tab', tab: id }); // ⇧⌘W is the window's
       // ⌘1–9 in a page: the Stage was clicked last (the page has the keyboard), so its tabs switch, as in Chrome.
       else if (/^[1-9]$/.test(key) && !input.shift) send('browser:shortcut', { name: `tab-${key}`, tab: id });
@@ -1935,12 +1936,18 @@ function createBrowserViews({ electron, getWindow, send, appName, fileRoot, onLa
     if (!entry) return false;
     const win = getWindow();
     const bounds = boundsFrom(rect, win && !win.isDestroyed() ? win.webContents.getZoomFactor() : 1);
+    // The keyboard goes with the page (2026-11-15): when the page that has it is hidden for this one (a link opened a
+    // tab in front of it, ⌘1–9), this one takes it. Left in a page nobody sees, its keys went there: ⌘W closed that tab.
+    let keyboard = false;
     for (const [other, item] of entries) {
-      if (other !== id) { item.seq += 1; item.view.setVisible(false); }
+      if (other === id) continue;
+      if (!keyboard && item.view.getVisible() && !item.view.webContents.isDestroyed() && item.view.webContents.isFocused()) keyboard = true;
+      item.seq += 1; item.view.setVisible(false);
     }
     entry.seq += 1;
     entry.view.setBounds(bounds);
     entry.view.setVisible(true);
+    if (keyboard && !entry.view.webContents.isDestroyed()) entry.view.webContents.focus();
     if (layer.tab && layer.tab !== id) endBox(false);
     else if (layer.tab === id && layer.view) layer.view.setBounds(bounds);
     if (card.tab && card.tab !== id) hideCard();

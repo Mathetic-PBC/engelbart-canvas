@@ -25,7 +25,7 @@ import { connectInbox, dockLine } from '../model/connect.js';
 import RecentPages from '../workspace/RecentPages.jsx';
 import { onStage, savesPageCopy } from '../model/stage.js';
 import { paperState, savePaper } from '../model/guide.js';
-import { buildLine, placeAnswer, placeTitle, retitle, askedAt, migrateChatLines, madeKey, madeMentionOf, researchLine, REPLY_RE } from '../model/doc.js';
+import { buildLine, placeAnswer, placeTitle, retitle, askedAt, migrateChatLines, madeKey, madeMentionOf, researchLine, REPLY_RE, libMention } from '../model/doc.js';
 import { cardOfAnswer, questionOf } from '../../main/bart/card.cjs';
 import { fallbackAgent } from '../model/route.js';
 // An ask's id, as the editor makes them (DocEditor newAskId): a research box this window puts in (askBart) takes one.
@@ -305,6 +305,7 @@ export default function Workspace({ tree, library, initialWorkspaceId, initialTa
   const editorRefs = React.useRef([]);
   const editorRefAt = (i) => editorRefs.current[i] || (editorRefs.current[i] = React.createRef());
   const wantTitleFocus = React.useRef(false); // a topic or note was just created: the caret belongs in its title
+  const wantEndFocus = React.useRef(null); // the id of a note made on the Stage's page (noteOnPage): the caret belongs at its end
   const pending = React.useRef(new Map());
   const railBox = React.useRef(null);
   const rightBox = React.useRef(null);
@@ -1157,6 +1158,13 @@ export default function Workspace({ tree, library, initialWorkspaceId, initialTa
   }, []);
 
   openTabRef.current = openTab;
+  // A note made on the Stage's page (noteOnPage) takes the keyboard once its text is there: the caret under its first line.
+  React.useEffect(() => {
+    const id = wantEndFocus.current;
+    if (!id || activeTab !== id || docs[`note:${id}`] === undefined) return;
+    wantEndFocus.current = null;
+    setTimeout(() => { const editor = editorRefAt(0).current; if (editor && editor.focusEnd) editor.focusEnd(); }, 80);
+  }, [activeTab, docs]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Any note's tab closes; Workspace is always there (2026-09-25; from 2026-09-23 it closed too while another tab was left).
   const closeTab = (id) => {
@@ -1357,6 +1365,14 @@ export default function Workspace({ tree, library, initialWorkspaceId, initialTa
   React.useEffect(() => {
     if (!active) return undefined;
     return api.onStageOpenLink((link) => { if (link && link.url) openLink(link.url, { newTab: !!link.newTab }); });
+  }, [active, openLink]);
+  // Settings' Import sign-ins (2026-11-15) asks whether a Stage is here (no `url`) and has a site opened on it to sign in
+  // to again (`url`), a tab of its own: taking the event says so (ui/Settings.jsx OPEN_ON_STAGE).
+  React.useEffect(() => {
+    if (!active) return undefined;
+    const onOpen = (event) => { event.preventDefault(); const url = event.detail && event.detail.url; if (url) openLink(url, { newTab: true }); };
+    window.addEventListener('engelbart:open-on-stage', onOpen);
+    return () => window.removeEventListener('engelbart:open-on-stage', onOpen);
   }, [active, openLink]);
   // Opened from the all-projects screen: shown once the Stage is there. `{ links }`: sites Onboarding's sign-in import said
   // to sign in to again, the first in the tab in front and the rest in tabs of their own.
@@ -2024,19 +2040,51 @@ export default function Workspace({ tree, library, initialWorkspaceId, initialTa
     await reload();
   };
   // The Browser's Save: the page as a new row, named in the card, into the library alone or also into this workspace.
-  const savePage = async (name, here) => {
-    if (!openPage) return;
+  const savePage = async (name, here) => { await savePageRow(name, here); };
+  // → the library's new row, or null when the page could not be kept (said by onError).
+  const savePageRow = async (name, here) => {
+    if (!openPage) return null;
     // A pdf read from the web is kept as a copy (<data root>/assets/pdfs), and so is a plain web page, as its tab shows it
     // (assets/pages, MATH-17), each with its address beside it; anything else is linked. A page that cannot be kept says
     // why and adds nothing: it is not linked instead.
     let row;
     if (openPage.bytes) row = await api.addLibraryPdf(openPage.input, openPage.bytes, { name });
     else if (savesPageCopy(openPage, pageKnown && pageKnown.found)) {
-      try { row = await api.addLibraryPage(openPage.tabId, openPage.input, { name }); } catch (error) { onError(error); return; }
+      try { row = await api.addLibraryPage(openPage.tabId, openPage.input, { name }); } catch (error) { onError(error); return null; }
     } else row = await api.addLibraryItem(openPage.input, { name });
     if (here) await linkIds([row.id]);
     else await reload();
     if (row.sandbox_error) onError(new Error(row.sandbox_error));
+    return row;
+  };
+  // A note on what is in front on the Stage (Hudson, 2026-11-15: "create a new note for the current resource. title it
+  // the name of what im reading and then the first body text should automatically be @source and if i make a note for
+  // that resource it should be auto-added to library"). What the library does not hold is saved first, as Save with
+  // "also here" does (a pdf from the web and a plain page as a copy); one it holds comes into this workspace. The note
+  // is named after it, made in this workspace, its first line the item's mention, and opens in front with the caret
+  // under that line. A note of this workspace whose first line mentions the item already is opened, not made again.
+  const noteOnPage = async () => {
+    if (!topic || !openPage || !pageKnown) return;
+    let row = pageKnown.row || null;
+    if (!row) row = await savePageRow(openPage.title, true);
+    else if (!railIds.has(row.id)) await linkIds([row.id]);
+    if (!row) return;
+    const first = (text) => (String(text || '').split('\n').find((line) => line.trim()) || '');
+    let note = null;
+    for (const candidate of (tree.notes || []).filter((each) => each.workspaceId === topic.id)) {
+      const key = `note:${candidate.id}`;
+      let text = docsRef.current[key];
+      if (text === undefined) { try { text = await api.readDoc(project.id, { kind: 'note', id: candidate.id }); } catch { text = ''; } }
+      if (first(text).includes(`](lib:${row.id})`)) { note = candidate; break; }
+    }
+    if (!note) {
+      note = await api.createNote(project.id, { name: row.name, workspaceId: topic.id });
+      await api.writeDoc(project.id, { kind: 'note', id: note.id }, `${libMention(row.name, row.id)}\n`);
+      await linkIds([note.id]);
+    }
+    setStageFull(false); // the note is written beside what it is about: a Stage that had the whole window gives the document its side back
+    openTab(note.id, note.name, false);
+    wantEndFocus.current = note.id;
   };
 
   const renameRow = async (row, name) => {
@@ -2632,7 +2680,7 @@ export default function Workspace({ tree, library, initialWorkspaceId, initialTa
           onOpenCited={openIfCited}
           onTabs={setStagePlaces}
           keysToDoc={keysToDoc}
-          save={madeSave || (topic && pageState ? { state: pageState, onSave: savePage, onLink: () => linkIds([pageKnown.row.id]) } : null)}
+          save={madeSave || (topic && pageState ? { state: pageState, onSave: savePage, onLink: () => linkIds([pageKnown.row.id]), onNote: noteOnPage } : null)}
           style={{ flex: 'none', width: paneWidth, minWidth: 0, minHeight: 0, display: docFull ? 'none' : 'flex', flexDirection: 'column', padding: 0, overflow: 'hidden' }}
         />
         </div>

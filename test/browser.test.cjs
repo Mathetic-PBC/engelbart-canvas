@@ -93,7 +93,7 @@ function fakeElectron() {
         getURL() { return this.url; }, getTitle: () => 'Title', isLoading: () => false, isDestroyed() { return this.closed; },
         close() { this.closed = true; }, reload() { this.reloaded = (this.reloaded || 0) + 1; }, stop() {},
         finds: [], findInPage(text, options) { this.finds.push([text, options]); return this.finds.length; }, stopFindInPage(action) { this.finds.push(['stop', action]); },
-        focused: false, isFocused() { return this.focused; },
+        focused: false, isFocused() { return this.focused; }, focus() { for (const other of made) other.webContents.focused = false; this.focused = true; },
         setWindowOpenHandler(handler) { this.windowOpen = handler; },
         navigationHistory: { canGoBack: () => false, canGoForward: () => false, goBack() {}, goForward() {} },
       });
@@ -446,6 +446,22 @@ test('views: a tab\'s pdf is saved aside and sent to the viewer; other downloads
   assert.deepEqual([sent.at(-1)[1].id, sent.at(-1)[1].url], ['b', disk]);
 });
 
+test('views: the keyboard goes with the page shown (2026-11-15): a page hidden for another hands it over; one that did not have it gives none', () => {
+  const fake = fakeElectron();
+  const views = createBrowserViews({ electron: fake.electron, getWindow: () => fake.win, send: () => {}, appName: 'Engelbart' });
+  const rect = { x: 0, y: 0, width: 10, height: 10 };
+  for (const id of ['a', 'b', 'c']) views.open(id, 'https://example.com/' + id);
+  const [a, b, c] = fake.made.map((view) => view.webContents);
+  views.show('a', rect);
+  assert.deepEqual([a.focused, b.focused], [false, false], 'showing a page does not take the keyboard from the app');
+  a.focused = true; // the person clicked in page a, then a link there opened b in front
+  views.show('b', rect);
+  assert.deepEqual([a.focused, b.focused], [false, true], 'the page in front has the keyboard, not the one behind it');
+  b.focused = false; // the address field, or the document, was clicked
+  views.show('c', rect);
+  assert.deepEqual([a.focused, b.focused, c.focused], [false, false, false], 'the keyboard stays where the person put it');
+});
+
 test('views: find in the page, and the keys a page cannot keep (⌘T, ⌘W; ⇧⌘W stays the window\'s)', () => {
   const fake = fakeElectron();
   const sent = [];
@@ -479,6 +495,9 @@ test('views: find in the page, and the keys a page cannot keep (⌘T, ⌘W; ⇧�
   assert.equal(fake.win.focused, 1); // the address, in the app, takes the keyboard
   assert.equal(key({ key: 'w' }), true);
   assert.deepEqual(sent.at(-1), ['browser:shortcut', { name: 'close-tab', tab: 'a' }]);
+  // ⌘⇧T brings the tab closed last back (2026-11-15): the Stage's, sent as the others are
+  assert.equal(key({ key: 'T', shift: true }), true);
+  assert.deepEqual(sent.at(-1), ['browser:shortcut', { name: 'reopen-tab', tab: 'a' }]);
   const count = sent.length;
   assert.equal(key({ key: 'W', shift: true }), false);
   assert.equal(key({ key: 'f' }), false); // the Edit menu's, after the page

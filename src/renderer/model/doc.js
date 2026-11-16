@@ -711,6 +711,9 @@ export function answerFences(answer) {
 // is what the pointer resting on it says.
 const goneHtml = (shown, why) => `<span title="${esc(why)}" style="color:#8f8f8f">@${esc(shown)}</span>`;
 const MENTION_LOOK = 'color:#0070f3;font-weight:500;cursor:pointer;border-bottom:1px dotted #c9c9c9';
+// A library mention's name past this many characters is cut short where it is drawn (libHtml), to about that many.
+const MENTION_LONG = 40;
+const MENTION_CUT = ';display:inline-block;max-width:min(100%,22em);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;vertical-align:bottom';
 // A note trashed from its last workspace (MATH-58 follow-up, 2026-10-06): still there and still opened by a click, but grey,
 // so the line shows it is in the trash.
 const TRASHED_LOOK = 'color:#8f8f8f;font-weight:500;cursor:pointer;border-bottom:1px dotted #d9d9d9';
@@ -729,7 +732,11 @@ const webIcon = (opts, name, id) => { const kind = opts && typeof opts.webKind =
 function libHtml(name, id, libName, trashed, opts) {
   if (typeof libName === 'function' && libName(id) === null) return goneHtml(nameShown(name), 'No longer in the library');
   const shown = libShown(name, id, libName), bin = trashedOf(trashed, shown, id), icon = webIcon(opts, name, id);
-  return `<span data-mention="${esc(shown)}" data-lib="${esc(id)}"${bin ? ' title="In trash"' : ''} style="${bin ? TRASHED_LOOK : MENTION_LOOK}${icon ? ';white-space:nowrap' : ''}">@${icon}${esc(shown)}</span>`;
+  // A long name is cut short with an ellipsis (Hudson, 2026-11-15: "shorten if too long"; a web page's title ran off the
+  // column's edge, a chip with an icon never wrapping): at most MENTION_MAX wide and never wider than its line. The
+  // text is all there, so the caret and a copy still go by the whole name, and the pointer resting on it says it.
+  const long = shown.length > MENTION_LONG;
+  return `<span data-mention="${esc(shown)}" data-lib="${esc(id)}"${bin ? ' title="In trash"' : long ? ` title="${esc(shown)}"` : ''} style="${bin ? TRASHED_LOOK : MENTION_LOOK}${icon ? ';white-space:nowrap' : ''}${long ? MENTION_CUT : ''}">@${icon}${esc(shown)}</span>`;
 }
 // A file mention's chip (MATH-22): the @, the file's kind glyph, its name; the pointer resting on it says `folder / path`.
 // `data-folder` and `data-file` (the path, decoded) are what a click opens. `opts.fileState(folderId, rel)` is false when

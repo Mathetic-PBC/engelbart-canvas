@@ -261,6 +261,11 @@ const reopens = (address) => !!address && address.length <= 2048 && !/^about:/i.
   && (/^(https?|file):/i.test(address) || address.startsWith('/')) && REOPENS.has(kindOf(address).kind);
 
 /** What one tab is kept as: `{ item, title }` for a library row, `{ address, title }` for a place; null when it is not kept. */
+/** What a tab just closed is brought back by (⌘⇧T, 2026-11-15): as a kept tab, and one a link opened from another tab too. */
+export const closedEntry = (tab) => keptTab(tab ? { ...tab, from: null } : tab);
+/** How many closed tabs ⌘⇧T can bring back. */
+export const CLOSED_MAX = 25;
+
 function keptTab(tab) {
   if (!tab || tab.from) return null; // a popup is its page's: a sign-in, a window it opened
   if (tab.restore) return tab.restore.item ? { item: tab.restore.item, title: tab.restore.title || '' } : { address: tab.restore.address, title: tab.restore.title || '' };

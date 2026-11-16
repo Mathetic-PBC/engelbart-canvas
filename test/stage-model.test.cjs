@@ -588,3 +588,15 @@ test('mergeSections and withFoundSections: every guide\'s sections first, the cl
   const plain = withPassage(found, 'late interaction', '', null);
   assert.deepEqual([plain.sections, plain.activeSection, landingFinds(plain)], [[a, b, c], -1, true], 'a passage that is none of them: the find card, the sections kept');
 });
+
+test('closedEntry: what ⌘⇧T brings a closed tab back by (2026-11-15), a tab a link opened from another too; a blank tab is nothing', async () => {
+  const { closedEntry, stageSnapshot, CLOSED_MAX } = await load('stage');
+  const page = { id: 't1', url: 'https://example.com/a', web: { title: 'A' } };
+  assert.deepEqual(closedEntry(page), { address: 'https://example.com/a', title: 'A' });
+  assert.deepEqual(closedEntry({ ...page, from: 't0' }), { address: 'https://example.com/a', title: 'A' }, 'a tab opened from another comes back too');
+  assert.deepEqual(stageSnapshot([{ ...page, from: 't0' }], 't1').tabs, [], 'though it is still not kept across a relaunch, as before');
+  assert.deepEqual(closedEntry({ id: 't2', url: 'about:blank', item: 'row-1', row: { name: 'Paper' } }), { item: 'row-1', title: 'Paper' });
+  assert.equal(closedEntry({ id: 't3', url: 'about:blank' }), null);
+  assert.equal(closedEntry(null), null);
+  assert.ok(CLOSED_MAX >= 10);
+});

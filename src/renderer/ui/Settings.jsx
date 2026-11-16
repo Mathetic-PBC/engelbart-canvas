@@ -9,6 +9,7 @@
 // the actions that were test mode's own gear (./TestToggle.jsx keeps the pill). A search field tops the column and
 // narrows it to the pages whose title or keywords hold the query (2026-10-07).
 import React from 'react';
+import ImportSignins from '../workspace/ImportSignins.jsx';
 import { createPortal } from 'react-dom';
 import { api, errorMessage } from '../api.js';
 import { EFFORT_LABELS } from '../../main/bart/question.cjs';
@@ -119,6 +120,14 @@ function TestData({ test, close }) {
 // project open. Its first question is how to import (2026-10-16), never the roles or projects. 2026-10-23: a press on
 // Import context in the column does it, with no page of its own and its Start ("having this just adds unnecessary friction").
 const startImport = ({ close }) => { close(); startGuidedSetup(); };
+// Import sign-ins (2026-11-15, Hudson: "move import sign ins to settings"; the Stage's ⋮ menu had it, a Mac's alone):
+// a press closes the window and opens the picker (workspace/ImportSignins.jsx) over whatever is behind it.
+const isMac = () => typeof navigator !== 'undefined' && /Mac/i.test(navigator.platform || '');
+const startSignins = ({ close, signins }) => { close(); if (signins) signins(); };
+// A site the picker says to sign in to again opens on the Stage of the workspace behind (screens/Workspace.jsx listens
+// and says it took it); with no workspace there is no Stage, and the picker shows no such button.
+export const OPEN_ON_STAGE = 'engelbart:open-on-stage';
+const onStage = (url) => !window.dispatchEvent(new CustomEvent(OPEN_ON_STAGE, { cancelable: true, detail: { url } }));
 
 // Lucide's "cpu" (the model; its "sparkles" until 2026-10-07, too busy at this size: David) and "flask-conical", at the nav's
 // size. Lucide is ISC; its paths are pasted in.
@@ -130,6 +139,7 @@ const MODEL_ICON = icon(<><rect x="4" y="4" width="16" height="16" rx="2" /><rec
 // circled plus, the sidebar's Add sources icon.
 const BLOCKS_ICON = icon(<><rect width="7" height="7" x="14" y="3" rx="1" /><path d="M10 21V8a1 1 0 0 0-1-1H4a1 1 0 0 0-1 1v12a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-5a1 1 0 0 0-1-1H3" /></>);
 const ADD_ICON = icon(<><circle cx="12" cy="12" r="10" /><path d="M8 12h8" /><path d="M12 8v8" /></>);
+const KEY_ICON = icon(<><path d="m15.5 7.5 2.3 2.3a1 1 0 0 0 1.4 0l2.1-2.1a1 1 0 0 0 0-1.4L19 4" /><path d="m21 2-9.6 9.6" /><circle cx="7.5" cy="15.5" r="5.5" /></>);
 const FLASK_ICON = icon(<><path d="M10 2v7.527a2 2 0 0 1-.211.896L4.72 20.55a1 1 0 0 0 .9 1.45h12.76a1 1 0 0 0 .9-1.45l-5.069-10.127A2 2 0 0 1 14 9.527V2" /><path d="M8.5 2h7" /><path d="M7 16h10" /></>);
 
 // The settings window's pages, in order, under their headings in the left column. `shown` (optional) decides from the
@@ -142,6 +152,8 @@ export const PAGES = Object.freeze([
     keywords: ['GitHub', 'Zotero', 'accounts', 'sign in', 'sign out', ...TOOL_CONNECTIONS.map((id) => TOOL_NAME[id])] },
   { id: 'guided-setup', section: 'Settings', title: 'Import context', icon: ADD_ICON, run: startImport,
     keywords: ['onboarding', 'setup', 'guided setup', 'import', 'context', 'walkthrough', 'getting started', 'welcome', 'library'] },
+  { id: 'import-signins', section: 'Settings', title: 'Import sign-ins', icon: KEY_ICON, run: startSignins, shown: isMac,
+    keywords: ['sign in', 'sign-ins', 'cookies', 'browser', 'Chrome', 'Safari', 'Arc', 'login', 'logged in', 'Stage'] },
   { id: 'test-data', section: 'Developer', title: 'Test data', icon: FLASK_ICON, shown: ({ test }) => !!(test && test.testMode), Body: TestData,
     keywords: ['reveal', 'reset', 'start over', 'test library'] },
 ]);
@@ -215,12 +227,12 @@ export function SettingsNav({ pages, open, query, onQuery, onOpen }) {
  * The settings window: pages listed on the left, the open one on the right; Escape, × or a press outside closes it.
  * Escape in the search field while it holds text clears the text instead.
  */
-function SettingsDialog({ test, initialPage = null, onClose }) {
+function SettingsDialog({ test, initialPage = null, onClose, onSignins = null }) {
   const pages = PAGES.filter((page) => !page.shown || page.shown({ test }));
   const [page, setPage] = React.useState(pages.some((candidate) => candidate.id === initialPage && !candidate.run) ? initialPage : pages[0].id);
   const openPage = (id) => {
     const target = pages.find((candidate) => candidate.id === id);
-    if (target && target.run) target.run({ close: onClose }); else setPage(id);
+    if (target && target.run) target.run({ close: onClose, signins: onSignins }); else setPage(id);
   };
   const [query, setQuery] = React.useState('');
   React.useEffect(() => {
@@ -261,6 +273,7 @@ export const openSettings = (page = null) => window.dispatchEvent(new CustomEven
 /** `test` (a developer's copy only, else null): { testMode, onReveal, onStartNew, onReset }, for the Test data page. */
 export default function Settings({ test = null }) {
   const [open, setOpen] = React.useState(null); // the page it opened on ('' the first), while it is open
+  const [signins, setSignins] = React.useState(null); // the Import sign-ins picker is open: { stage } whether a Stage is behind it
   const close = React.useCallback(() => setOpen(null), []);
   React.useEffect(() => {
     const onOpen = (event) => setOpen((event.detail && event.detail.page) || '');
@@ -272,7 +285,8 @@ export default function Settings({ test = null }) {
       <button type="button" className="settings-gear" title="Settings" aria-label="Settings" aria-expanded={open !== null} aria-haspopup="dialog" onClick={() => setOpen('')}>
         {GEAR}
       </button>
-      {open !== null && <SettingsDialog key={open} test={test} initialPage={open || null} onClose={close} />}
+      {open !== null && <SettingsDialog key={open} test={test} initialPage={open || null} onClose={close} onSignins={() => setSignins({ stage: onStage(null) })} />}
+      {signins && <ImportSignins onClose={() => setSignins(null)} onOpenSite={signins.stage ? (url) => { onStage(url); } : null} />}
     </div>
   );
 }
