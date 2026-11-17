@@ -709,7 +709,7 @@ function AuthorizeCard({ authorize, live, busy, onUse, onSkip, onCancel }) {
   return (
     <div data-connect-authorize={authorize.kind} style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
       <button type="button" className="cx-btn" data-connect-button={authorize.kind} disabled={!live || busy} onClick={() => onUse(authorize)}>
-        {LOGOS[authorize.app] && <span aria-hidden="true" style={{ width: 14, height: 14, background: `url(${LOGOS[authorize.app]}) center / contain no-repeat`, filter: 'brightness(0) invert(1)' }} />}
+        {LOGOS[authorize.app] && <span aria-hidden="true" style={{ width: 14, height: 14, background: `url(${LOGOS[authorize.app]}) center / contain no-repeat`, filter: 'brightness(0) invert(var(--on-ink-invert, 1))' }} />}
         {busy ? (authorize.kind === 'connector' ? `Finish signing in to ${shownName(authorize.app)} in your browser…` : 'Waiting…') : authorize.label}
       </button>
       {live && busy && authorize.kind === 'connector' && <button type="button" className="bart-text" onClick={() => onCancel(authorize)}>Cancel</button>}

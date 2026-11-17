@@ -14,7 +14,20 @@ function markWindow() {
   const root = document.documentElement;
   if (!root) return;
   root.dataset.platform = process.platform;
+  markTheme();
 }
+// Dark mode (2026-11-17): main pins the app's theme to its Appearance setting, and a window it made that way says so
+// with --engelbart-appearance; the page's preferred colour scheme is then the setting, at load and whenever it is
+// switched. <html data-theme="dark"> is what styles.css turns the colours by. Without the argument (a window of a copy
+// from before, the Agent Viewer) the scheme is the system's, and the page stays light.
+const themePinned = process.argv.includes('--engelbart-appearance');
+const darkScheme = themePinned && typeof window.matchMedia === 'function' ? window.matchMedia('(prefers-color-scheme: dark)') : null;
+function markTheme() {
+  const root = document.documentElement;
+  if (!root) return;
+  if (darkScheme && darkScheme.matches) root.dataset.theme = 'dark'; else delete root.dataset.theme;
+}
+if (darkScheme) darkScheme.addEventListener('change', markTheme);
 if (document.documentElement) markWindow(); else document.addEventListener('DOMContentLoaded', markWindow, { once: true });
 ipcRenderer.on('window:fullscreen', (_event, on) => { if (document.documentElement) document.documentElement.toggleAttribute('data-fullscreen', !!on); });
 // Whether Engelbart's window has the keyboard, as main says (window:focus). Not the document's own focus: a page on the
@@ -441,6 +454,9 @@ const engelbartAPI = Object.freeze({
   writePageAnnotations: invoke('write-page-annotations'),
   // How a source's new annotations look ({ font, ink, highlight, highlightStyle }: shared/annotation-style.cjs) and whether
   // its suggested sections show (2026-11-11). `where` is { rowId } and / or { url }. → { style, own, sectionsHidden }.
+  // Settings › Appearance (2026-11-17): { dark }, and a switch of it (true | false) → { dark }.
+  appearance: invoke('appearance'),
+  setAppearance: invoke('set-appearance'),
   annotationSettings: invoke('annotation-settings'),
   setAnnotationStyle: invoke('set-annotation-style'),
   setSectionsHidden: invoke('set-sections-hidden'),

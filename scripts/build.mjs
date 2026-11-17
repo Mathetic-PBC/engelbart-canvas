@@ -1,5 +1,9 @@
 import { build, context } from 'esbuild';
 import { mkdir, copyFile, rm } from 'node:fs/promises';
+import { createRequire } from 'node:module';
+
+// Dark mode: every colour literal under src/renderer leaves with its dark twin (scripts/theme-colors.cjs).
+const { themePlugin } = createRequire(import.meta.url)('./theme-colors.cjs');
 
 const mode = process.env.NODE_ENV === 'production' ? 'production' : 'development';
 // A release (npm run dist:mac) ships the renderer minified and without source maps, which would carry the source.
@@ -22,6 +26,7 @@ const options = {
   loader: { '.css': 'css', '.woff2': 'file', '.woff': 'file', '.ttf': 'file', '.svg': 'file', '.png': 'file' },
   define: { 'process.env.NODE_ENV': JSON.stringify(mode) },
   logLevel: 'warning',
+  plugins: [themePlugin()],
 };
 // `npm run dev`: rebuild dist/ on every save, so a window shows a change after ⌘R (main-process files need a restart).
 if (process.argv.includes('--watch')) { const watching = await context(options); await watching.watch(); } else await build(options);

@@ -9,6 +9,7 @@ const {
   dialog,
   ipcMain,
   Menu,
+  nativeTheme,
   net,
   powerMonitor,
   protocol,
@@ -34,6 +35,7 @@ const { modelsInForce, createModelSettings } = require('./bart/settings.cjs');
 const { resolveShell } = require('./terminal/launch.cjs');
 const home = require('./store/home.cjs');
 const library = require('./store/library.cjs');
+const appearanceStore = require('./store/appearance.cjs'); // whether the app is dark (2026-11-17)
 const annotationSettings = require('./store/annotation-settings.cjs'); // the style a web page's new marks get (2026-11-11)
 const { createCurius, paperMarks, ORIGIN: CURIUS_ORIGIN, COOKIE: CURIUS_COOKIE } = require('./curius/curius.cjs'); // a web page's highlights and notes, on the person's Curius
 const { createRunner } = require('./tools/run.cjs');
@@ -571,6 +573,23 @@ function showWindow() {
   ctx.win.focus();
 }
 
+// Dark mode (2026-11-17, Hudson: "add dark mode to engelbart and allow me to toggle it in the settings"). One setting,
+// kept in <data root>/appearance.json (store/appearance.cjs) and read before the first window is made. It pins the
+// app's theme (nativeTheme: light or dark, never the system's), which every page in the app reads as its preferred
+// colour scheme: a window's own page marks <html data-theme> from it (preload.cjs; a window made here says with
+// APPEARANCE_ARG that the scheme is the setting's, where one made by an older copy leaves it the system's and stays
+// light), and its colours, each written with its dark twin by the build (scripts/theme-colors.cjs), follow. The pages on
+// the Stage follow too, where a site has a dark look of its own; menus and scroll bars are the system's dark ones.
+const APPEARANCE_ARG = '--engelbart-appearance';
+const WINDOW_GROUND = Object.freeze({ light: '#ffffff', dark: '#0a0a0a' });
+let appearanceDark = false;
+function applyAppearance(dark) {
+  appearanceDark = dark === true;
+  nativeTheme.themeSource = appearanceDark ? 'dark' : 'light';
+  if (windows) for (const ctx of windows.all()) if (!ctx.win.isDestroyed()) ctx.win.setBackgroundColor(WINDOW_GROUND[appearanceDark ? 'dark' : 'light']);
+  return { dark: appearanceDark };
+}
+
 /**
  * A window (2026-10-03: there may be several). `place` is where it opens ({ projectId, workspaceId }, projectId null for
  * the projects screen; none: where the app was last); `bounds` a saved window's; `from` the window it is opened from.
@@ -585,7 +604,7 @@ function openWindow({ place = null, bounds = null, from = null, fullScreen = fal
     ...placement({ bounds, from: fromBounds, workAreas, min: { width: 900, height: 560 }, size: { width: 1440, height: 900 } }),
     minWidth: 900,
     minHeight: 560,
-    backgroundColor: '#ffffff',
+    backgroundColor: WINDOW_GROUND[appearanceDark ? 'dark' : 'light'],
     title: 'Engelbart',
     titleBarStyle: process.platform === 'darwin' ? 'hiddenInset' : 'default',
     // Centred on the 54px header; the header leaves them room until the window goes full screen (2026-09-23).
@@ -596,6 +615,7 @@ function openWindow({ place = null, bounds = null, from = null, fullScreen = fal
       sandbox: true,
       nodeIntegration: false,
       webSecurity: true,
+      additionalArguments: [APPEARANCE_ARG],
     },
   });
   const ctx = windows.add(win, place);
@@ -1407,6 +1427,11 @@ if (!hasSingleInstanceLock) {
     // what Curius was not sent before (a call that failed, a launch without the network) goes a while after launch
     setTimeout(() => { if (curius) void curius.sweep().catch(() => {}); }, 20000).unref();
     registerEngelbartIpc({
+      // Settings › Appearance: what is kept, and a switch of it, which every window takes at once.
+      appearance: {
+        read: () => ({ dark: appearanceDark }),
+        set: (dark) => applyAppearance(appearanceStore.write(store.config().dataRoot, dark === true).dark),
+      },
       curius,
       // Test mode's reset (2026-10-15): what the app keeps outside the data root forgotten too, so onboarding's popups and
       // sign-ins come back: the sign-in answers in memory, a pretend machine's installs, and (a copy run from a checkout,
@@ -1571,6 +1596,7 @@ if (!hasSingleInstanceLock) {
     // Every window open when the app last quit comes back, where it was; without that list (state.json from before),
     // one window where the app was last.
     let saved = [];
+    try { applyAppearance(appearanceStore.read(store.config().dataRoot).dark); } catch { applyAppearance(false); }
     try { saved = projects.readWindows({ dataRoot: store.config().dataRoot }); } catch { saved = []; }
     // ENGELBART_FULLSCREEN_WINDOWS=1 (`npm run dev:real`): every window comes back full screen, whatever was kept — the
     // installed app this checkout takes over from keeps no such mark.

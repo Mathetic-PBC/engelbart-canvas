@@ -96,6 +96,41 @@ export function IntelligenceLevels({ initial = null }) {
   );
 }
 
+// Appearance (2026-11-17, Hudson: "add dark mode to engelbart and allow me to toggle it in the settings"): one switch.
+// It is kept by main (store/appearance.cjs) and takes at once, in every window: main pins the app's theme, each window's
+// page marks <html data-theme> from it (preload.cjs), and every colour, written with its dark twin by the build
+// (scripts/theme-colors.cjs), follows with nothing drawn again. A pdf's pages stay as on paper.
+const SWITCH = { position: 'relative', flex: 'none', width: 36, height: 22, padding: 0, border: 0, borderRadius: 999, cursor: 'pointer', transition: 'background 140ms' };
+const KNOB = { position: 'absolute', top: 3, left: 3, width: 16, height: 16, borderRadius: '50%', background: '#fff', transition: 'transform 140ms' };
+export function Appearance({ initial = null }) {
+  const [dark, setDark] = React.useState(initial); // null until main says
+  const [error, setError] = React.useState('');
+  React.useEffect(() => {
+    let live = true;
+    if (!api.appearance) { setError('Quit Engelbart and open it again to use dark mode.'); return undefined; }
+    api.appearance().then((value) => { if (live) setDark(!!(value && value.dark)); }, (e) => { if (live) setError(errorMessage(e)); });
+    return () => { live = false; };
+  }, []);
+  const flip = () => {
+    const next = !dark;
+    setDark(next);
+    api.setAppearance(next).then((value) => { setDark(!!(value && value.dark)); setError(''); }, (e) => { setDark(!next); setError(errorMessage(e)); });
+  };
+  return (
+    <div data-appearance="1">
+      <Group title="Theme">
+        <Row key="dark" label="Dark mode">
+          <button type="button" role="switch" aria-checked={dark === true} aria-label="Dark mode" data-appearance-dark={dark ? '1' : '0'} disabled={dark === null} onClick={flip}
+            style={{ ...SWITCH, background: dark ? '#171717' : '#d4d4d4', opacity: dark === null ? 0.45 : 1 }}>
+            <span aria-hidden="true" style={{ ...KNOB, transform: dark ? 'translateX(14px)' : 'none' }} />
+          </button>
+        </Row>
+      </Group>
+      {error && <div role="alert" style={{ marginTop: 10, ...text(12.5, 'var(--red-600)') }}>{error}</div>}
+    </div>
+  );
+}
+
 /** Test data (test mode only): the test library's folder, and starting it over. `close` shuts the window first where the app starts again. */
 function TestData({ test, close }) {
   const act = (run, shut) => () => { if (shut) close(); run(); };
@@ -140,6 +175,8 @@ const MODEL_ICON = icon(<><rect x="4" y="4" width="16" height="16" rx="2" /><rec
 const BLOCKS_ICON = icon(<><rect width="7" height="7" x="14" y="3" rx="1" /><path d="M10 21V8a1 1 0 0 0-1-1H4a1 1 0 0 0-1 1v12a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-5a1 1 0 0 0-1-1H3" /></>);
 const ADD_ICON = icon(<><circle cx="12" cy="12" r="10" /><path d="M8 12h8" /><path d="M12 8v8" /></>);
 const KEY_ICON = icon(<><path d="m15.5 7.5 2.3 2.3a1 1 0 0 0 1.4 0l2.1-2.1a1 1 0 0 0 0-1.4L19 4" /><path d="m21 2-9.6 9.6" /><circle cx="7.5" cy="15.5" r="5.5" /></>);
+// Lucide's "moon".
+const MOON_ICON = icon(<path d="M20.985 12.486a9 9 0 1 1-9.473-9.472c.405-.022.617.46.402.803a6 6 0 0 0 8.268 8.268c.344-.215.825-.004.803.401" />);
 const FLASK_ICON = icon(<><path d="M10 2v7.527a2 2 0 0 1-.211.896L4.72 20.55a1 1 0 0 0 .9 1.45h12.76a1 1 0 0 0 .9-1.45l-5.069-10.127A2 2 0 0 1 14 9.527V2" /><path d="M8.5 2h7" /><path d="M7 16h10" /></>);
 
 // The settings window's pages, in order, under their headings in the left column. `shown` (optional) decides from the
@@ -150,6 +187,8 @@ export const PAGES = Object.freeze([
     keywords: [...LEVELS.flatMap((level) => [level.name, level.hint]), 'model', 'effort', 'intelligence', 'discover', 'Claude', 'Codex'] },
   { id: 'connections', section: 'Settings', title: 'Connections', icon: BLOCKS_ICON, Body: ConnectionsPage,
     keywords: ['GitHub', 'Zotero', 'accounts', 'sign in', 'sign out', ...TOOL_CONNECTIONS.map((id) => TOOL_NAME[id])] },
+  { id: 'appearance', section: 'Settings', title: 'Appearance', icon: MOON_ICON, Body: () => <Appearance />,
+    keywords: ['dark', 'dark mode', 'light', 'theme', 'night', 'colour', 'color'] },
   { id: 'guided-setup', section: 'Settings', title: 'Import context', icon: ADD_ICON, run: startImport,
     keywords: ['onboarding', 'setup', 'guided setup', 'import', 'context', 'walkthrough', 'getting started', 'welcome', 'library'] },
   { id: 'import-signins', section: 'Settings', title: 'Import sign-ins', icon: KEY_ICON, run: startSignins, shown: isMac,

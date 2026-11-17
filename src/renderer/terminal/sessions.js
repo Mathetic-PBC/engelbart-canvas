@@ -47,6 +47,35 @@ const THEME = {
   brightCyan: '#0891b2',
   brightWhite: '#ffffff',
 };
+// Dark mode (2026-11-17): the terminal's own palette while <html data-theme="dark"> (preload.cjs). xterm takes colours
+// as numbers, so these are written out, where the rest of the window's are paired by the build (scripts/theme-colors.cjs
+// leaves this file alone). The ground is the window's dark one; minimumContrastRatio below lifts what a program
+// chose for a white ground.
+const DARK_THEME = {
+  background: '#0a0a0a',
+  foreground: '#ededed',
+  cursor: '#3291ff',
+  cursorAccent: '#0a0a0a',
+  selectionBackground: '#1d3a5f',
+  selectionForeground: '#ededed',
+  black: '#2e2e2e',
+  red: '#ff6166',
+  green: '#62c073',
+  yellow: '#e5a50a',
+  blue: '#52a8ff',
+  magenta: '#bf7af0',
+  cyan: '#22b8cf',
+  white: '#d4d4d4',
+  brightBlack: '#8f8f8f',
+  brightRed: '#ff8b8f',
+  brightGreen: '#7ce08a',
+  brightYellow: '#ffc43d',
+  brightBlue: '#7dbcff',
+  brightMagenta: '#d2a8ff',
+  brightCyan: '#66d9e8',
+  brightWhite: '#ffffff',
+};
+const themeNow = () => (typeof document !== 'undefined' && document.documentElement && document.documentElement.dataset.theme === 'dark' ? DARK_THEME : THEME);
 
 const state = {
   ready: false,
@@ -62,6 +91,11 @@ const state = {
 };
 const pending = new PendingEvents();
 const listeners = new Set();
+// Every terminal open takes the other palette when the window's theme is switched.
+if (typeof MutationObserver === 'function' && typeof document !== 'undefined' && document.documentElement) {
+  new MutationObserver(() => { const theme = themeNow(); for (const record of state.sessions.values()) record.terminal.options.theme = theme; })
+    .observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
+}
 let listenersRegistered = false;
 let overflowNotified = false;
 
@@ -145,7 +179,7 @@ function makeTerminalRecord(snapshot, projectId) {
     scrollSensitivity: 2.5,
     fastScrollSensitivity: 10,
     smoothScrollDuration: 90,
-    theme: THEME,
+    theme: themeNow(),
   });
   const fitAddon = new FitAddon();
   const searchAddon = new SearchAddon();
