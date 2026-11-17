@@ -528,10 +528,20 @@ const Stage = React.forwardRef(function Stage({ projectId, visible, full, onFull
   // A file @create made (2026-10-14): Save puts it in the library at once (no card); once there it is "✓ Saved", and the
   // address reads where the library keeps it ("Library / Assets / <name>", save.crumb) until the address is typed in.
   const made = saveState === 'made' || saveState === 'made-saved';
-  const onSaveClick = () => {
+  // One press saves (2026-11-17, Hudson: "make the save button auto save to project i shouldnt have to like press
+  // something twice"): a page the library does not hold goes into it under its title and into this project, at once.
+  // Until then the press opened the card below, and a second press on its Workspace button saved. The card is still
+  // there for what it alone does, a name of one's own or the library without the project: ⌥ and a press opens it.
+  const [adding, setAdding] = React.useState(false);
+  const onSaveClick = (event) => {
     if (saveState === 'made') { save.onSave(); return; }
-    if (saveState === 'none') setSaving((open) => !open);
-    else if (saveState === 'lib') save.onLink().catch(() => {});
+    if (saveState === 'none') {
+      if (event && event.altKey) { setSaving((open) => !open); return; }
+      if (adding) return;
+      setSaving(false);
+      setAdding(true);
+      Promise.resolve().then(() => save.onSave(pageTitle || stripScheme(pageInput), true)).catch((error) => { if (onError) onError(error); }).finally(() => setAdding(false));
+    } else if (saveState === 'lib') save.onLink().catch(() => {});
   };
 
   /* ------------------------------------------- a source's annotation settings and guide sections (2026-11-11) */
@@ -1606,10 +1616,10 @@ const Stage = React.forwardRef(function Stage({ projectId, visible, full, onFull
               data-page-save={saveState}
               className={saveState === 'here' || saveState === 'made-saved' ? undefined : 'hov-ink'}
               onClick={onSaveClick}
-              disabled={saveState === 'made-saved' || (made && !!save.busy)}
+              disabled={saveState === 'made-saved' || (made && !!save.busy) || adding}
               aria-expanded={made ? undefined : saving}
               style={{ flex: 'none', display: 'inline-flex', alignItems: 'center', gap: 5, height: 24, padding: '0 8px', border: 0, borderRadius: 5, background: saving ? '#eaeaea' : 'transparent', cursor: saveState === 'here' || saveState === 'made-saved' ? 'default' : 'pointer', font: '500 12px/1 var(--font-sans)', color: saveState === 'here' || saveState === 'made-saved' ? '#8f8f8f' : saving ? '#171717' : '#4d4d4d', whiteSpace: 'nowrap', transition: 'background 120ms, color 120ms' }}
-            >{saveState === 'made' ? <><FolderPlus />{save.busy ? 'Saving…' : 'Save'}</> : saveState === 'made-saved' ? '✓ Saved' : SAVE_LABEL[saveState]}</button>
+            >{saveState === 'made' ? <><FolderPlus />{save.busy ? 'Saving…' : 'Save'}</> : saveState === 'made-saved' ? '✓ Saved' : adding && saveState === 'none' ? 'Saving…' : SAVE_LABEL[saveState]}</button>
           )}
         </div>
         {/* The site answered with Cloudflare's check (2026-11-11, main: `cf-mitigated: challenge`). Cloudflare lists embedded
