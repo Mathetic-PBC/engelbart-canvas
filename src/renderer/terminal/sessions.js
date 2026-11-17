@@ -485,10 +485,44 @@ function useGpuRenderer(record) {
   try {
     const addon = new WebglAddon();
     addon.onContextLoss(() => addon.dispose());
+    addon.onChangeTextureAtlas(watchAtlasCanvas);
+    addon.onAddTextureAtlasCanvas(watchAtlasCanvas);
     record.terminal.loadAddon(addon);
+    watchAtlasCanvas(addon.textureAtlas); // the atlas taken as the renderer was made, before the addon passes its events on
   } catch {
     // DOM renderer.
   }
+}
+
+// The GPU renderer draws each letter once onto canvases the terminals share (xterm's texture atlas), keeps where it put
+// it, and from then on copies it from there. When Chromium's GPU process is restarted, those canvases come back empty
+// while xterm still holds every letter's place: a letter drawn before is drawn as nothing from then on, and only one
+// never drawn (a new colour, a `~`) appears (2026-11-17: "allow rule" read " ll w   l "). xterm starts a new atlas for
+// a terminal only when no other terminal shares the old one, and here one always does. A canvas says when it has come
+// back empty (`contextrestored`): the atlases are then emptied and every terminal draws its screen again. All of them
+// in one turn, since emptying an atlas blanks each terminal that shares it until that one draws again too.
+// scripts/smoke-terminal-gpu-loss.cjs
+const atlasCanvases = new WeakSet();
+let atlasRedrawQueued = false;
+function watchAtlasCanvas(canvas) {
+  if (!canvas || atlasCanvases.has(canvas)) return;
+  atlasCanvases.add(canvas);
+  canvas.addEventListener('contextrestored', redrawEveryTerminal);
+}
+function redrawEveryTerminal() {
+  if (atlasRedrawQueued) return;
+  atlasRedrawQueued = true;
+  setTimeout(() => {
+    atlasRedrawQueued = false;
+    for (const record of state.sessions.values()) {
+      if (!record.opened) continue;
+      try {
+        record.terminal.clearTextureAtlas();
+      } catch {
+        // one terminal that cannot must not leave the others blank
+      }
+    }
+  }, 0);
 }
 
 export function unmountView(id) {

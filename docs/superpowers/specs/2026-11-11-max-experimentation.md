@@ -344,3 +344,13 @@ fails on this branch before and after (it expects an Edit button no answer's foo
 - Follows the tree, so changed with it: the three projects the section shows read newest first, and Ctrl+1–9 count from the newest (a new top-level project shifts the others by one).
 - Not changed: what the store itself walks (`workspaceRecords`, the oldest first); the Sources section (already by last opened); folders (the order made).
 - Checks: `test/projects.test.cjs` (the order, a journal's days, ties), `scripts/smoke-daily-journal.cjs` (eight days in a journal: the tree and the sidebar list them from the latest back, the oldest behind More).
+
+**A terminal that lost its letters** (Hudson, with a picture of a terminal where "allow rule" read " ll w   l ": "fix").
+
+- What it was. The app had been started at 10:30; its GPU process had been started at 15:37, the minute of the picture: Chromium had restarted it. xterm's GPU renderer draws each letter once onto canvases the terminals share (its texture atlas), keeps where it put it, and copies it from there after. A restarted GPU process hands those canvases back empty, and xterm still holds every letter's place, so a letter drawn before is drawn as nothing. Only what was never drawn appears: a colour not used yet, and `~`, the one character xterm does not draw ahead of time (it warms up 33 to 125). xterm starts a new atlas for a terminal only when no other terminal shares the old one; here one always does.
+- The fix (`terminal/sessions.js`, `watchAtlasCanvas`): each atlas canvas is listened to for `contextrestored`, the moment it comes back empty. Then every open terminal empties its atlas and draws its screen again (`clearTextureAtlas`), all in one turn, since emptying an atlas blanks each terminal that shares it until that one draws again too.
+- Not changed: xterm's own three-second wait for a lost WebGL context, after which the terminal falls back to its DOM renderer.
+- Not done: a canvas Chromium never gives back is not noticed (none was seen; it restores them half a second after the loss).
+- A terminal already blank in a window open now comes back with ⌘R.
+- Found on the way: a watch build started before the dark mode commit (`npm run dev`, `dev:real`) still bundles without the colour pairs, so a save under it leaves `dist/` light only until `npm run build` or a restart of it.
+- Checks: `scripts/smoke-terminal-gpu-loss.cjs` (hidden app, two terminals, a line in each; the GPU process is killed and Chromium starts another; pictures of the pane are read for ink: what was drawn is still drawn and the same line printed again is drawn, in the terminal in front and in the one behind). Without the fix it reads 0 pixels of ink where there were 10,421.
