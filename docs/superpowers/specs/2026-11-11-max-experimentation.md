@@ -334,3 +334,13 @@ fails on this branch before and after (it expects an Edit button no answer's foo
 - A behaviour change with the switch off: the theme is pinned light, so on a Mac in dark appearance the Stage's pages and the menus are now light too (they followed the system before).
 - Not done: a dark reading mode for pdfs; what Chrome writes to the clipboard for a selection outside the editor carries the dark colours; a program in the terminal that drew for a white ground relies on xterm's minimum contrast.
 - Checks: `test/theme-colors.test.cjs` (the pairing, what is left alone, the store); `scripts/smoke-dark-mode.cjs` (hidden app: the switch, every element in sight read for a surface still light or words still dark across the document, Settings, the terminal, the projects screen; the switch back colour for colour; a second launch opens dark). `smoke-sidebar.cjs` and `smoke-post-its.cjs` fail before and after: they wait for `data-sb-workspace` and `data-sb-fixed-row=add`, which the sidebar no longer draws. `smoke-settings.cjs` lists the pages by old names.
+
+**The newest on top** (Hudson, with a picture of a daily journal listing 11-12, 11-13, 11-14, 11-15 and its later days behind More: "change journaling mode and do this retroactively too so they are reverse ordered … the newest should be on top. in fact u should probably do this for everything").
+
+- The project tree the app lists (`store/projects.cjs` `workspaceTree`, what `loadProject` gives) is the newest first at every level; it was the oldest first. A group of siblings shows its first four and More, so the newest are the ones in sight.
+- Nothing is kept about the order: it is read from each project's `created`, so every project made before reads the same way with no file changed.
+- In a daily journal a project named for a day (mm-dd-yyyy, or mm-dd-yy as his first were) stands at that day, whenever it was made; anything else in it at when it was made.
+- Where a project opens when nothing says where is unchanged: the project made first (`model/sidebar.js` `firstMade`), no longer the tree's first row.
+- Follows the tree, so changed with it: the three projects the section shows read newest first, and Ctrl+1–9 count from the newest (a new top-level project shifts the others by one).
+- Not changed: what the store itself walks (`workspaceRecords`, the oldest first); the Sources section (already by last opened); folders (the order made).
+- Checks: `test/projects.test.cjs` (the order, a journal's days, ties), `scripts/smoke-daily-journal.cjs` (eight days in a journal: the tree and the sidebar list them from the latest back, the oldest behind More).

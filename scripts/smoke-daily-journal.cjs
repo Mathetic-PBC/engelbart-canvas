@@ -100,6 +100,23 @@ app.whenReady().then(async () => {
     await until(async () => { const tree = await api(wc, `loadProject(${JSON.stringify(pid)})`); return tree.workspaces.find((node) => node.id === journal).journal === true; }, 'a journal again');
     await pause(300);
     assert.deepEqual((await kids()).map((node) => node.name), [today], 'the same day: the one there is, no second');
+
+    /* ------------------------------------------------ the newest on top (2026-11-17) */
+    // Hudson, of a journal whose latest days were behind More: "the newest should be on top". Seven days of years ago
+    // are made now, out of order and one named as his first were (two digits of the year): each stands at its date,
+    // under today's, and what is behind More is the oldest.
+    for (const name of ['01-03-2020', '01-07-20', '01-01-2020', '01-06-2020', '01-02-2020', '01-05-2020', '01-04-2020']) await api(wc, `createWorkspace(${JSON.stringify(pid)}, {name:${JSON.stringify(name)}, parentId:${JSON.stringify(journal)}})`);
+    const byDay = [today, '01-07-20', '01-06-2020', '01-05-2020', '01-04-2020', '01-03-2020', '01-02-2020', '01-01-2020'];
+    assert.deepEqual((await kids()).map((node) => node.name), byDay, 'the tree lists a journal\'s days from the latest back');
+    wc.reload();
+    await until(() => js(wc, `!!document.querySelector('[data-sb-children="${journal}"] [data-sb-project-row]')`).catch(() => false), 'the sidebar again, the journal open');
+    await pause(500);
+    const ids = new Map((await kids()).map((node) => [node.id, node.name]));
+    const drawn = (await js(wc, `[...document.querySelectorAll('[data-sb-children="${journal}"] [data-sb-project-row]')].map((row) => row.dataset.sbProjectRow)`)).map((id) => ids.get(id));
+    assert.ok(drawn.length >= 2 && drawn.length < byDay.length, `some of the days are drawn, the rest behind More: ${JSON.stringify(drawn)}`);
+    assert.deepEqual(drawn, byDay.slice(0, drawn.length), 'the sidebar draws the latest days, today on top');
+    assert.equal(await js(wc, `!!document.querySelector('[data-sb-more="${journal}"]')`), true, 'the older ones are behind More');
+    console.log(`PASS a journal's days are listed from the latest back, in the tree and in the sidebar (${drawn.join(', ')}; ${byDay.length - drawn.length} behind More)`);
     console.log('daily journal smoke: ok');
     app.exit(0);
   } catch (error) {

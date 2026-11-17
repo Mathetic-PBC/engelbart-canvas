@@ -294,6 +294,16 @@ export function indexTree(roots) {
   return index;
 }
 
+/**
+ * Where a project opens when nothing says where: the project of its tree made first, as it always was. The tree lists
+ * the newest first since 2026-11-17 (store/projects.cjs workspaceTree), so this is no longer its first row. → a node, or null
+ */
+export function firstMade(workspaces) {
+  let first = null;
+  for (const node of workspaces || []) if (!first || String(node.created || '') < String(first.created || '')) first = node;
+  return first;
+}
+
 const kidsOf = (index, id) => ((index.get(id) || {}).node || {}).children || [];
 const childIds = (index, id) => kidsOf(index, id).map((child) => child.id);
 

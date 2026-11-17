@@ -133,7 +133,7 @@ test('the guided setup inside a project: a Welcome workspace added there with wh
   assert.equal(first.project.id, made.project.id);
   assert.equal((await projects.listProjects(ctx)).length, before, 'no project is made');
   let tree = await projects.loadProject(ctx, made.project.id);
-  assert.deepEqual(tree.workspaces.map((workspace) => workspace.name), ['Getting started', 'Welcome']);
+  assert.deepEqual(tree.workspaces.map((workspace) => workspace.name), ['Welcome', 'Getting started'], 'the newest first (2026-11-17)');
   const welcome = tree.workspaces.find((workspace) => workspace.id === first.workspaceId);
   assert.deepEqual(welcome.context, [paper.id, site.id], 'what the setup added, notes and unknown ids left out');
   const kept = tree.workspaces.find((workspace) => workspace.id === made.workspaceId);

@@ -9,6 +9,7 @@ import { AddToLibrary, TRASH_MARK } from '../workspace/Rail.jsx';
 import { addDropped, carriesDrop, readDrop } from '../model/drop.js';
 import { useContentSearch } from '../workspace/useContentSearch.js';
 import { hitsFor } from '../model/rail.js';
+import { firstMade } from '../model/sidebar.js';
 
 // All projects (Claude Design "Projects.dc.html", 2026-09-21): the library as a rail on the left
 // — one list sorted by kind, a search field, Add context — and the projects beside it as cards that
@@ -249,7 +250,7 @@ export default function Home({ projects, trashed = [], library, onCreateScreen, 
     try {
       const held = await api.projectsForLibraryItem(row.id);
       const project = held.find((candidate) => candidate.workspaces.length) || held[0];
-      if (project) onOpenWorkspace(project.id, project.workspaces[0] ? project.workspaces[0].id : null, row);
+      if (project) onOpenWorkspace(project.id, firstMade(project.workspaces) ? firstMade(project.workspaces).id : null, row);
       else onOpenOnStage(row);
     } catch { onOpenOnStage(row); }
   }

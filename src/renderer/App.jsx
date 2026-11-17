@@ -20,6 +20,7 @@ import NeedPopup from './import/NeedPopup.jsx';
 import ProviderPopup from './import/ProviderPopup.jsx';
 import { importApi } from './import/import-api.js';
 import { welcomePlace } from './model/welcome-place.js';
+import { firstMade } from './model/sidebar.js';
 
 // Screens: the app opens straight into the workspace you were last in, and the first run (no projects yet) is
 // onboarding (screens/Onboarding.jsx, 2026-09-28); + Project runs its last two screens. Onboarding ends in the project
@@ -187,7 +188,7 @@ export default function App() {
     setLibrary(rows);
     // A note opened from the library lands in the workspace it was made in.
     const made = prefer && prefer.tab && !prefer.workspaceId ? next.notes.find((note) => note.id === prefer.tab.id) : null;
-    setEntry({ workspaceId: (prefer && prefer.workspaceId) || (made && made.workspaceId) || next.workspaces[0].id, tab: (prefer && prefer.tab) || null, stage: (prefer && prefer.stage) || null, views });
+    setEntry({ workspaceId: (prefer && prefer.workspaceId) || (made && made.workspaceId) || firstMade(next.workspaces).id, tab: (prefer && prefer.tab) || null, stage: (prefer && prefer.stage) || null, views });
     setPhase('workspace');
     setError('');
   }, []);

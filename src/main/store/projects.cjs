@@ -652,9 +652,27 @@ function editedAt(dir) {
   try { return fs.statSync(path.join(dir, 'workspace.md')).mtime.toISOString(); } catch { return null; }
 }
 
-function workspaceTree(parentDir, depth = 0) {
+// The tree as the app lists it: the newest first, at every level (2026-11-17, Hudson, of a daily journal whose latest
+// days were behind More: "the newest should be on top. in fact u should probably do this for everything"). It was the
+// oldest first until then. Nothing is kept about the order, so every project made before reads the same way. In a daily
+// journal a project named for a day (mm-dd-yyyy, or mm-dd-yy as his first were) stands at that day, whenever it was made;
+// anything else in it, and everything elsewhere, at when it was made. What the store itself walks (workspaceRecords)
+// is still the oldest first.
+function journalDay(name) {
+  const m = /^(\d{1,2})-(\d{1,2})-(\d{2}|\d{4})$/.exec(String(name || ''));
+  if (!m) return null;
+  const year = m[3].length === 2 ? 2000 + Number(m[3]) : Number(m[3]), month = Number(m[1]), day = Number(m[2]);
+  const date = new Date(year, month - 1, day);
+  return date.getMonth() === month - 1 && date.getDate() === day ? date.getTime() : null; // 13-40-2026 is no day
+}
+function newestFirst(records, journal = false) {
+  const at = (record) => { const day = journal ? journalDay(record.name) : null; return day != null ? day : Date.parse(record.created) || 0; };
+  return records.map((record, i) => ({ record, i, at: at(record) })).sort((a, b) => b.at - a.at || b.i - a.i).map((entry) => entry.record);
+}
+
+function workspaceTree(parentDir, depth = 0, journal = false) {
   if (depth > 32) return [];
-  return workspaceRecords(parentDir).map((workspace) => ({ ...publicWorkspace(workspace), folder: path.basename(workspace.dir), edited: editedAt(workspace.dir), children: workspaceTree(workspace.dir, depth + 1) }));
+  return newestFirst(workspaceRecords(parentDir), journal).map((workspace) => ({ ...publicWorkspace(workspace), folder: path.basename(workspace.dir), edited: editedAt(workspace.dir), children: workspaceTree(workspace.dir, depth + 1, workspace.journal === true) }));
 }
 
 // A workspace's directory name: never one the project keeps for itself.
@@ -1644,6 +1662,8 @@ module.exports = {
   restoreWorkspace,
   setWorkspaceContext,
   journalName,
+  journalDay,
+  newestFirst,
   setJournal,
   ensureJournals,
   addWorkspaceBuild,

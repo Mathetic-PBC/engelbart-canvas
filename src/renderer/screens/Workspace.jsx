@@ -20,7 +20,7 @@ import { useFolderFiles } from '../workspace/useFolderFiles.js';
 import { useZoteroStatus, useZoteroFinding, useZoteroWaiting } from '../workspace/useZoteroStatus.js';
 import { zoteroChipAction } from '../model/zotero.js';
 import { flatWorkspaces, nextPlace } from '../model/nav.js';
-import { READY_STATES, agentEntries, byOpened, indexTree, keptAgents, markAgent, noteOpened, repoEntries, rollUp, shortcutProjects, summarize, visited } from '../model/sidebar.js';
+import { READY_STATES, agentEntries, byOpened, firstMade, indexTree, keptAgents, markAgent, noteOpened, repoEntries, rollUp, shortcutProjects, summarize, visited } from '../model/sidebar.js';
 import { connectInbox, dockLine } from '../model/connect.js';
 import RecentPages from '../workspace/RecentPages.jsx';
 import { onStage, savesPageCopy } from '../model/stage.js';
@@ -201,7 +201,7 @@ export default function Workspace({ tree, library, initialWorkspaceId, initialTa
   const notesById = React.useMemo(() => new Map(library.filter(isNote).map((row) => [row.id, row])), [library]);
   const views = React.useRef(initialViews || {}); // workspace id → { active, tabs, positions }
   const [wantedId, setTopicId] = React.useState(initialWorkspaceId || null);
-  const topicId = wantedId && index.has(wantedId) ? wantedId : (tree.workspaces[0] ? tree.workspaces[0].id : null);
+  const topicId = wantedId && index.has(wantedId) ? wantedId : (firstMade(tree.workspaces) ? firstMade(tree.workspaces).id : null);
   const here = topicId ? index.get(topicId) : null;
   const topics = here ? (here.parent ? here.parent.children : tree.workspaces) : tree.workspaces; // the current workspace's siblings
   const allWorkspaces = React.useMemo(() => flatWorkspaces(tree.workspaces), [tree.workspaces]);

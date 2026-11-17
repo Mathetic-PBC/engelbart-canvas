@@ -368,9 +368,9 @@ test('the goal/topic layout converts in place: topics become workspaces, ids and
   assert.ok(fs.existsSync(path.join(dir, 'First steps', 'User Interface', 'workspace.md')), 'a dry run moves nothing');
 
   const tree = await projects.loadProject(legacyCtx, pid); // the store converts on first touch
-  assert.deepEqual(tree.workspaces.map((workspace) => [workspace.id, workspace.name]), [[ui, 'User Interface'], [other, 'User Interface 2']]);
+  assert.deepEqual(tree.workspaces.map((workspace) => [workspace.id, workspace.name]), [[other, 'User Interface 2'], [ui, 'User Interface']], 'listed the newest first (2026-11-17)');
   assert.equal(await projects.readDoc(legacyCtx, pid, { kind: 'workspace', workspaceId: ui }), 'ui notes\n');
-  assert.deepEqual(tree.workspaces[0].context, held, 'what the context folder held stays, flat and in order');
+  assert.deepEqual(tree.workspaces.find((workspace) => workspace.id === ui).context, held, 'what the context folder held stays, flat and in order');
   assert.deepEqual(JSON.parse(fs.readFileSync(path.join(dir, 'User Interface', 'meta.json'), 'utf8')).context, held);
   assert.equal(fs.readFileSync(path.join(dir, '.legacy', 'First steps', 'future.md'), 'utf8'), '- later\n');
   const backups = fs.readdirSync(path.join(legacyLayout.root, '.backups'));
@@ -803,7 +803,7 @@ test('a daily journal: a project marked as one gets a project named mm-dd-yyyy f
   // The next day: one more, in every journal, and none in a project that is not one.
   const made = await projects.ensureJournals(ctx, day(14, 0));
   assert.deepEqual(made.map((entry) => [entry.projectId, entry.parentId, entry.name]), [[project.id, journal.id, '11-14-2026']]);
-  assert.deepEqual(await kids(journal.id), ['11-13-2026', '11-14-2026']);
+  assert.deepEqual(await kids(journal.id), ['11-14-2026', '11-13-2026']);
   assert.deepEqual(await kids(plain.id), []);
 
   // A day he named himself with two digits of the year (his "11-13-26") is that day's: no second one beside it.
@@ -817,11 +817,25 @@ test('a daily journal: a project marked as one gets a project named mm-dd-yyyy f
   const off = await projects.setJournal(ctx, project.id, journal.id, false, day(15));
   assert.deepEqual([off.journal.journal, off.today], [false, null]);
   assert.deepEqual((await projects.ensureJournals(ctx, day(16))).map((entry) => entry.parentId), [short.id]);
-  assert.deepEqual(await kids(journal.id), ['11-13-2026', '11-14-2026']);
+  assert.deepEqual(await kids(journal.id), ['11-14-2026', '11-13-2026']);
 
   // No room under it (projects go four levels deep): refused, and it is not marked.
   const deep = await projects.createWorkspace(ctx, project.id, { name: 'Deep', parentId: on.today.id });
   await assert.rejects(() => projects.setJournal(ctx, project.id, deep.id, true, day(16)), /four levels deep/);
   assert.deepEqual(await projects.ensureJournals(ctx, day(16, 12)), [], 'and the clock makes nothing there');
   await assert.rejects(() => projects.setJournal(ctx, project.id, '99999999-9999-4999-8999-999999999999', true), /Unknown workspace/);
+});
+
+test('the tree lists the newest first at every level; in a daily journal a day stands at its date, whenever it was made (2026-11-17)', async () => {
+  // Hudson, of a journal whose latest days were behind More: "the newest should be on top. in fact u should probably do this for everything"
+  const at = (name, created) => ({ name, created });
+  const names = (list, journal) => projects.newestFirst(list, journal).map((record) => record.name);
+  const made = [at('Alpha', '2026-11-01T10:00:00.000Z'), at('Beta', '2026-11-02T10:00:00.000Z'), at('Gamma', '2026-11-03T10:00:00.000Z')];
+  assert.deepEqual(names(made, false), ['Gamma', 'Beta', 'Alpha']);
+  assert.deepEqual(names([at('One', ''), at('Two', '')], false), ['Two', 'One'], 'made at the same moment: the later of the two first');
+  // his own first days, two digits of the year, and one written late for a day already past
+  const days = [at('11-12-26', '2026-11-12T08:00:00.000Z'), at('11-13-26', '2026-11-13T08:00:00.000Z'), at('11-15-2026', '2026-11-15T00:00:05.000Z'), at('11-14-2026', '2026-11-16T09:00:00.000Z'), at('Ideas', '2026-11-13T12:00:00.000Z')];
+  assert.deepEqual(names(days, true), ['11-15-2026', '11-14-2026', 'Ideas', '11-13-26', '11-12-26'], 'by the day named; what is not a day, by when it was made');
+  assert.deepEqual(names(days, false), ['11-14-2026', '11-15-2026', 'Ideas', '11-13-26', '11-12-26'], 'outside a journal a name is a name');
+  assert.deepEqual([projects.journalDay('11-14-2026') === projects.journalDay('11-14-26'), projects.journalDay('13-40-2026'), projects.journalDay('Notes')], [true, null, null]);
 });
