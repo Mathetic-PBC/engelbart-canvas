@@ -85,6 +85,19 @@ test('library: rename, touch, rewritePathPrefix only touches rows under the old 
   assert.equal(await library.get(outside), null);
 });
 
+test('library: updateFolderPath moves a folder row itself, and only a folder row', async () => {
+  const library = await db.openLibraryDb(root);
+  const folder = randomUUID();
+  const file = randomUUID();
+  await library.insert({ id: folder, name: 'f', type: 'folder', tags: [], folder_path: '/root/Old Folder' });
+  await library.insert({ id: file, name: 'n', type: 'md', tags: ['note'], path: '/root/Old Folder/n.md' });
+  const moved = await library.updateFolderPath(folder, '/root/New Folder');
+  assert.equal(moved.folder_path, '/root/New Folder');
+  assert.equal((await library.get(folder)).folder_path, '/root/New Folder');
+  assert.equal(await library.updateFolderPath(file, '/root/Elsewhere'), null, 'a row without a folder is not given one');
+  assert.equal((await library.get(file)).folder_path, null);
+});
+
 test('notes: schema, insert, rename updates path and last_edited', async () => {
   const projectDir = path.join(root, 'Project');
   fs.mkdirSync(projectDir);

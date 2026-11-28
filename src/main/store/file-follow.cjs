@@ -104,8 +104,12 @@ async function followFiles(ctx, { platform = process.platform, exists = fs.exist
     if (fate.state === 'unknown') { counts.unknown += 1; continue; }
     if (fate.state === 'moved') {
       // a folder that moved takes every row under it along; a file takes its own row
-      if (row.folder_path && !row.path) await ctx.libraryDb.rewritePathPrefix(where, fate.path);
-      else await ctx.libraryDb.updatePath(row.id, fate.path);
+      // (2026-11-28) and the folder's own row too: rewritePathPrefix moves only the `path`s under it, so a folder left at
+      // its old folder_path was found moved again every pass, each announcing a library change that asked for the next.
+      if (row.folder_path && !row.path) {
+        await ctx.libraryDb.rewritePathPrefix(where, fate.path);
+        await ctx.libraryDb.updateFolderPath(row.id, fate.path);
+      } else await ctx.libraryDb.updatePath(row.id, fate.path);
       ids[row.id] = { ...ids[row.id], path: fate.path };
       counts.moved += 1; changed = true;
       continue;

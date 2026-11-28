@@ -16,7 +16,10 @@ function library(rows) {
     db: {
       list: async () => rows.map((row) => ({ ...row })),
       updatePath: async (id, file) => { calls.push(['updatePath', id, file]); const row = rows.find((r) => r.id === id); if (row) row.path = file; },
-      rewritePathPrefix: async (from, to) => { calls.push(['rewritePathPrefix', from, to]); for (const row of rows) for (const key of ['path', 'folder_path']) if (row[key] && (row[key] === from || row[key].startsWith(`${from}/`))) row[key] = to + row[key].slice(from.length); },
+      // as db.cjs's: `path` alone (2026-11-28: this fake once rewrote folder_path too, which the real one never did, and a
+      // folder row that moved was found moved again every pass, three seconds apart, for as long as the app ran)
+      rewritePathPrefix: async (from, to) => { calls.push(['rewritePathPrefix', from, to]); for (const row of rows) if (row.path && row.path.startsWith(from)) row.path = to + row.path.slice(from.length); },
+      updateFolderPath: async (id, folder) => { calls.push(['updateFolderPath', id, folder]); const row = rows.find((r) => r.id === id); if (row && row.folder_path) row.folder_path = folder; return row ? { ...row } : null; },
       remove: async (id) => { calls.push(['remove', id]); const at = rows.findIndex((r) => r.id === id); if (at >= 0) rows.splice(at, 1); },
     },
   };
@@ -90,10 +93,11 @@ test('a file moved is followed; one deleted or put in a Trash leaves the library
   const record = JSON.parse(fs.readFileSync(path.join(dataRoot, RECORD_FILE), 'utf8'));
   assert.deepEqual(record.removed.map((r) => [r.id, r.name, r.was, r.path === path.join(mine, r.id === 'deleted' ? 'deleted.pdf' : 'trashed.md')]), [['deleted', 'Deleted', 'gone', true], ['trashed', 'Trashed', 'trashed', true]], 'what each row was is written down');
 
-  // again: nothing more to do
+  // again: nothing more to do, and the library is not said to have changed (a folder followed once stays followed)
   lib.calls.length = 0;
   assert.deepEqual(await pass(), { known: 4, moved: 0, removed: 0, kept: 1, unknown: 1 });
   assert.deepEqual(lib.calls, []);
+  assert.equal(told, 1, 'no change, no announcement: the pass that follows an announcement does not announce again');
   fs.rmSync(root, { recursive: true, force: true });
 });
 

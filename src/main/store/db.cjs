@@ -446,6 +446,15 @@ async function openLibraryDb(testRoot) {
       );
       return plain(result.rows[0]);
     },
+    // A folder of the person's own that moved (2026-11-28, store/file-follow.cjs): its own row's folder_path, which
+    // rewritePathPrefix (the `path`s under a prefix) never reaches. Only a row that has a folder; null otherwise.
+    async updateFolderPath(id, folder) {
+      const result = await db.query(
+        'update library set folder_path = $2 where id = $1 and folder_path is not null returning *',
+        [requireText(id, 'id', { max: 64 }), requireText(folder, 'folder_path')],
+      );
+      return plain(result.rows[0]);
+    },
     async touch(id) {
       await db.query('update library set last_edited = now() where id = $1', [requireText(id, 'id', { max: 64 })]);
       return true;
@@ -702,7 +711,7 @@ async function openLibraryDb(testRoot) {
 // What changes a row or its kept text (2026-11-11): each call counts, and `writes()` says how many there have been, so
 // search (store/search.cjs) knows whether a document may be out of date without looking at every row. `query`, the
 // escape hatch, counts too: it may write.
-const WRITES = ['insert', 'rename', 'updatePath', 'touch', 'recordEdit', 'setCharCount', 'setSummary', 'setCategory', 'settleUninferable', 'setTitle', 'fillAbout', 'setSource', 'updateRepo', 'adoptPdf', 'setText', 'query', 'rewritePathPrefix', 'remove', 'dropDuplicateTuples'];
+const WRITES = ['insert', 'rename', 'updatePath', 'updateFolderPath', 'touch', 'recordEdit', 'setCharCount', 'setSummary', 'setCategory', 'settleUninferable', 'setTitle', 'fillAbout', 'setSource', 'updateRepo', 'adoptPdf', 'setText', 'query', 'rewritePathPrefix', 'remove', 'dropDuplicateTuples'];
 function counted(api) {
   let writes = 0;
   for (const name of WRITES) {
