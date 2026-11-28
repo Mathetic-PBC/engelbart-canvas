@@ -100,7 +100,7 @@ function checkOutput(text, n = 4000) {
   return `${failed.length ? `What failed, before what is shown below:\n${failed.join('\n')}\n\n` : ''}${tail(value, n)}`;
 }
 /** A post-it's title: its first line with words in it, without its markdown. */
-const postItTitle = (text) => (String(text || '').split('\n').map((line) => line.replace(/^(#{1,3} |- \[[ xX]?\] |[-*] |> )/, '').trim()).find(Boolean) || 'Quick task').slice(0, 80);
+const postItTitle = (text) => (String(text || '').split('\n').map((line) => line.replace(/^(#{1,5} |- \[[ xX]?\] |[-*] |> )/, '').trim()).find(Boolean) || 'Quick task').slice(0, 80);
 /** A quick task's post-it, from its record or (a record from before 2026-09-27) from its frozen context. */
 const postItOf = (task, context) => {
   if (typeof task.postIt === 'string') return task.postIt;

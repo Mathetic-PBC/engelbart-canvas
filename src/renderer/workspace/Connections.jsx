@@ -122,7 +122,21 @@ export function zoteroAction(action) {
 // sliders menu). Connect uses the Stage's sign-in to curius.app when there is one, else opens Curius to sign in.
 const CuriusIcon = () => <svg viewBox="0 0 16 16" width={12} height={12} fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" aria-hidden="true"><path d="M12.2 4.6A5.2 5.2 0 1 0 12.2 11.4" /></svg>;
 
-export function CuriusConnection({ status, busy, error, onAction }) {
+// Curius's two switches (2026-11-22, Hudson: "write should be one setting to turn on and off, and then read should be one
+// setting to turn on and off"): what is highlighted here goes there; what is there is drawn on the page here.
+function CuriusSwitch({ label, on, name, onChange }) {
+  return (
+    <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginTop: 8 }}>
+      <span style={{ flex: 1, minWidth: 0, ...text(13, '#171717') }}>{label}</span>
+      <button type="button" role="switch" aria-checked={on} aria-label={label} data-curius-option={name} data-on={on ? '1' : '0'} onClick={() => onChange(!on)}
+        style={{ flex: 'none', position: 'relative', width: 28, height: 16, padding: 0, border: 0, borderRadius: 8, background: on ? '#171717' : '#d6d6d6', cursor: 'pointer', transition: 'background 120ms' }}>
+        <span style={{ position: 'absolute', top: 2, left: on ? 14 : 2, width: 12, height: 12, borderRadius: '50%', background: '#fff', transition: 'left 120ms' }} />
+      </button>
+    </div>
+  );
+}
+
+export function CuriusConnection({ status, busy, error, onAction, onOption = () => {} }) {
   const connected = !!status?.connected;
   const pending = !connected && (!!status?.pending || busy === 'connect');
   const problem = error || status?.error || '';
@@ -131,6 +145,10 @@ export function CuriusConnection({ status, busy, error, onAction }) {
     hint={<span role="status" style={{ display: 'flex', alignItems: 'center', gap: 6, overflowWrap: 'anywhere' }}>{(pending || (connected && status.syncing)) && <Spinner />}<span style={{ minWidth: 0 }}>{description}</span></span>}
     detail={<>
       {connected && <p data-curius-sent style={note()}>{status.sent ? `${status.sent} ${status.sent === 1 ? 'highlight' : 'highlights'} sent` : 'Web highlights and their notes go to Curius as you make them'}</p>}
+      {connected && <CuriusSwitch label="Write to Curius" name="write" on={status.write !== false} onChange={(on) => onOption('write', on)} />}
+      {connected && <CuriusSwitch label="Read from Curius" name="read" on={status.read !== false} onChange={(on) => onOption('read', on)} />}
+      {/* whose highlights reading shows (2026-11-22, Hudson: "the default should be only people I follow"): off, the people followed */}
+      {connected && status.read !== false && <CuriusSwitch label="Show everyone, not only people I follow" name="everyone" on={status.everyone === true} onChange={(on) => onOption('everyone', on)} />}
       {problem && <p role="alert" style={note('var(--red-600)')}>{problem}</p>}
     </>}>
     {connected ? <ConnectionActions provider="curius" label="Curius" busy={busy} onAction={onAction} items={[{ action: 'disconnect', label: 'Disconnect' }]} />
@@ -219,6 +237,12 @@ export function ConnectionsPage() {
     const off = api.onCurius((value) => { if (live && value) setCurius(value); });
     return () => { live = false; off(); };
   }, []);
+  // one of its two switches: shown at once, then as Curius's status says
+  const setCuriusOption = (key, on) => {
+    if (typeof api.curiusOptions !== 'function') return;
+    setCurius((now) => (now ? { ...now, [key]: on } : now)); setCuriusProblem('');
+    api.curiusOptions({ [key]: on }).then((next) => { if (next) setCurius(next); }, (error) => setCuriusProblem(errorMessage(error)));
+  };
   const actCurius = async action => {
     if (curiusBusy) return;
     setCuriusBusy(action); setCuriusProblem('');
@@ -264,7 +288,7 @@ export function ConnectionsPage() {
     {curius?.connected && curius.choose && <CuriusPast busy={curiusBusy} onChoose={actCurius} />}
     <GithubConnection key="github" status={status} busy={busy} error={problem} onAction={act} />
     <ZoteroConnection key="zotero" status={zotero} busy={zoteroBusy} error={zoteroProblem} onAction={actZotero} />
-    {typeof api.curiusStatus === 'function' && <CuriusConnection key="curius" status={curius} busy={curiusBusy} error={curiusProblem} onAction={actCurius} />}
+    {typeof api.curiusStatus === 'function' && <CuriusConnection key="curius" status={curius} busy={curiusBusy} error={curiusProblem} onAction={actCurius} onOption={setCuriusOption} />}
     {TOOL_CONNECTIONS.map(name => <ToolConnection key={name} id={name} tool={tools?.tools?.[name]} busy={toolBusy[name] || null} error={toolProblem[name] || ''} onAction={action => actTool(name, action)} />)}
   </Group>;
 }

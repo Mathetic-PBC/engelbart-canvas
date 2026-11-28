@@ -10,10 +10,11 @@ const mode = process.env.NODE_ENV === 'production' ? 'production' : 'development
 const release = mode === 'production';
 
 await mkdir('dist', { recursive: true });
-for (const map of ['index.js.map', 'index.css.map', 'post-it.js.map', 'post-it.css.map', 'box-card.js.map', 'box-card.css.map']) await rm(`dist/${map}`, { force: true }); // a development build's
+for (const map of ['index.js.map', 'index.css.map', 'post-it.js.map', 'post-it.css.map', 'box-card.js.map', 'box-card.css.map', 'capture.js.map', 'capture.css.map']) await rm(`dist/${map}`, { force: true }); // a development build's
 const options = {
   // the card beside a selected box on a web page (MATH-70 build 2): its own view, engelbart://app/box-card.html
-  entryPoints: { index: 'src/renderer/index.jsx', 'post-it': 'src/renderer/post-its/Card.jsx', 'box-card': 'src/renderer/box-card/BoxCard.jsx' },
+  // capture: quick capture's bar (2026-11-17), a window of its own over whatever is in front, engelbart://app/capture.html
+  entryPoints: { index: 'src/renderer/index.jsx', 'post-it': 'src/renderer/post-its/Card.jsx', 'box-card': 'src/renderer/box-card/BoxCard.jsx', capture: 'src/renderer/capture/capture.js' },
   bundle: true,
   outdir: 'dist',
   entryNames: '[name]',
@@ -33,6 +34,7 @@ if (process.argv.includes('--watch')) { const watching = await context(options);
 await copyFile('src/renderer/index.html', 'dist/index.html');
 await copyFile('src/renderer/post-its/post-it.html', 'dist/post-it.html');
 await copyFile('src/renderer/box-card/box-card.html', 'dist/box-card.html');
+await copyFile('src/renderer/capture/capture.html', 'dist/capture.html');
 await copyFile('node_modules/pdfjs-dist/build/pdf.worker.min.mjs', 'dist/pdf.worker.min.mjs');
 // The MIT notice of Phosphor's icons, bundled into index.js (DocEditor's made-file icon), ships with the app.
 await mkdir('dist/licenses', { recursive: true });
@@ -46,3 +48,7 @@ for (const folder of ['standard_fonts', 'cmaps', 'wasm']) {
 // package, which is what ships, has none (src/main/developer.cjs). Written on every build, so none lingers from before.
 import { writeFile } from 'node:fs/promises';
 await writeFile('dist/build.json', `${JSON.stringify({ developer: process.env.ENGELBART_DEVELOPER === '1' })}\n`);
+// Quick capture's helper (src/native/keys.swift → vendor/keys/darwin-<arch>): the ⌘⌘ double tap and what is in front.
+// Compiled for this Mac when its source is newer than what was built; a package compiles both (scripts/package-mac.mjs).
+const { buildKeys } = await import('./build-keys.mjs');
+buildKeys();

@@ -247,3 +247,103 @@ test('the Agents panel lists what runs first, so a Build in progress is not unde
   assert.match(panels, /export const AGENT_GROUPS = \[\['Running', \['running'\]\], \['Failed', \['failed'\]\], \['Needs you', \['needs'\]\], \['Finished', \['unseen', 'done'\]\]\];/);
   assert.match(panels, /\{onDismiss && !buildInProgress\(entry\) && <RowAction/);
 });
+
+// 2026-11-17 (Hudson, "option B"): notes in the tree under the project each was made in, and a section as long as the
+// sidebar has room for.
+const node = (id, children = [], more = {}) => ({ id, name: id, children, ...more });
+const madeIn = (id, workspaceId, day) => ({ id, name: id, workspaceId, created: `2026-11-${String(day).padStart(2, '0')}T00:00:00Z` });
+
+test('notes by project: the one made last first; a note thrown away from its project, or made in none, is left out', async () => {
+  const { indexTree, notesByProject, heldBy } = await load();
+  const index = indexTree([node('a', [node('a1')], { removed: ['gone'] }), node('b')]);
+  const by = notesByProject(index, [madeIn('old', 'a', 1), madeIn('new', 'a', 9), madeIn('gone', 'a', 5), madeIn('loose', null, 3), madeIn('lost', 'zz', 3), madeIn('deep', 'a1', 2)]);
+  assert.deepEqual([...by.keys()].sort(), ['a', 'a1']);
+  assert.deepEqual(by.get('a').map((note) => note.id), ['new', 'old']);
+  assert.deepEqual(heldBy(index, by, 'a').map((entry) => `${entry.kind}:${entry.id}`), ['project:a1', 'note:new', 'note:old'], 'its projects, then its notes');
+  assert.deepEqual(heldBy(index, by, 'b'), []);
+});
+
+test('a project that holds only notes opens and folds as one that holds projects does', async () => {
+  const { indexTree, notesByProject, openPath, toggleOpen } = await load();
+  const index = indexTree([node('a', [node('a1'), node('a2')]), node('b')]);
+  const by = notesByProject(index, [madeIn('n', 'a1', 1)]);
+  assert.deepEqual([...openPath(index, 'a1')].sort(), ['a'], 'without its notes it holds nothing');
+  assert.deepEqual([...openPath(index, 'a1', by)].sort(), ['a', 'a1']);
+  assert.deepEqual([...openPath(index, 'a2', by)].sort(), ['a']);
+  assert.deepEqual([...toggleOpen(index, new Set(['a', 'a1']), 'a1', by)].sort(), ['a'], 'its chevron folds it');
+});
+
+test('the tree\'s rows: the way to where you are always; lines dealt a turn at a time, the level you are in first; projects and notes alternately', async () => {
+  const { indexTree, notesByProject, treePlan } = await load();
+  const roots = [node('a', [node('a1', [node('x')]), node('a2'), node('a3')]), node('b'), node('c'), node('d')];
+  const index = indexTree(roots);
+  const by = notesByProject(index, [madeIn('n1', 'a1', 9), madeIn('n2', 'a1', 8), madeIn('n3', 'a1', 7), madeIn('m1', 'a', 6)]);
+  const keys = (list) => list.map((entry) => entry.id);
+  const plan = (rows, more = {}) => treePlan({ index, notesBy: by, slots: ['a', 'b', 'c'], expanded: new Set(['a', 'a1']), hereId: 'a1', rows, ...more });
+
+  const all = plan(40);
+  assert.deepEqual(all.order, ['a', 'b', 'c', 'd'], 'with room, every level-2 project');
+  assert.deepEqual(all.hidden, []);
+  assert.deepEqual(keys(all.groups.get('a').shown), ['a1', 'a2', 'a3', 'm1'], 'a level is drawn projects first, then notes');
+  assert.deepEqual(keys(all.groups.get('a1').shown), ['x', 'n1', 'n2', 'n3']);
+  assert.deepEqual([all.groups.get('a').mixed, all.groups.get('a1').mixed], [true, true]);
+  assert.equal(all.rows, 12);
+  assert.equal(all.guide, 'a1');
+
+  // Ten lines: a, b, c and More (4), a1 on the way (5) and its level's More (6). Then turn by turn: a1's level takes x
+  // and its More (8); a's takes its first note, m1, a project being shown already (9); d takes the section's More's line.
+  // Next turn: a1's level takes n1 (10); nothing else fits.
+  const ten = plan(10);
+  assert.deepEqual(ten.order, ['a', 'b', 'c', 'd']);
+  assert.deepEqual(ten.hidden, []);
+  assert.deepEqual(keys(ten.groups.get('a').shown), ['a1', 'm1'], 'a project and a note, not two of a kind');
+  assert.deepEqual(keys(ten.groups.get('a').hidden), ['a2', 'a3']);
+  assert.deepEqual(keys(ten.groups.get('a1').shown), ['x', 'n1']);
+  assert.deepEqual(keys(ten.groups.get('a1').hidden), ['n2', 'n3']);
+  assert.equal(ten.rows, 10);
+
+  // No room at all: what must show still shows (the shortlist, the way down), and the open level you are in shows nothing.
+  const none = plan(3);
+  assert.deepEqual(none.order, ['a', 'b', 'c']);
+  assert.deepEqual(keys(none.groups.get('a').shown), ['a1']);
+  assert.deepEqual(keys(none.groups.get('a1').shown), []);
+  assert.deepEqual([...none.opened], ['a']);
+
+  // A level's last hidden row takes its More's line.
+  const one = treePlan({ index, notesBy: notesByProject(index, [madeIn('n1', 'a2', 1)]), slots: ['a', 'b', 'c', 'd'], expanded: new Set(['a']), hereId: 'a2', rows: 7 });
+  assert.deepEqual(keys(one.groups.get('a').shown), ['a1', 'a2', 'a3'], 'seven lines: four level-2, a2 on the way, More, then a1; a3 takes More\'s line');
+  assert.equal(one.rows, 7);
+  assert.equal(one.groups.get('a').mixed, false, 'a level of projects alone');
+
+  // The level-2 projects left out come back the one worked in last first.
+  const recent = treePlan({ index, notesBy: new Map(), slots: ['a'], recency: new Map([['d', 9], ['c', 5], ['b', 1]]), expanded: new Set(), hereId: 'a', rows: 3 });
+  assert.deepEqual(recent.order, ['a', 'd'], 'a, d and More');
+  assert.deepEqual(recent.hidden, ['b', 'c']);
+});
+
+test('a question the capture bar left answering in today\'s note is a row of every project\'s Agents', async () => {
+  const { agentEntries, summarize } = await load();
+  const at = '2026-11-24T10:00:00.000Z';
+  const agents = [
+    { id: 'capture-1', kind: 'bart', projectId: null, workspaceId: null, doc: { kind: 'note', id: 'n1' }, status: 'running', started: at, finished: null },
+    { id: 'capture-2', kind: 'discover', projectId: 'p1', workspaceId: 'w1', doc: { kind: 'note', id: 'n1' }, status: 'waiting', started: at, finished: at },
+    { id: 'other', kind: 'bart', projectId: 'p2', workspaceId: 'w9', doc: null, status: 'waiting', started: at, finished: at },
+  ];
+  const here = agentEntries({ agents, projectId: 'p1' });
+  assert.deepEqual(here.map((entry) => [entry.id, entry.title, entry.node, entry.did || '', entry.state, entry.doc && entry.doc.id]).sort(), [
+    ['agent:capture-1', 'Bart', null, 'Quick capture', 'running', 'n1'],
+    ['agent:capture-2', 'Discover', 'w1', '', 'unseen', 'n1'],
+  ]);
+  assert.deepEqual(summarize(here), { total: 2, running: 1, ready: 1 });
+  // another project's list has the one of no project, and its own
+  assert.deepEqual(agentEntries({ agents, projectId: 'p2' }).map((entry) => entry.id).sort(), ['agent:capture-1', 'agent:other']);
+});
+
+test('where a dragged project can be dropped: not into itself or its own, not where it is, not too deep', async () => {
+  const { dropInto, indexTree } = await load();
+  const node = (id, children = []) => ({ id, name: id, children });
+  const index = indexTree([node('a', [node('a1', [node('a2')])]), node('b', [node('b1', [node('b2')])]), node('c')]);
+  assert.deepEqual([['c', 'a'], ['c', 'a1'], ['c', 'a2'], ['a1', 'c'], ['a1', null], ['a2', null]].map(([id, to]) => dropInto(index, id, to)), ['', '', 'deep', '', '', '']);
+  assert.deepEqual([['a', 'a'], ['a', 'a1'], ['a', 'a2'], ['a1', 'a'], ['a', null], ['a', 'b'], ['a1', 'b1'], ['a', 'gone'], ['gone', 'a']].map(([id, to]) => dropInto(index, id, to)),
+    ['inside', 'inside', 'inside', 'there', 'there', 'deep', 'deep', 'gone', 'gone']);
+});

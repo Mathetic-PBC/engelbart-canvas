@@ -359,6 +359,8 @@ test('the peek: an md\'s text, a data file\'s first lines, a clone\'s files, a r
 test('a page describes itself: title, description, entities; anything that is not html says nothing', async () => {
   assert.deepEqual(readHtmlMeta('<html><head><title>Ink &amp; Switch\n</title><meta content="Tools for &#39;thought&#39;" name="description"></head>'), { title: 'Ink & Switch', description: "Tools for 'thought'" });
   assert.deepEqual(readHtmlMeta('<meta property="og:title" content="Only OG"><meta property="og:description" content=\'Second best\'>'), { title: 'Only OG', description: 'Second best' });
+  // a title far into the page, after its scripts (2026-11-21: YouTube's, some 850,000 characters in)
+  assert.equal(readHtmlMeta(`<html><head><script>${'x'.repeat(850000)}</script><title>A talk - YouTube</title></head>`).title, 'A talk - YouTube');
   const describe = createDescriber({ fetch: async (url) => ({ ok: true, headers: { get: () => (url.endsWith('.pdf') ? 'application/pdf' : 'text/html; charset=utf-8') }, text: async () => '<title>T</title>' }) });
   assert.deepEqual(await describe({ type: 'website', url: 'https://example.org/' }), { title: 'T', description: '' });
   assert.equal(await describe({ type: 'website', url: 'https://example.org/a.pdf' }), null);

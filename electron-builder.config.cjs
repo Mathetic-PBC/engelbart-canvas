@@ -81,7 +81,11 @@ module.exports = {
   npmRebuild: false, // nothing to compile: node-pty's prebuilt modules are used
   electronLanguages: ['en'], // Chromium's own strings in English only, as Engelbart's are (about 45 MB less)
   // Engelbart's own Git for the architecture being built (scripts/fetch-git.mjs; src/main/tools/bundled-git.cjs).
-  extraResources: [{ from: 'vendor/git/darwin-${arch}', to: 'git', filter: ['**/*', '!.engelbart-git.json'] }],
+  extraResources: [
+    { from: 'vendor/git/darwin-${arch}', to: 'git', filter: ['**/*', '!.engelbart-git.json'] },
+    // Quick capture's helper for the architecture being built (scripts/build-keys.mjs; src/main/capture/keys.cjs).
+    { from: 'vendor/keys/darwin-${arch}', to: 'keys', filter: ['engelbart-keys'] },
+  ],
   afterPack: (context) => {
     // node-pty's prebuilt spawn-helper comes from npm without its execute bit; without it no terminal starts.
     const unpacked = path.join(context.appOutDir, `${context.packager.appInfo.productFilename}.app`, 'Contents', 'Resources', 'app.asar.unpacked', 'node_modules', 'node-pty', 'prebuilds');
@@ -91,6 +95,9 @@ module.exports = {
     }
     const git = path.join(context.appOutDir, `${context.packager.appInfo.productFilename}.app`, 'Contents', 'Resources', 'git', 'engelbart-bin', 'git');
     if (!fs.existsSync(git)) throw new Error(`No Git for ${Arch[context.arch]} in the app: run \`node scripts/fetch-git.mjs ${Arch[context.arch]}\` first.`);
+    // Quick capture's helper must be runnable; without it the app still works, with a chord in place of ⌘ twice.
+    const keys = path.join(context.appOutDir, `${context.packager.appInfo.productFilename}.app`, 'Contents', 'Resources', 'keys', 'engelbart-keys');
+    if (fs.existsSync(keys)) fs.chmodSync(keys, 0o755);
     // Every package the main process loads is inside (0.1.2 shipped without 35 of them: scripts/check-app-modules.cjs).
     assertAppModules(path.join(context.appOutDir, `${context.packager.appInfo.productFilename}.app`), `The ${Arch[context.arch]} app`);
   },

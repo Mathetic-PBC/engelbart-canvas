@@ -5,11 +5,13 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { createCurius, syncable, commentOf, textOf, paperMarks, bareNote } = require('../src/main/curius/curius.cjs');
+const { createCurius, networkOf, followingOf, syncable, commentOf, textOf, paperMarks, bareNote } = require('../src/main/curius/curius.cjs');
 const settings = require('../src/main/store/annotation-settings.cjs');
 
 function server() {
   const links = new Map(); // url → { id, link, title, highlights }
+  const networks = new Map(); // url → networkInfo: what everyone has on the page (2026-11-22)
+  const state = { following: [{ id: 8, firstName: 'Bo', lastName: 'K', userLink: 'bo' }] }; // the people the account follows
   const calls = [];
   let nextLink = 1, nextHighlight = 1;
   const answer = (status, body) => ({ ok: status < 400, status, json: async () => body });
@@ -19,6 +21,8 @@ function server() {
     if (init.headers.authorization !== 'Bearer token') return answer(401, { error: 'no' });
     if (at.pathname === '/api/user') return answer(200, { user: { id: 7, firstName: 'Ada', lastName: 'L', userLink: 'ada' } });
     if (at.pathname === '/api/links/url') return answer(200, { link: links.get(body.url) || null });
+    if (at.pathname === '/api/links/url/network') return answer(200, { networkInfo: networks.get(body.url) || null });
+    if (at.pathname === '/api/user/following/') return state.following ? answer(200, { following: state.following }) : answer(500, { error: 'down' });
     if (at.pathname === '/api/links' && init.method === 'POST' && !(body.link && body.link.link && body.link.title && body.link.snippet && body.link.doc)) return answer(400, { error: 'A valid link object must be provided' });
     if (at.pathname === '/api/links' && init.method === 'POST') { const link = { id: nextLink++, link: body.link.link, title: body.link.title, highlights: [] }; links.set(link.link, link); return answer(200, { link }); }
     const m = at.pathname.match(/^\/api\/links\/(\d+)\/(highlights|highlight\/comment|comment)$/);
@@ -30,7 +34,7 @@ function server() {
     if (m[2] === 'highlight/comment') { const h = link.highlights.find((x) => x.id === body.highlightId); if (!h) return answer(404, { error: 'no highlight' }); h.comment = body.commentText; return answer(200, {}); }
     return answer(404, { error: 'not found' });
   };
-  return { fetch, links, calls };
+  return { fetch, links, networks, calls, state };
 }
 
 function make({ token = 'token', off = async () => false, past = async () => [] } = {}) {
@@ -230,4 +234,123 @@ test('skip: a pdf\'s highlights from before connecting stay here, also when its 
   curius.paper(PDF1, { 1: [hl('p1', 'old words'), hl('p2', 'new words')] }, 'A paper');
   await curius.idle();
   assert.deepEqual(srv.links.get(PDF1).highlights.map((h) => h.highlight), ['new words']);
+});
+
+// 2026-11-22, Hudson: "not only can you have me writing to Curius, but can you also pull from Curius and overlay how it is
+// in Chrome ... write should be one setting to turn on and off, and then read should be one setting to turn on and off".
+const NETWORK = {
+  id: 41,
+  users: [{ id: 7, firstName: 'Ada', lastName: 'L', userLink: 'ada' }, { id: 8, firstName: 'Bo', lastName: 'K', userLink: 'bo' }, { id: 9, firstName: 'Cy', lastName: '', userLink: 'cy' }],
+  highlights: [
+    [{ id: 100, userId: 7, highlight: 'some words', rawHighlight: 'some words', leftContext: 'before ', rightContext: ' after', comment: null }, { id: 101, userId: 7, highlight: 'made in Chrome', rawHighlight: 'made in Chrome', leftContext: '', rightContext: '', comment: { text: 'mine, from the extension' } }],
+    [{ id: 102, userId: 8, highlight: 'a passage Bo liked', rawHighlight: 'a passage  Bo\nliked', leftContext: 'here is ', rightContext: ' and more', comment: { text: 'This is the crux.' } }],
+    [],
+    [{ id: 103, userId: 9, highlight: '', rawHighlight: '   ', leftContext: '', rightContext: '' }],
+  ],
+};
+
+test('what Curius has on a page, read loosely: who saved it, and each highlight with its words, who made it and the comment', () => {
+  const net = networkOf({ networkInfo: NETWORK }, { me: { id: 7 }, mine: new Set(['some words']) });
+  assert.equal(net.linkId, 41);
+  assert.deepEqual(net.people.map((p) => [p.name, p.first, p.userLink, p.me]), [['Ada L', 'Ada', 'ada', true], ['Bo K', 'Bo', 'bo', false], ['Cy', 'Cy', 'cy', false]]);
+  assert.deepEqual(net.highlights, [
+    { id: 'curius-101', quote: { exact: 'made in Chrome', prefix: '', suffix: '' }, who: 'Ada L', first: 'Ada', picture: '', userLink: 'ada', twitter: '', me: true, comment: 'mine, from the extension' },
+    { id: 'curius-102', quote: { exact: 'a passage  Bo\nliked', prefix: 'here is ', suffix: ' and more' }, who: 'Bo K', first: 'Bo', picture: '', userLink: 'bo', twitter: '', me: false, comment: 'This is the crux.' },
+  ], 'the one that went there from here is left out (the page draws it as its own); one with no words is none');
+  // only the people followed (2026-11-22: "the default should be only people I follow"), and always the person's own
+  const followed = networkOf({ networkInfo: { ...NETWORK, highlights: [...NETWORK.highlights, [{ id: 105, userId: 9, rawHighlight: 'something Cy marked' }]] } }, { me: { id: 7 }, only: new Set(['8']) });
+  assert.deepEqual(followed.people.map((p) => p.name), ['Ada L', 'Bo K'], 'Cy is not followed');
+  assert.deepEqual(followed.highlights.map((h) => h.who), ['Ada L', 'Ada L', 'Bo K']);
+  assert.deepEqual(networkOf({ networkInfo: NETWORK }, { me: { id: 7 }, only: new Set() }).people.map((p) => p.name), ['Ada L'], 'following nobody: one\'s own only');
+  assert.deepEqual([...followingOf({ following: [{ id: 8 }, { id: 9, firstName: 'Cy' }, null, {}] })], ['8', '9']);
+  assert.deepEqual([...followingOf([{ id: 3 }])], ['3']);
+  assert.deepEqual([...followingOf({ error: 'no' })], []);
+  // a Twitter handle, when the answer has one, however it is written
+  const tw = networkOf({ networkInfo: { users: [{ id: 8, firstName: 'Bo', userLink: 'bo', twitter: 'https://twitter.com/bo_k' }, { id: 9, firstName: 'Cy', userLink: 'cy', twitterHandle: '@cy' }, { id: 10, firstName: 'Di', userLink: 'di', twitter: 'not a handle at all' }], highlights: [[{ id: 1, userId: 8, rawHighlight: 'x y z' }]] } });
+  assert.deepEqual(tw.people.map((p) => p.twitter), ['bo_k', 'cy', '']);
+  assert.equal(tw.highlights[0].twitter, 'bo_k');
+  // a picture, when the answer has one
+  assert.equal(networkOf({ networkInfo: { users: [{ id: 8, firstName: 'Bo', lastName: 'K', userLink: 'bo', profilePic: 'https://img.example/bo.png' }, { id: 9, firstName: 'Cy', userLink: 'cy', avatar: 'javascript:alert(1)' }], highlights: [] } }).people.map((p) => p.picture).join('|'), 'https://img.example/bo.png|');
+  assert.equal(networkOf(null), null);
+  assert.equal(networkOf({ networkInfo: null }), null);
+  assert.equal(networkOf({ error: 'nope' }), null);
+  assert.deepEqual(networkOf({ users: [], highlights: 'x' }), { linkId: null, people: [], highlights: [] });
+  assert.equal(networkOf({ networkInfo: { users: [], highlights: [[{ id: 1, userId: 5, rawHighlight: 'by someone not listed' }]] } }).highlights[0].who, '', 'someone the answer does not name');
+});
+
+test('reading: asked once for a page, only while connected, switched on, and the page not switched off', async () => {
+  const offFor = new Set();
+  const { curius, srv, connect, dataRoot } = make({ off: async (url) => offFor.has(url) });
+  srv.networks.set(URL1, NETWORK);
+  const asked = () => srv.calls.filter((c) => c.path === '/api/links/url/network').length;
+  assert.equal(await curius.network(URL1), null, 'not connected: nothing, and nothing asked');
+  assert.equal(asked(), 0);
+  const status = await connect();
+  assert.deepEqual([status.write, status.read], [true, true], 'both on until switched off');
+  await curius.markChanged(URL1, mark('m1', 'some words'), 'Essay');
+  await curius.idle();
+  const [a, b] = await Promise.all([curius.network(URL1), curius.network(URL1)]);
+  assert.equal(asked(), 1, 'asked together, asked once');
+  assert.equal(a, b);
+  assert.deepEqual(a.highlights.map((h) => [h.who, h.quote.exact, h.me]), [['Ada L', 'made in Chrome', true], ['Bo K', 'a passage  Bo\nliked', false]], 'the highlight sent from here is not among them');
+  assert.deepEqual(a.people.map((p) => p.name), ['Ada L', 'Bo K'], 'only the people followed, and oneself: Cy saved it too and is not shown');
+  assert.equal(srv.calls.filter((c) => c.path === '/api/user/following/').length, 1, 'who is followed was asked once');
+  await curius.network(URL1);
+  assert.equal(asked(), 1, 'kept for a while: not asked again');
+  assert.equal(await curius.network('http://localhost:3000/x'), null, 'a page Curius cannot hold');
+  assert.equal(await curius.network('https://example.com/unknown'), null, 'a page nobody saved');
+  offFor.add(URL1);
+  assert.equal(await curius.network(URL1), null, 'the page switched off: nothing');
+  offFor.delete(URL1);
+  // reading switched off: nothing is asked, so no address goes to Curius
+  const before = srv.calls.length;
+  assert.equal((await curius.setOptions({ read: false })).read, false);
+  assert.equal(await curius.network(URL1), null);
+  assert.equal(await curius.network('https://example.com/other'), null);
+  assert.equal(srv.calls.length, before, 'with reading off no call is made');
+  assert.equal(JSON.parse(fs.readFileSync(path.join(dataRoot, 'annotations', 'curius.json'), 'utf8')).read, false, 'kept');
+  assert.equal((await curius.setOptions({ read: true })).read, true);
+  assert.equal((await curius.network(URL1)).people.length, 2);
+  assert.equal(asked(), 3, 'asked again after reading was switched back on (the unknown page was the second)');
+  // everyone's, switched on in Settings: asked again, and Cy is among them
+  assert.equal((await curius.status()).everyone, false, 'the people followed, until switched');
+  assert.equal((await curius.setOptions({ everyone: true })).everyone, true);
+  assert.deepEqual((await curius.network(URL1)).people.map((p) => p.name), ['Ada L', 'Bo K', 'Cy']);
+  assert.equal(asked(), 4);
+  assert.equal(JSON.parse(fs.readFileSync(path.join(dataRoot, 'annotations', 'curius.json'), 'utf8')).everyone, true, 'kept');
+  // who is followed cannot be read: nobody's but one's own
+  await curius.setOptions({ everyone: false });
+  srv.state.following = null;
+  const alone = createCurius({ fetch: srv.fetch, cookie: async () => 'token', dataRoot: async () => dataRoot });
+  assert.deepEqual((await alone.network(URL1)).people.map((p) => p.name), ['Ada L']);
+  assert.equal((await alone.status()).error, '', 'and no error in the status');
+  // a call that fails is nothing shown, and no error in the status
+  srv.networks.clear();
+  const failing = createCurius({ fetch: async () => { throw new Error('offline'); }, cookie: async () => 'token', dataRoot: async () => dataRoot });
+  assert.equal(await failing.network('https://example.com/elsewhere'), null);
+  assert.equal((await failing.status()).error, '');
+});
+
+test('writing switched off: nothing made here goes to Curius, and nothing there is removed; on again, a page\'s marks go when it is opened', async () => {
+  const { curius, srv, connect, dataRoot } = make();
+  await connect();
+  await curius.markChanged(URL1, mark('m1', 'kept there'), 'Essay');
+  await curius.idle();
+  assert.equal(srv.links.get(URL1).highlights.length, 1);
+  assert.equal((await curius.setOptions({ write: false })).write, false);
+  const before = srv.calls.length;
+  await curius.markChanged(URL1, mark('m2', 'made while off'), 'Essay');
+  await curius.markRemoved(URL1, 'm1');
+  await curius.seen(URL1, [mark('m2', 'made while off')], 'Essay');
+  await curius.sweep();
+  await curius.idle();
+  assert.equal(srv.calls.length, before, 'no call at all while writing is off');
+  assert.deepEqual(srv.links.get(URL1).highlights.map((h) => h.highlight), ['kept there']);
+  // a new start reads the switch as it was left
+  const again = createCurius({ fetch: srv.fetch, cookie: async () => 'token', dataRoot: async () => dataRoot });
+  assert.deepEqual([(await again.status()).write, (await again.status()).read], [false, true]);
+  assert.equal((await again.setOptions({ write: true, read: 'yes', other: 1 })).write, true, 'only a true or false moves a switch');
+  await again.seen(URL1, [mark('m2', 'made while off')], 'Essay');
+  await again.idle();
+  assert.deepEqual(srv.links.get(URL1).highlights.map((h) => h.highlight).sort(), ['kept there', 'made while off']);
 });

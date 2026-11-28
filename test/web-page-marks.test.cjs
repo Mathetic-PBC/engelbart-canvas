@@ -188,6 +188,15 @@ test('right-click: Highlight above Copy only with a selection, in a tab, on a pa
   assert.ok(!labels(menuFor(fake, contents, { selectionText: '   ' })).includes('Highlight'));
   assert.ok(!labels(menuFor(fake, contents, { selectionText: 'typed', isEditable: true })).includes('Highlight'));
   assert.ok(!labels(menuFor(fake, contents, { selectionText: 'x'.repeat(PAGE.MAX_EXACT + 1) })).includes('Highlight'));
+  // a picture under the pointer (2026-11-22, Hudson: "I should be able to copy image within Engelbart")
+  const copiedAt = [];
+  contents.copyImageAt = (x, y) => copiedAt.push([x, y]);
+  const picture = menuFor(fake, contents, { mediaType: 'image', srcURL: 'https://example.com/a.png', x: 40, y: 50 });
+  assert.deepEqual(labels(picture).slice(0, 3), ['Copy Image', 'Copy Image Address', 'separator']);
+  picture.find((item) => item.label === 'Copy Image').click();
+  assert.deepEqual(copiedAt, [[40, 50]], 'the picture where the pointer was');
+  assert.deepEqual(labels(menuFor(fake, contents, { mediaType: 'image', srcURL: 'data:image/png;base64,AAAA' })).slice(0, 2), ['Copy Image', 'separator'], 'a picture with no address of its own');
+  assert.ok(!labels(menuFor(fake, contents, { mediaType: 'none' })).includes('Copy Image'));
   // a page on disk is kept too
   contents.url = 'file:///Users/h/page.html';
   assert.equal(labels(menuFor(fake, contents, { selectionText: 'a passage' }))[0], 'Highlight');
@@ -356,4 +365,51 @@ test('a guide\'s section on a web page (2026-10-16, Hudson: a Read link into an 
   assert.deepEqual(matchWords(cells, 'not on the page'), []);
   assert.deepEqual(matchWords(cells, ' \n '), []);
   assert.equal(findWords(curly, 'the target passage - far'), curly.indexOf('the target'));
+});
+
+test('Curius\'s highlights in the page (2026-11-22): the list as the page takes it, and where each is in its text', () => {
+  const { theirsInput, anchorTheirs, THEIRS, CHANNELS } = require('../src/main/browser/page-preload.cjs');
+  assert.equal(THEIRS, 'engelbart-curius');
+  assert.equal(CHANNELS.theirs, 'engelbart-page:theirs');
+  assert.deepEqual(theirsInput([
+    { id: 'curius-1', quote: { exact: 'kept', prefix: 'a ', suffix: 7 }, who: 'Bo K', comment: 'yes', me: false, extra: 1 },
+    { id: 7, quote: { exact: 'no id' } }, { id: 'x', quote: { exact: '   ' } }, { id: 'y' }, null, 'text',
+  ]), [{ id: 'curius-1', quote: { exact: 'kept', prefix: 'a ', suffix: '' }, who: 'Bo K', first: '', picture: '', userLink: '', twitter: '', comment: 'yes', me: false }]);
+  assert.deepEqual(theirsInput([{ id: 'p', quote: { exact: 'x' }, userLink: 'bo.k-1', twitter: 'bo_k' }, { id: 'q', quote: { exact: 'x' }, userLink: 'a/b', twitter: 'https://x.com/bo' }]).map((one) => [one.userLink, one.twitter]), [['bo.k-1', 'bo_k'], ['', '']], 'a profile name and a handle of their own shapes, or none');
+  assert.deepEqual(theirsInput([{ id: 'p', quote: { exact: 'x' }, first: 'Bo', picture: 'https://img.example/bo.png' }, { id: 'q', quote: { exact: 'x' }, picture: 'javascript:alert(1)' }]).map((one) => [one.first, one.picture]), [['Bo', 'https://img.example/bo.png'], ['', '']], 'a picture is an https address or none');
+  const { curiusHue } = require('../src/main/browser/page-preload.cjs');
+  assert.equal(curiusHue('Bo'), 357); assert.equal(curiusHue(''), 0); assert.ok(curiusHue('Annapurna') >= 0 && curiusHue('Annapurna') < 360);
+  assert.deepEqual(theirsInput('nope'), []);
+  assert.equal(theirsInput(Array.from({ length: 900 }, (_, i) => ({ id: `c${i}`, quote: { exact: 'a' } }))).length, 500);
+  const text = 'First paragraph ends here.Second paragraph starts and goes on for a while.Third one. The word here again.';
+  assert.deepEqual(anchorTheirs(text, { exact: 'Second  paragraph\nstarts', prefix: '', suffix: '' }), { start: 26, end: 49 }, 'spaces and a line break in a sentence are one space');
+  // over two paragraphs Curius has a line break where the page's text has nothing
+  const two = anchorTheirs(text, { exact: 'paragraph ends here.\nSecond paragraph starts', prefix: 'First ', suffix: '' });
+  assert.equal(text.slice(two.start, two.end), 'paragraph ends here.Second paragraph starts');
+  assert.equal(anchorTheirs(text, { exact: 'not on this page at all', prefix: '', suffix: '' }), null);
+  assert.equal(anchorTheirs(text, { exact: 'First paragraph ends here.\nnothing like this follows', prefix: '', suffix: '' }), null, 'a last line that is not there');
+});
+
+test('Curius on a page (2026-11-22): what it holds is given to the page, and a person pressed opens their profile, their Twitter, or is saved', async () => {
+  const fake = fakeElectron();
+  const sent = [], saved = [];
+  const theirs = [{ id: 'curius-1', quote: { exact: 'a passage', prefix: '', suffix: '' }, who: 'Bo K', first: 'Bo', picture: '', userLink: 'bo', twitter: 'bo_k', comment: '', me: false }];
+  const views = createBrowserViews({
+    electron: fake.electron, getWindow: () => fake.win, send: (channel, payload) => sent.push([channel, payload]), appName: 'Engelbart',
+    pageTheirs: async (url) => (url === 'https://example.com/essay' ? theirs : []),
+    saveLink: async (url, name) => { if (saved.some(([had]) => had === url)) { const error = new Error('Already in the library'); error.code = 'EXISTS'; throw error; } saved.push([url, name]); return { id: 'row' }; },
+  });
+  views.open('a', 'https://example.com/essay');
+  const contents = fake.made[0].webContents;
+  assert.deepEqual(await contents.ipc.handlers.get(PAGE.CHANNELS.theirs)(fromMain(contents)), theirs);
+  const act = (value) => contents.ipc.handlers.get(PAGE.CHANNELS.theirsAct)(fromMain(contents), value);
+  assert.deepEqual(await act({ act: 'profile', userLink: 'bo' }), { ok: true });
+  assert.deepEqual(await act({ act: 'twitter', userLink: 'bo', twitter: 'bo_k' }), { ok: true });
+  assert.deepEqual(sent.filter(([channel]) => channel === 'browser:open-tab').map(([, p]) => [p.url, p.from, p.background]), [['https://curius.app/bo', 'a', false], ['https://x.com/bo_k', 'a', false]], 'each in a tab beside this one');
+  assert.deepEqual(await act({ act: 'save', userLink: 'bo', name: '  Bo   K ' }), { ok: true });
+  assert.deepEqual(saved, [['https://curius.app/bo', 'Bo K on Curius']]);
+  assert.deepEqual(await act({ act: 'save', userLink: 'bo', name: 'Bo K' }), { exists: true }, 'saved already');
+  // only a name of Curius's shape and a handle of Twitter's make an address
+  for (const bad of [{ act: 'profile', userLink: '../evil' }, { act: 'profile', userLink: 'a/b' }, { act: 'twitter', userLink: 'bo', twitter: 'https://evil.example' }, { act: 'save', userLink: '' }, { act: 'delete', userLink: 'bo' }, null]) assert.deepEqual(await act(bad), { ok: false }, JSON.stringify(bad));
+  assert.equal(sent.filter(([channel]) => channel === 'browser:open-tab').length, 2);
 });

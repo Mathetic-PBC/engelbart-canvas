@@ -70,4 +70,4 @@ async function writeCatalogs(ctx, { now = () => new Date() } = {}) {
   return written;
 }
 
-module.exports = { buildCatalog, writeCatalogs };
+module.exports = { buildCatalog, writeCatalogs, entryFor };

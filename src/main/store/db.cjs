@@ -26,8 +26,9 @@ const { ITEM_SOURCES, ITEM_CATEGORIES } = require('../../shared/connect-sources.
 const LIBRARY_TYPES = Object.freeze(['md', 'pdf', 'html', 'csv', 'tsv', 'json', 'jsonl', 'parquet', 'xlsx', 'docx', 'folder', 'website', 'image']);
 // `paper`: an arXiv or DOI address, or a pdf that reads like one (src/main/context/pdf-kind.cjs).
 // `git`: a repository, by its address or as a folder with a `.git`. `note`: written in Engelbart;
-// nothing that is added from outside can get it.
-const LIBRARY_TAGS = Object.freeze(['paper', 'git', 'note']);
+// nothing that is added from outside can get it. `daily` (2026-11-17): a note that is a day's daily note (./daily.cjs),
+// which quick capture writes to; always beside `note`.
+const LIBRARY_TAGS = Object.freeze(['paper', 'git', 'note', 'daily']);
 const typeList = LIBRARY_TYPES.map((type) => `'${type}'`).join(',');
 
 const LIBRARY_SCHEMA = `
@@ -226,6 +227,7 @@ function requireTags(value, type) {
   const tags = [...new Set(value)];
   for (const tag of tags) if (!LIBRARY_TAGS.includes(tag)) throw new TypeError(`Unknown library tag: ${tag}`);
   if (tags.includes('note') && type !== 'md') throw new TypeError('Only a note written in Engelbart (an md) can be tagged note');
+  if (tags.includes('daily') && !tags.includes('note')) throw new TypeError('A daily note is a note: daily goes with note');
   return tags;
 }
 
@@ -327,6 +329,11 @@ async function closeAll() {
   await Promise.all([...instances.keys()].map((key) => closeDb(key)));
 }
 
+// The most characters a library row's name holds (2026-11-21, Hudson: "get rid of this limit when saving pages"; it was
+// 512 here and 200 where a page is saved, and a longer title refused the save). A page's title is taken whole; this is
+// past any title and only keeps a page from writing megabytes into the library (library.cjs cuts a name here, never
+// refuses one). A note's name is its file's name and keeps its own most.
+const NAME_MOST = 4096;
 function requireText(value, name, { optional = false, max = 4096 } = {}) {
   if (value == null || value === '') {
     if (optional) return null;
@@ -343,6 +350,18 @@ async function openLibraryDb(testRoot) {
     await db.query('update sandbox_runs set build_milestones = $2::jsonb where id = $1 and build_milestones is null',
       [run.id, JSON.stringify(collectBuildMilestones(run.build_log))]);
   }
+  // The tuple the primary key's index finds for each of `ids`, read through the index alone (list, dropDuplicateTuples).
+  // Should the index find more than one, the newest (xmin) stands. → [{ id, at: ctid, row }]
+  const keyedTuples = (ids) => db.transaction(async (tx) => {
+    await tx.exec('set local enable_seqscan = off; set local enable_bitmapscan = off;');
+    const found = (await tx.query('select ctid::text as tuple_at, xmin::text::bigint as tuple_xmin, * from library where id = any($1::uuid[])', [ids])).rows;
+    const best = new Map();
+    for (const { tuple_at: at, tuple_xmin: xmin, ...row } of found) {
+      const held = best.get(row.id);
+      if (!held || Number(xmin) > held.xmin) best.set(row.id, { id: row.id, at, xmin: Number(xmin), row: plain(row) });
+    }
+    return [...best.values()];
+  });
   return counted({
     dir,
     async insert(row) {
@@ -354,7 +373,7 @@ async function openLibraryDb(testRoot) {
          values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18) returning *`,
         [
           requireText(row.id, 'id', { max: 64 }),
-          requireText(row.name, 'name', { max: 512 }),
+          requireText(row.name, 'name', { max: NAME_MOST }),
           type,
           requireText(row.path, 'path', { optional: true }),
           requireText(row.url, 'url', { optional: true }),
@@ -369,9 +388,45 @@ async function openLibraryDb(testRoot) {
       );
       return plain(result.rows[0]);
     },
+    // Each row once (2026-11-22, Hudson: "fix these duplicates", "Linear tasks" a dozen times in a list): his table held
+    // one row twice, two live tuples of one id with the key's index finding one, and a list keyed by id drew a copy more
+    // at each render. A row held twice is given as the tuple its key finds (the one every update reaches); the spare is
+    // taken out at launch (store/duplicate-rows.cjs, dropDuplicateTuples).
     async list() {
       const result = await db.query('select * from library order by created, name');
-      return result.rows.map(plain);
+      const rows = result.rows.map(plain);
+      const seen = new Set(), twice = new Set();
+      for (const row of rows) (seen.has(row.id) ? twice : seen).add(row.id);
+      if (!twice.size) return rows;
+      const keyed = new Map((await keyedTuples([...twice])).map((tuple) => [tuple.id, tuple.row]));
+      const out = [];
+      for (const row of rows) {
+        if (!twice.has(row.id)) out.push(row);
+        else if (keyed.has(row.id)) { out.push(keyed.get(row.id)); keyed.delete(row.id); }
+      }
+      return out;
+    },
+    // Ids the table holds more than once, read past the key's index (which finds one of them). → [id]
+    async duplicateTuples() {
+      return db.transaction(async (tx) => {
+        await tx.exec('set local enable_indexscan = off; set local enable_indexonlyscan = off; set local enable_bitmapscan = off;');
+        return (await tx.query('select id from library group by id having count(*) > 1')).rows.map((row) => row.id);
+      });
+    },
+    // The spare tuples of `id` taken out, the one its key finds kept: by their place (ctid), with the cascades off so the
+    // kept row's search document and text stay. → the spare tuples as they were (plain rows), [] when there were none.
+    async dropDuplicateTuples(id) {
+      requireText(id, 'id', { max: 64 });
+      const [kept] = await keyedTuples([id]);
+      if (!kept) return [];
+      return db.transaction(async (tx) => {
+        await tx.exec('set local enable_indexscan = off; set local enable_indexonlyscan = off; set local enable_bitmapscan = off;');
+        const spare = (await tx.query('select ctid::text as tuple_at, * from library where id = $1 and ctid <> $2::tid', [id, kept.at])).rows;
+        if (!spare.length) return [];
+        await tx.exec('set local session_replication_role = replica');
+        for (const tuple of spare) await tx.query('delete from library where ctid = $1::tid', [tuple.tuple_at]);
+        return spare.map(({ tuple_at: at, ...row }) => plain(row)); // eslint-disable-line no-unused-vars
+      });
     },
     async get(id) {
       const result = await db.query('select * from library where id = $1', [requireText(id, 'id', { max: 64 })]);
@@ -380,7 +435,7 @@ async function openLibraryDb(testRoot) {
     async rename(id, name) {
       const result = await db.query(
         'update library set name = $2, last_edited = now() where id = $1 returning *',
-        [requireText(id, 'id', { max: 64 }), requireText(name, 'name', { max: 512 })],
+        [requireText(id, 'id', { max: 64 }), requireText(name, 'name', { max: NAME_MOST })],
       );
       return plain(result.rows[0]);
     },
@@ -448,7 +503,7 @@ async function openLibraryDb(testRoot) {
     async setTitle(id, name, rules) {
       const result = await db.query(
         'update library set name = coalesce($2, name), titled = coalesce($3, titled) where id = $1 returning *',
-        [requireText(id, 'id', { max: 64 }), name == null ? null : requireText(name, 'name', { max: 512 }), rules == null ? null : requireCount(rules)],
+        [requireText(id, 'id', { max: 64 }), name == null ? null : requireText(name, 'name', { max: NAME_MOST }), rules == null ? null : requireCount(rules)],
       );
       if (!result.rows.length) throw new Error('Unknown library item');
       return plain(result.rows[0]);
@@ -477,7 +532,7 @@ async function openLibraryDb(testRoot) {
     async updateRepo(id, { name, url, folder_path: folderPath, github_id: githubId }) {
       const result = await db.query(
         "update library set name = $2, url = $3, folder_path = $4, github_id = $5, type = case when $4::text is null then 'website' else 'folder' end where id = $1 returning *",
-        [requireText(id, 'id', { max: 64 }), requireText(name, 'name', { max: 512 }), requireText(url, 'url', { optional: true }), requireText(folderPath, 'folder_path', { optional: true }), optionalGithubId(githubId)],
+        [requireText(id, 'id', { max: 64 }), requireText(name, 'name', { max: NAME_MOST }), requireText(url, 'url', { optional: true }), requireText(folderPath, 'folder_path', { optional: true }), optionalGithubId(githubId)],
       );
       return plain(result.rows[0]);
     },
@@ -488,6 +543,16 @@ async function openLibraryDb(testRoot) {
       const result = await db.query(
         "update library set type = 'pdf', path = $2, categorized = null where id = $1 and type = 'website' and path is null and folder_path is null returning *",
         [requireText(id, 'id', { max: 64 }), requireText(file, 'path', { max: 4096 })],
+      );
+      return result.rows.length ? plain(result.rows[0]) : null;
+    },
+    // A page that plays, kept as a copy before 2026-11-21 (store/live-pages.cjs), is its address again: the same row,
+    // a `website` with no file, named `name` (null: as it was). Only a row that is still an html with an address
+    // changes; null when it is not. Not an edit: last_edited stays.
+    async unkeepPage(id, name = null) {
+      const result = await db.query(
+        "update library set type = 'website', path = null, name = coalesce($2, name) where id = $1 and type = 'html' and url is not null returning *",
+        [requireText(id, 'id', { max: 64 }), name == null ? null : requireText(name, 'name', { max: NAME_MOST })],
       );
       return result.rows.length ? plain(result.rows[0]) : null;
     },
@@ -637,7 +702,7 @@ async function openLibraryDb(testRoot) {
 // What changes a row or its kept text (2026-11-11): each call counts, and `writes()` says how many there have been, so
 // search (store/search.cjs) knows whether a document may be out of date without looking at every row. `query`, the
 // escape hatch, counts too: it may write.
-const WRITES = ['insert', 'rename', 'updatePath', 'touch', 'recordEdit', 'setCharCount', 'setSummary', 'setCategory', 'settleUninferable', 'setTitle', 'fillAbout', 'setSource', 'updateRepo', 'adoptPdf', 'setText', 'query', 'rewritePathPrefix', 'remove'];
+const WRITES = ['insert', 'rename', 'updatePath', 'touch', 'recordEdit', 'setCharCount', 'setSummary', 'setCategory', 'settleUninferable', 'setTitle', 'fillAbout', 'setSource', 'updateRepo', 'adoptPdf', 'setText', 'query', 'rewritePathPrefix', 'remove', 'dropDuplicateTuples'];
 function counted(api) {
   let writes = 0;
   for (const name of WRITES) {
@@ -737,4 +802,4 @@ function postItValues(row) {
   return values;
 }
 
-module.exports = { LIBRARY_TYPES, LIBRARY_TAGS, ITEM_SOURCES, ITEM_CATEGORIES, openLibraryDb, openNotesDb, closeDb, closeAll };
+module.exports = { LIBRARY_TYPES, LIBRARY_TAGS, ITEM_SOURCES, ITEM_CATEGORIES, NAME_MOST, openLibraryDb, openNotesDb, closeDb, closeAll };

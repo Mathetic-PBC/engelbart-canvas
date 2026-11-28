@@ -1,0 +1,163 @@
+'use strict';
+
+// The capture bar's windows (2026-11-17). Two, because macOS blurs what is behind a window only for the whole window:
+//
+//   glass     a panel exactly the bar's shape with the system's own blur (vibrancy) and shadow, and nothing in it;
+//   overlay   a transparent panel over it, larger, that draws everything: the bar's contents on the glass, and around it
+//             what cannot be glass (the project picker, a note's preview, the pill under the bar), as the design's one
+//             page does. It is the glass's child, so it stays above it.
+//
+// Both are panels: a panel takes the keyboard without making Engelbart the app in front, so the page behind keeps its
+// selection painted and stays what ⌘S saves ("it should stay highlighted, and then this should kind of overlay over
+// it"). Outside what the overlay draws, the mouse goes through it to the app behind (the page says where it is solid:
+// setSolid). A press there takes the keyboard to that app and the bar stays where it is (2026-11-22, Hudson: "if I click
+// elsewhere on the screen, it should not hide the command like Engelbart popup … add a small X though so I can close
+// it"): it closes by its ×, Escape, ⌘⌘ while it has the keyboard, or once what was sent is done. A press on it again
+// gives it the keyboard back (`onRefocus`: main asks again what is in front).
+//
+// Made the first time the bar opens, or a little after launch so the first opening is not slow; in a headless run (the
+// smokes) made and told everything but never put on the desktop, and never made before the app's own first window
+// (they take the first window there is).
+
+const BAR_WIDTH = 560;
+const BAR_HEIGHT = 48;
+const PAD = { left: 24, top: 14, right: 24, bottom: 24 };
+const SIDE = 352;   // room beside the bar for a note's preview (340 and its gap)
+const BELOW = 470;  // room under the bar's first row for its results, the picker and the pill
+const CAPTURE_URL = 'engelbart://app/capture.html';
+// Wall-clock milliseconds with a fraction, the same clock the bar's page stamps with (performance.timeOrigin + now()),
+// for the bar's timing (2026-11-22, Hudson: "find a way to make it faster"; scripts/probe-capture-speed.cjs reads it).
+const stamp = () => performance.timeOrigin + performance.now();
+
+/** Where the overlay goes on a display's work area: the bar centred, in the upper part, with room around it. */
+function placeOverlay(area) {
+  const side = area.width >= BAR_WIDTH + 2 * (SIDE + PAD.right) ? SIDE : 0; // a narrow screen shows the preview under the bar
+  const width = Math.min(area.width, PAD.left + BAR_WIDTH + side + PAD.right);
+  const barX = Math.round(area.x + (area.width - Math.min(BAR_WIDTH, area.width - PAD.left - PAD.right)) / 2);
+  const barY = Math.round(area.y + area.height * 0.22);
+  const height = Math.min(area.height - (barY - area.y) + PAD.top, PAD.top + BAR_HEIGHT + BELOW + PAD.bottom);
+  return { x: barX - PAD.left, y: barY - PAD.top, width, height, side };
+}
+
+function createCaptureWindow({ BrowserWindow, screen, preload, headless = false, onClosed = () => {}, onRefocus = () => {}, url = CAPTURE_URL }) {
+  let glass = null, overlay = null, shown = false, ready = null, solid = false, barRect = null, away = false;
+
+  const alive = () => overlay && !overlay.isDestroyed() && glass && !glass.isDestroyed();
+  const common = { frame: false, transparent: true, resizable: false, movable: false, minimizable: false, maximizable: false, fullscreenable: false, skipTaskbar: true, show: false, type: 'panel', alwaysOnTop: true };
+
+  function make() {
+    if (alive()) return ready;
+    glass = new BrowserWindow({ ...common, width: BAR_WIDTH, height: BAR_HEIGHT, focusable: false, hasShadow: true, vibrancy: 'popover', visualEffectState: 'active', backgroundColor: '#00000000' });
+    overlay = new BrowserWindow({
+      ...common, parent: glass, width: PAD.left + BAR_WIDTH + SIDE + PAD.right, height: PAD.top + BAR_HEIGHT + BELOW + PAD.bottom, hasShadow: false, backgroundColor: '#00000000', acceptFirstMouse: true,
+      webPreferences: { preload, contextIsolation: true, sandbox: true, nodeIntegration: false, webSecurity: true, backgroundThrottling: false },
+    });
+    for (const win of [glass, overlay]) {
+      win.setAlwaysOnTop(true, 'pop-up-menu');
+      // Over a full-screen app too, on whichever desktop is in front; the Dock icon is left as it is.
+      win.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true, skipTransformProcessType: true });
+      if (typeof win.setHiddenInMissionControl === 'function') win.setHiddenInMissionControl(true);
+    }
+    glass.setIgnoreMouseEvents(true);
+    overlay.setIgnoreMouseEvents(true, { forward: true });
+    solid = false;
+    overlay.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+    overlay.webContents.on('will-navigate', (event) => event.preventDefault());
+    // The keyboard went elsewhere (a press outside the bar, another app brought forward): the bar stays. Until 2026-11-22
+    // that closed it. When the keyboard comes back to it, what is in front may be another app or page.
+    overlay.on('blur', () => { if (shown) away = true; });
+    overlay.on('focus', () => { if (shown && away) { away = false; onRefocus(); } });
+    overlay.on('closed', () => { overlay = null; shown = false; if (glass && !glass.isDestroyed()) glass.destroy(); glass = null; });
+    ready = new Promise((resolve) => {
+      overlay.webContents.once('did-finish-load', () => resolve(true));
+      overlay.webContents.once('did-fail-load', () => resolve(false));
+    });
+    overlay.loadURL(url);
+    return ready;
+  }
+
+  function fitGlass() {
+    if (!alive() || !barRect) return;
+    const at = overlay.getBounds();
+    glass.setBounds({ x: at.x + Math.round(barRect.x), y: at.y + Math.round(barRect.y), width: Math.max(40, Math.round(barRect.width)), height: Math.max(24, Math.round(barRect.height)) });
+  }
+
+  /** Shows the bar on the display the pointer is on, telling its page `payload` (what is in front, the shortcut). */
+  async function show(payload = {}) {
+    await make();
+    if (!alive()) return false;
+    const timing = payload.timing && typeof payload.timing === 'object' ? payload.timing : null;
+    if (timing) timing.made = stamp();
+    const area = screen.getDisplayNearestPoint(screen.getCursorScreenPoint()).workArea;
+    const at = placeOverlay(area);
+    overlay.setBounds({ x: at.x, y: at.y, width: at.width, height: at.height });
+    barRect = { x: PAD.left, y: PAD.top, width: Math.min(BAR_WIDTH, at.width - PAD.left - PAD.right), height: BAR_HEIGHT };
+    fitGlass();
+    if (timing) timing.sent = stamp();
+    overlay.webContents.send('capture:open', { ...payload, layout: { left: PAD.left, top: PAD.top, barWidth: barRect.width, side: at.side } });
+    shown = true; away = false;
+    // The pointer may already be where the bar is: its first press must not go through to the app behind.
+    const pointer = screen.getCursorScreenPoint(), bar = glass.getBounds();
+    setSolid(pointer.x >= bar.x && pointer.x <= bar.x + bar.width && pointer.y >= bar.y && pointer.y <= bar.y + bar.height);
+    if (headless) return true; // a smoke's run: the page is told and answers, and nothing is put on the desktop
+    glass.showInactive();
+    // A panel's show() makes it the key window and leaves the app in front as it is. Not focus(): that brings Engelbart
+    // itself forward, and the page behind would lose its selection.
+    overlay.show();
+    overlay.webContents.focus();
+    return true;
+  }
+
+  /** Whether the pointer is over something the overlay draws: elsewhere the mouse goes through to the app behind. */
+  function setSolid(on) {
+    if (!alive() || solid === !!on) return;
+    solid = !!on;
+    overlay.setIgnoreMouseEvents(!solid, { forward: true });
+  }
+
+  function hide(why = '') {
+    if (!alive()) { shown = false; return; }
+    const was = shown;
+    shown = false; away = false;
+    overlay.setIgnoreMouseEvents(true, { forward: true });
+    solid = false;
+    overlay.hide();
+    glass.hide();
+    if (was) { overlay.webContents.send('capture:closed', { why }); onClosed(why); }
+  }
+
+  return {
+    make,
+    show,
+    hide,
+    toggle: (payload) => (shown ? (hide('toggle'), Promise.resolve(false)) : show(payload)),
+    get shown() { return shown; },
+    /** Whether the bar, shown, has the keyboard (a hidden run's has it until told it went elsewhere: a 'blur'). */
+    focused: () => shown && alive() && (headless ? !away : overlay.isFocused()),
+    /** The keyboard given back to the bar, shown and left as it was (⌘⌘ while it is shown without it; the caller asks
+     *  what is in front, so `onRefocus` is not called for it). */
+    refocus() {
+      if (!shown || !alive()) return false;
+      away = false;
+      if (!headless) { overlay.show(); overlay.webContents.focus(); }
+      return true;
+    },
+    contents: () => (alive() ? overlay.webContents : null),
+    send: (channel, payload) => { if (alive()) overlay.webContents.send(channel, payload); },
+    /** The bar's own rectangle inside the overlay, as its page measures it: the glass follows it. */
+    setBar(rect) {
+      if (!rect || ![rect.x, rect.y, rect.width, rect.height].every(Number.isFinite)) return;
+      barRect = { x: rect.x, y: rect.y, width: rect.width, height: rect.height };
+      fitGlass();
+    },
+    setSolid,
+    destroy() {
+      shown = false;
+      if (overlay && !overlay.isDestroyed()) overlay.destroy();
+      if (glass && !glass.isDestroyed()) glass.destroy();
+      overlay = null; glass = null;
+    },
+  };
+}
+
+module.exports = { createCaptureWindow, placeOverlay, stamp, CAPTURE_URL, BAR_WIDTH, BAR_HEIGHT, PAD, SIDE };

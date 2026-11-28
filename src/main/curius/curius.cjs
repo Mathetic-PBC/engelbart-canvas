@@ -133,6 +133,75 @@ const userOf = (answer) => {
  * `dataRoot()`: → the data root (async). `signIn()`: opens curius.app for the person to sign in, → when the cookie is
  * there or the window was closed. `off(url)`: → whether Curius is switched off for the page (async). `onChange(status)`.
  */
+// What Curius has on a page, from its extension's own call (0.2.8.45, `getNetworkLink`):
+//   POST /api/links/url/network { url } → { networkInfo: { id, users: [{ id, firstName, lastName, userLink }],
+//     highlights: [[{ id, userId, highlight, rawHighlight, leftContext, rightContext, comment: { text } | null }], …]
+//     (one list a person), comments, trail } }
+// The extension finds a highlight on the page as leftContext + rawHighlight + rightContext; here those are a quote's
+// prefix, exact and suffix, found as any mark's is (browser/page-preload.cjs anchor). Read loosely, as every answer is.
+const NETWORK_KEEP_MS = 5 * 60 * 1000;
+const FOLLOWING_KEEP_MS = 10 * 60 * 1000;
+const NETWORK_PAGES = 200;
+const MAX_THEIRS = 500;
+const spacedText = (value) => String(value || '').replace(/\s+/g, ' ').trim();
+const commentText = (c) => (typeof c === 'string' ? c : c && typeof c === 'object' ? String(c.text || c.commentText || '') : '').trim();
+/**
+ * → { linkId, people: [{ id, name, first, picture, userLink, me }], highlights: [{ id, quote: { exact, prefix, suffix },
+ * who, first, picture, userLink, me, comment }] }; null when the answer holds no page. `me`: the connected account (userOf's); `mine`: the texts of the
+ * person's highlights that went there from here (spaced), which are left out.
+ */
+// A person's picture, when the answer has one under any of the names such a field goes by (the extension draws none:
+// it shows a name on the person's own pale colour); only an https address.
+const pictureOf = (user) => { for (const key of ['profilePic', 'profilePicture', 'profileImage', 'avatar', 'avatarUrl', 'image', 'imageUrl', 'picture', 'photo', 'photoUrl']) if (user && typeof user[key] === 'string' && /^https:\/\//i.test(user[key])) return user[key].slice(0, 2000); return ''; };
+// A person's Twitter handle, when the answer has one under any field named for it (a handle, an @handle or an address).
+const twitterOf = (user) => {
+  if (!user || typeof user !== 'object') return '';
+  for (const key of Object.keys(user)) {
+    if (!/twitter/i.test(key) || typeof user[key] !== 'string') continue;
+    const m = user[key].trim().match(/^(?:https?:\/\/(?:www\.)?(?:twitter|x)\.com\/)?@?([A-Za-z0-9_]{1,15})\/?$/);
+    if (m) return m[1];
+  }
+  return '';
+};
+const firstOf = (user, name) => (user && typeof user.firstName === 'string' && user.firstName.trim() ? user.firstName.trim() : String(name || '').split(' ')[0]);
+/** The ids of the people an answer of `GET /api/user/following/` names ({ following: [user] }, or the list itself). */
+function followingOf(answer) {
+  const list = Array.isArray(answer) ? answer : answer && Array.isArray(answer.following) ? answer.following : answer && Array.isArray(answer.users) ? answer.users : [];
+  return new Set(list.map((each) => (each && typeof each === 'object' ? (each.id != null ? each.id : each.user && each.user.id) : each)).filter((id) => id != null).map(String));
+}
+// `only`: the ids of the people whose highlights are shown (the ones the person follows), besides the person's own;
+// null shows everyone's the answer holds.
+function networkOf(answer, { me = null, mine = new Set(), only = null } = {}) {
+  const info = answer && typeof answer === 'object' ? (answer.networkInfo && typeof answer.networkInfo === 'object' ? answer.networkInfo : answer) : null;
+  if (!info || (!Array.isArray(info.users) && !Array.isArray(info.highlights))) return null;
+  const isMe = (id) => !!me && me.id != null && id != null && String(id) === String(me.id);
+  const people = [], byId = new Map();
+  for (const each of Array.isArray(info.users) ? info.users : []) {
+    const user = userOf(each);
+    if (!user || byId.has(String(user.id))) continue;
+    if (only && !isMe(user.id) && !only.has(String(user.id))) continue; // not someone the person follows
+    const person = { ...user, first: firstOf(each, user.name), picture: pictureOf(each), twitter: twitterOf(each), me: isMe(user.id) };
+    byId.set(String(user.id), person); people.push(person);
+  }
+  const highlights = [], seen = new Set();
+  const lists = Array.isArray(info.highlights) ? info.highlights : [];
+  for (const h of lists.flatMap((list) => (Array.isArray(list) ? list : [list]))) {
+    if (!h || typeof h !== 'object' || highlights.length >= MAX_THEIRS) continue;
+    const exact = String(h.rawHighlight || h.highlight || h.highlightText || '');
+    if (!spacedText(exact)) continue;
+    const own = isMe(h.userId);
+    if (only && !own && !only.has(String(h.userId))) continue; // not someone the person follows
+    if (own && mine.has(spacedText(exact))) continue; // drawn here as the person's own mark
+    const key = `${h.userId}\n${spacedText(exact)}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    const named = byId.get(String(h.userId)) || null, loose = named ? null : userOf(h.user);
+    const person = named || (loose ? { ...loose, first: firstOf(h.user, loose.name), picture: pictureOf(h.user), twitter: twitterOf(h.user) } : null);
+    highlights.push({ id: `curius-${h.id != null ? h.id : highlights.length}`, quote: { exact, prefix: String(h.leftContext || ''), suffix: String(h.rightContext || '') }, who: person ? person.name : '', first: person ? person.first : '', picture: person ? person.picture : '', userLink: person ? person.userLink : '', twitter: person ? person.twitter || '' : '', me: own, comment: commentText(h.comment) });
+  }
+  return { linkId: info.id == null ? null : info.id, people, highlights };
+}
+
 function createCurius({ fetch, cookie, dataRoot, signIn = null, pageWords = async () => '', off = async () => false, past = async () => [], onChange = () => {}, log = () => {}, now = () => new Date().toISOString() }) {
   let held = null; // the file's contents, once read
   let turn = Promise.resolve();
@@ -142,7 +211,7 @@ function createCurius({ fetch, cookie, dataRoot, signIn = null, pageWords = asyn
     if (held) return held;
     let value = null;
     try { value = JSON.parse(fs.readFileSync(fileOf(await dataRoot()), 'utf8')); } catch { value = null; }
-    held = { connected: !!(value && value.connected), past: value && (value.past === 'all' || value.past === 'none') ? value.past : null, since: value && typeof value.since === 'string' ? value.since : null, user: (value && value.user && typeof value.user === 'object') ? value.user : null, marks: (value && value.marks && typeof value.marks === 'object' && !Array.isArray(value.marks)) ? value.marks : {}, pages: (value && value.pages && typeof value.pages === 'object' && !Array.isArray(value.pages)) ? value.pages : {} };
+    held = { connected: !!(value && value.connected), past: value && (value.past === 'all' || value.past === 'none') ? value.past : null, since: value && typeof value.since === 'string' ? value.since : null, user: (value && value.user && typeof value.user === 'object') ? value.user : null, marks: (value && value.marks && typeof value.marks === 'object' && !Array.isArray(value.marks)) ? value.marks : {}, pages: (value && value.pages && typeof value.pages === 'object' && !Array.isArray(value.pages)) ? value.pages : {}, write: !(value && value.write === false), read: !(value && value.read === false), everyone: !!(value && value.everyone === true) };
     return held;
   }
   async function write() {
@@ -158,6 +227,10 @@ function createCurius({ fetch, cookie, dataRoot, signIn = null, pageWords = asyn
   const statusNow = () => ({
     connected: !!(held && held.connected), name: (held && held.user && held.user.name) || '', userLink: (held && held.user && held.user.userLink) || '',
     choose: !!(held && held.connected && !held.past), pending: connecting, syncing: busy > 0, error: problem, sent: held ? Object.values(held.marks).filter((m) => m && !m.local).length : 0,
+    // the two switches (2026-11-22): whether what is made here goes there, and whether what is there is shown here
+    write: !held || held.write !== false, read: !held || held.read !== false,
+    // whose highlights reading shows: the people the person follows (false, the default), or everyone's
+    everyone: !!(held && held.everyone === true),
   });
   const changed = () => { try { onChange(statusNow()); } catch { /* a window gone */ } };
 
@@ -270,7 +343,7 @@ function createCurius({ fetch, cookie, dataRoot, signIn = null, pageWords = asyn
     await write();
   }
 
-  const ready = async (url) => { await read(); return held.connected && !!held.past && syncable(url); };
+  const ready = async (url) => { await read(); return held.connected && held.write !== false && !!held.past && syncable(url); };
 
   /** A highlight made, or its note or words changed, on web page `url` (`title`: the page's). */
   const latest = new Map(); // mark id → its newest change still to send: a note saved as it is typed goes once, as it ended
@@ -295,6 +368,7 @@ function createCurius({ fetch, cookie, dataRoot, signIn = null, pageWords = asyn
   function markRemoved(url, markId) {
     return inTurn(async () => {
       await read();
+      if (held.write === false) return; // writing is switched off: Curius keeps what it has
       const was = held.marks[markId];
       // a note with no passage: out of the page's comment
       const page = held.pages[url];
@@ -411,7 +485,7 @@ function createCurius({ fetch, cookie, dataRoot, signIn = null, pageWords = asyn
    */
   async function sweep() {
     await read();
-    if (!held.connected || held.past !== 'all') return;
+    if (!held.connected || held.write === false || held.past !== 'all') return;
     let pages = [];
     try { pages = await past(); } catch { pages = []; }
     const list = (Array.isArray(pages) ? pages : []).filter((page) => page && page.url && syncable(page.url));
@@ -420,12 +494,76 @@ function createCurius({ fetch, cookie, dataRoot, signIn = null, pageWords = asyn
     for (const page of list) void seen(page.url, page.marks, page.title || '', { whole: page.whole === true });
   }
 
+  /**
+   * The two switches (2026-11-22, Hudson: "write should be one setting to turn on and off, and then read should be one
+   * setting to turn on and off"): `write` — what is highlighted and noted here goes to Curius; `read` — what Curius has
+   * on the page in front is shown on it (`network`). Both on until switched off. Writing switched on again, a page's
+   * highlights made meanwhile go the next time the page is opened (`seen`).
+   */
+  async function setOptions(options) {
+    await read();
+    const input = options && typeof options === 'object' ? options : {};
+    const now = { write: held.write !== false, read: held.read !== false, everyone: held.everyone === true };
+    let moved = false;
+    for (const key of ['write', 'read', 'everyone']) if (typeof input[key] === 'boolean' && now[key] !== input[key]) { held[key] = input[key]; moved = true; }
+    if (moved) { seenPages.clear(); await write(); changed(); }
+    return statusNow();
+  }
+
+  /**
+   * What Curius has on page `url`, as its extension shows it on the page in Chrome (2026-11-22, Hudson: "pull from Curius
+   * and overlay how it is in Chrome"): who saved it and every highlight on it, each with its words, the words around
+   * them, who made it and the comment on it (`networkOf`). The person's own highlights that went there from here are
+   * left out: the page draws those as its own marks. Asked once for a page and kept for NETWORK_KEEP_MS; a page asked
+   * while it is being asked joins that call. null: not connected, reading switched off, a page Curius cannot hold or
+   * is switched off for, or a call that failed (said in the log, never in the status: nothing was lost).
+   * Asking sends the page's address to Curius, as its extension does for every page opened.
+   */
+  const seenPages = new Map(); // url → { at, value } | { at, wait }
+  // The people the person follows (2026-11-22, Hudson: "It needs to just pull from the people who I follow ... the default
+  // should be only people I follow"), from the extension's own call, GET /api/user/following/ → { following: [user] },
+  // asked once and kept for FOLLOWING_KEEP_MS. A call that fails is nobody: only the person's own highlights show.
+  let follows = null; // { at, ids } | { at, wait }
+  async function followed() {
+    const clock = Date.now();
+    if (follows && clock - follows.at < FOLLOWING_KEEP_MS) return follows.wait || follows.ids;
+    const wait = (async () => {
+      try { const ids = followingOf(await call('GET', '/api/user/following/')); follows = { at: clock, ids }; return ids; } catch (error) { follows = null; log('[engelbart] curius: reading who is followed:', (error && error.message) || 'failed'); return new Set(); }
+    })();
+    follows = { at: clock, wait };
+    return wait;
+  }
+  async function network(url) {
+    await read();
+    if (!held.connected || held.read === false || !syncable(url)) return null;
+    try { if (await off(url)) return null; } catch { return null; }
+    const had = seenPages.get(url), clock = Date.now();
+    if (had && clock - had.at < NETWORK_KEEP_MS) return had.wait || had.value;
+    const wait = (async () => {
+      try {
+        const mine = new Set(Object.values(held.marks).filter((m) => m && m.url === url && !m.local && m.text).map((m) => spacedText(m.text)));
+        const only = held.everyone === true ? null : await followed();
+        const value = networkOf(await call('POST', '/api/links/url/network', { url }), { me: held.user, mine, only });
+        seenPages.set(url, { at: clock, value });
+        return value;
+      } catch (error) {
+        seenPages.delete(url);
+        log('[engelbart] curius: reading a page:', (error && error.message) || 'failed');
+        return null;
+      }
+    })();
+    seenPages.set(url, { at: clock, wait });
+    if (seenPages.size > NETWORK_PAGES) seenPages.delete(seenPages.keys().next().value);
+    return wait;
+  }
+
   /** Disconnect: nothing more goes to Curius. What is there stays there; the Stage stays signed in to the site. */
   async function disconnect() {
     await read();
     held.connected = false; held.past = null; held.since = null; problem = '';
     for (const waiting of papers.values()) clearTimeout(waiting.timer);
     papers.clear();
+    seenPages.clear(); follows = null;
     await write();
     changed();
     return statusNow();
@@ -438,7 +576,7 @@ function createCurius({ fetch, cookie, dataRoot, signIn = null, pageWords = asyn
     while (last !== turn) { last = turn; await last; }
   };
 
-  return { status, connect, disconnect, choosePast, sweep, markChanged, markRemoved, seen, paper, idle };
+  return { status, connect, disconnect, choosePast, setOptions, network, sweep, markChanged, markRemoved, seen, paper, idle };
 }
 
-module.exports = { createCurius, syncable, textOf, commentOf, bareNote, paperMarks, highlightOf, linkOf, linkComment, highlightIn, userOf, ORIGIN, COOKIE, PAPER_WAIT_MS };
+module.exports = { createCurius, networkOf, followingOf, syncable, textOf, commentOf, bareNote, paperMarks, highlightOf, linkOf, linkComment, highlightIn, userOf, ORIGIN, COOKIE, PAPER_WAIT_MS };

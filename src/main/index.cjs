@@ -7,6 +7,7 @@ const {
   BrowserWindow,
   clipboard,
   dialog,
+  globalShortcut,
   ipcMain,
   Menu,
   nativeTheme,
@@ -14,6 +15,7 @@ const {
   powerMonitor,
   protocol,
   safeStorage,
+  screen,
   session: electronSession,
   shell: electronShell,
   utilityProcess,
@@ -84,6 +86,11 @@ const { createSigninProfiles } = require('./connect/signin-profiles.cjs');
 const { APPS: CONNECT_APPS } = require('../shared/connect-sources.cjs');
 const { openToolBridge } = require('./sandbox/local-tools.cjs');
 const { checkWebPdfs, readPdfResponse } = require('./store/web-pdfs.cjs');
+const { settleLivePages } = require('./store/live-pages.cjs');
+// A page asked for its title and description (store/page-meta.cjs createDescriber) is fetched as the Stage's pages are,
+// by Chromium, with the Mac's own certificates and proxies and no cookies (2026-11-21: Node's fetch failed here with
+// UNABLE_TO_GET_ISSUER_CERT_LOCALLY where Chromium's answered, and a link was then named by its address).
+const pageFetch = (url, options) => require('electron').net.fetch(url, options);
 const { createPostItViews, createPostItPeers, registerPostItIpc } = require('./post-its/views.cjs');
 const { createGit } = require('./build/git.cjs');
 const { createBuilds } = require('./build/manager.cjs');
@@ -100,6 +107,12 @@ const { agentDesign } = require('./agent-map/design.cjs');
 const { createChatBenchmark, askChat } = require('./agent-map/benchmark.cjs');
 const { createUpdates } = require('./updates.cjs');
 const projects = require('./store/projects.cjs');
+const { createQuickCapture } = require('./capture/index.cjs');
+const { createClassifier, createFakeClassifier } = require('./capture/classify.cjs');
+const { importHighlights } = require('./capture/highlights.cjs');
+const { forAnnotation } = require('./bart/in-force.cjs');
+const { readQuestion, EFFORT_LABELS } = require('./bart/question.cjs');
+const { ensureDaily, msToNextUtcDay } = require('./store/daily.cjs');
 const { createJournalClock } = require('./journal-clock.cjs');
 const { createWindows, placement } = require('./windows.cjs');
 // Import your context (2026-10-13, the "Onboarding" workspace): its provider rule, browsers, discovery agents, whether the
@@ -145,6 +158,8 @@ let scanner = null;
 let relaunchWanted = false;
 let store = null;
 let curius = null; // the person's Curius (./curius/curius.cjs), once the app is ready
+let curiusReads = null; // whether Curius was connected with reading on, when its status last changed
+let fileFollower = null; // the person's own files followed when they are moved or deleted (./store/file-follow.cjs), once the app is ready
 let sweeper = null;
 let searchIndexer = null; // what search reads, kept current (./store/search.cjs)
 let zoteroLibrary = null; // the Zotero library's mirror (src/main/zotero/sync.cjs), made with the Zotero sign-in
@@ -197,6 +212,9 @@ function sendToWindow(channel, payload) {
 }
 
 /** The focused window, else the one focused last: where a dialog, the menu's commands and the updater go. */
+// Quick capture (2026-11-17, ./capture/index.cjs): made once the store and the IPC are up.
+let quickCapture = null;
+
 function focusedWindow() {
   return windows ? windows.focused() : null;
 }
@@ -244,11 +262,56 @@ function runningSessionCount() {
   return manager ? manager.list().filter((entry) => entry.status === 'running').length : 0;
 }
 
+// ⌘R shows what was changed (2026-11-22, Hudson: "running eng dev is really annoying because it gets me out of the flow.
+// So if you could just find a way for me to hit Command R and then I see the new changes"). `npm run dev:real` already
+// rebuilt the window's own code as it was edited, and ⌘R loaded it; what runs in the main process (src/main, src/shared,
+// the preload) is read once, at launch, so a change there took quitting and running the command again. A dev window
+// (ENGELBART_RESTART_FILE, set by scripts/dev-real.sh) now watches those sources, and ⌘R, when any of them has changed
+// since launch, restarts the app in place: it writes that file and quits as Quit does (windows, tabs and terminals
+// recorded), and the script, seeing the file, starts Electron again, which brings them back. With nothing changed there,
+// ⌘R reloads as it always did. Nothing restarts by itself: an agent half way through an edit would restart the app onto
+// code that does not load. While terminal sessions run it asks first (they end and open again; a Claude Code or Codex
+// conversation in one resumes, but a turn it is in the middle of stops). The packaged app has none of this.
+const RESTART_FILE = !app.isPackaged && process.env.ENGELBART_RESTART_FILE ? process.env.ENGELBART_RESTART_FILE : '';
+let mainChanged = false;
+function watchMainSources() {
+  if (!RESTART_FILE) return;
+  const changed = (_event, name) => { if (!name || /\.(cjs|js|json|html|css)$/i.test(String(name))) mainChanged = true; };
+  // (ENGELBART_RESTART_WATCH: a folder watched in their place, for scripts/smoke-dev-restart.cjs, which must not be told
+  // of edits other sessions make to the real sources while it runs)
+  const targets = process.env.ENGELBART_RESTART_WATCH ? [[process.env.ENGELBART_RESTART_WATCH, { recursive: true }]]
+    : [[__dirname, { recursive: true }], [path.join(__dirname, '..', 'shared'), { recursive: true }], [path.join(__dirname, '..', 'preload.cjs'), {}]];
+  for (const [target, options] of targets) {
+    try { fs.watch(target, options, changed).on('error', () => {}); } catch { /* not there: not watched */ }
+  }
+}
+watchMainSources();
+async function reloadOrRestart(win) {
+  const { webContents: allContents } = require('electron');
+  const reload = () => { const at = allContents.getFocusedWebContents() || (win && !win.isDestroyed() ? win.webContents : null); if (at && !at.isDestroyed()) at.reload(); };
+  if (!RESTART_FILE || !mainChanged) { reload(); return; }
+  const running = runningSessionCount();
+  if (running > 0) {
+    const options = {
+      type: 'question', buttons: ['Restart', 'Reload Window Only', 'Cancel'], defaultId: 0, cancelId: 2, noLink: true,
+      message: 'Restart Engelbart to load what changed?',
+      detail: `Code that runs outside the window changed since launch. Restarting ends ${running} running terminal session${running === 1 ? '' : 's'}; they open again, and a Claude Code or Codex conversation in one resumes.`,
+    };
+    const parent = dialogWindow();
+    const result = parent ? await dialog.showMessageBox(parent, options) : await dialog.showMessageBox(options);
+    if (result.response === 1) { reload(); return; }
+    if (result.response !== 0) return;
+  }
+  try { fs.writeFileSync(RESTART_FILE, String(Date.now())); } catch (error) { console.warn(`[engelbart] not restarted: ${error.message}`); reload(); return; }
+  if (!(await requestQuit({ restart: true }))) { try { fs.rmSync(RESTART_FILE, { force: true }); } catch { /* gone */ } }
+}
+
 // `update`: Restart to Update from the ready dialog (updates.cjs), which has said already that terminal sessions end; it
 // quits without asking again (from the menu or a banner it asks, as any quit does). True once it goes on to quit; false
 // when it does not: a quit already under way, Cancel, or a shutdown that failed.
 // `relaunch`: Engelbart opens again once it has quit; only when the quit goes on.
-async function requestQuit({ update = false, relaunch = false } = {}) {
+// `restart`: ⌘R in a dev window whose main process is out of date (reloadOrRestart, below): asked there, not again here.
+async function requestQuit({ update = false, relaunch = false, restart = false } = {}) {
   if (quitPending || quitReady) { if (relaunch) relaunchWanted = true; return false; }
   quitPending = true;
   // `npm run dev:real` restarting this window (scripts/dev-real.sh, 2026-11-11) leaves a file named for this process
@@ -256,7 +319,7 @@ async function requestQuit({ update = false, relaunch = false } = {}) {
   // half a minute on this dialog, gave up, and the terminals it had read were never handed on.)
   let askedByRestart = false;
   try { const mark = path.join(require('node:os').tmpdir(), `engelbart-quit-${process.pid}`); if (fs.existsSync(mark)) { askedByRestart = true; fs.rmSync(mark, { force: true }); } } catch { askedByRestart = false; }
-  const runningCount = update || askedByRestart ? 0 : runningSessionCount();
+  const runningCount = update || askedByRestart || restart ? 0 : runningSessionCount();
   if (runningCount > 0) {
     const options = {
       type: 'warning',
@@ -476,6 +539,8 @@ function buildMenu() {
       submenu: [
         // On the workspace the focused window shows, else on the projects screen.
         { label: 'New Window', accelerator: 'CmdOrCtrl+Shift+N', click: () => newWindow(focusedWindow()) },
+        // The bar a global shortcut opens from any app (Settings › Keyboard shortcuts says which; ⌘ twice unless changed).
+        ...(isMac ? [{ label: 'Quick Capture', click: () => { if (quickCapture) void quickCapture.open(); } }] : []),
         { type: 'separator' },
         { label: 'Reveal Engelbart Folder', click: () => electronShell.showItemInFolder(store ? store.layout.root : app.getPath('home')) },
         ...(isMac ? [] : [{ label: 'Set Up Tools…', click: setUpTools }]),
@@ -504,7 +569,8 @@ function buildMenu() {
     {
       label: 'View',
       submenu: [
-        { role: 'reload' },
+        // (a dev window: ⌘R restarts the app when the main process's code changed, else reloads as the role does)
+        RESTART_FILE ? { label: 'Reload', accelerator: 'CmdOrCtrl+R', click: (_item, win) => { void reloadOrRestart(win); } } : { role: 'reload' },
         { role: 'toggleDevTools' },
         { type: 'separator' },
         // Every prompt, input, output and context of onboarding's agents, and the dispatching around them (2026-10-13).
@@ -701,13 +767,22 @@ if (!hasSingleInstanceLock) {
     // downloaded in the background with the Stage's cookies (a paper behind a sign-in comes too). A page row added while
     // the app is open is checked straight away (`again`: store.recheck). ENGELBART_WEB_PDFS=off disables it (scripted runs).
     let changedTimer = null;
-    const libraryChanged = () => { clearTimeout(changedTimer); changedTimer = setTimeout(() => sendToWindow('engelbart:library-changed', {}), 400); if (searchIndexer) searchIndexer.soon(); };
+    const libraryChanged = () => { clearTimeout(changedTimer); changedTimer = setTimeout(() => sendToWindow('engelbart:library-changed', {}), 400); if (searchIndexer) searchIndexer.soon(); if (fileFollower) fileFollower.soon(); };
     // A pdf just came into the library (added from disk, saved from the web, or a page row that became one): its text
     // is read for search within seconds (the sweeper's text pass), not at the next beat.
     const pdfAdded = () => { if (sweeper) sweeper.sweepSoon(); };
     const fetchPdf = async (url) => readPdfResponse(await electronSession.fromPartition(BROWSER_PARTITION).fetch(url, { signal: AbortSignal.timeout(120000) }));
-    const afterOpen = process.env.ENGELBART_WEB_PDFS === 'off' ? null
-      : (ctx, { again = false } = {}) => checkWebPdfs(ctx, { fetchPdf, inspectPdf, onChange: () => { libraryChanged(); pdfAdded(); }, log: (line) => console.warn(`[engelbart] ${line}`), again });
+    // YouTube pages kept as copies before 2026-11-21 become their addresses again, first (store/live-pages.cjs): what
+    // is on disk only, whatever ENGELBART_WEB_PDFS says; their titles are asked for only where the pdf check runs.
+    const scripted = process.env.ENGELBART_WEB_PDFS === 'off';
+    const describeLive = scripted ? null : createDescriber({ fetch: pageFetch });
+    const afterOpen = async (ctx, { again = false } = {}) => {
+      const log = (line) => console.warn(`[engelbart] ${line}`);
+      // A row the table holds twice, and rows that are the same thing twice (2026-11-22, Hudson: "fix these duplicates"): store/duplicate-rows.cjs.
+      try { await require('./store/duplicate-rows.cjs').settleDuplicateRows(ctx, { onChange: libraryChanged, log }); } catch (error) { log(`duplicate rows: ${error && error.message ? error.message : error}`); }
+      try { await settleLivePages(ctx, { describe: describeLive, onChange: libraryChanged, log }); } catch (error) { log(`live pages: ${error && error.message ? error.message : error}`); }
+      if (!scripted) await checkWebPdfs(ctx, { fetchPdf, inspectPdf, onChange: () => { libraryChanged(); pdfAdded(); }, log, again });
+    };
     // Test mode only in a developer's copy: run from a checkout, or packaged by `npm run relaunch` (./developer.cjs).
     const developer = hasTestMode({ packaged: app.isPackaged, distDir: DIST, env: process.env });
     store = createStore({ homeDir, rootDir: process.env.ENGELBART_ROOT_DIR || null, fixturesDir: FIXTURES, inspectPdf, pdfTitle, afterOpen, testMode: developer, zotero: () => zoteroLibrary });
@@ -880,6 +955,7 @@ if (!hasSingleInstanceLock) {
           getWindow: () => ctx.win,
           send,
           appName: app.getName(),
+          nextShortcut: () => (quickCapture ? quickCapture.binds().next : null),
           fileRoot: () => homeDir,
           onLayerChange: () => postItViews.raise(),
           partition: BROWSER_PARTITION,
@@ -914,6 +990,10 @@ if (!hasSingleInstanceLock) {
           },
           // A page's web highlights (MATH-54 build 2) and boxes (MATH-70): its ink as the library keeps it, the "web" list
           // in it; a box's pictures go and come back with it.
+          // what Curius has on a page from other people (2026-11-22, curius.cjs network): drawn under the page's own marks
+          pageTheirs: async (url) => { const net = curius ? await curius.network(url) : null; return net ? net.highlights : []; },
+          // a person's Curius profile kept in the library, from the faces on a highlight (views.cjs theirsAct): a link, named for them
+          saveLink: async (url, name) => { const row = await library.addItem(await store.context(), url, { name: name || null }); try { libraryChanged(); } catch { /* told at the next change */ } return row; },
           pageMarks: {
             // Each change also goes to Curius when it is connected and the page is not switched off (curius/curius.cjs):
             // after the mark is kept here, in the background, never holding the page.
@@ -1304,7 +1384,7 @@ if (!hasSingleInstanceLock) {
         ready: () => zoteroLibrary.autoSync(),
       },
       github: { status: () => github.status(), repos: (options) => github.repos(options), connect: () => github.connect() },
-      deps: { describe: createDescriber(), identifyRepo: createRepoIdentifier({ auth: github.authHeaders }), inspectPdf, onAdded: libraryChanged, onPdf: pdfAdded },
+      deps: { describe: createDescriber({ fetch: pageFetch }), identifyRepo: createRepoIdentifier({ auth: github.authHeaders }), inspectPdf, onAdded: libraryChanged, onPdf: pdfAdded },
       notify: (snapshot) => sendToWindow('engelbart:connect', snapshot),
       // What came in joined the Welcome workspace (connect/session.cjs placeRows): its sidebar reads it again.
       placed: (projectId) => sendToWindow('engelbart:project-changed', { projectId }),
@@ -1357,7 +1437,7 @@ if (!hasSingleInstanceLock) {
       zoteroRoot: () => (zotero.status().connected ? zoteroLibrary.root() : null),
       github: { status: () => github.status(), repos: (options) => github.repos(options) },
       connectors,
-      deps: { describe: createDescriber(), identifyRepo: createRepoIdentifier({ auth: github.authHeaders }), inspectPdf, onAdded: libraryChanged, onPdf: pdfAdded },
+      deps: { describe: createDescriber({ fetch: pageFetch }), identifyRepo: createRepoIdentifier({ auth: github.authHeaders }), inspectPdf, onAdded: libraryChanged, onPdf: pdfAdded },
       notify: (state) => sendToWindow('engelbart:discovery', state),
       trace,
       access: (ctx) => folderAccess.guard({ homeDir, dataRoot: ctx.dataRoot, ...(diskGranted ? { answers: Object.fromEntries(folderAccess.protectedFolders({ homeDir }).map((folder) => [folder.id, 'allowed'])) } : {}) }),
@@ -1413,7 +1493,12 @@ if (!hasSingleInstanceLock) {
         }
         return pages;
       },
-      onChange: (status) => sendToWindow('engelbart:curius', status),
+      onChange: (status) => {
+        sendToWindow('engelbart:curius', status);
+        // reading switched on or off, or connected or not: every open page asks again what Curius has on it
+        const reads = status && status.connected && status.read ? (status.everyone ? 'everyone' : 'followed') : '';
+        if (reads !== curiusReads) { curiusReads = reads; for (const ctx of windows.all()) if (ctx.browserViews && ctx.browserViews.theirsChanged) ctx.browserViews.theirsChanged(); }
+      },
       log: (...args) => console.warn(...args),
     });
     // A checkout started by `npm run dev:real` (ENGELBART_OWN_COOKIES=1) takes the installed app's Stage sign-ins, once
@@ -1426,7 +1511,22 @@ if (!hasSingleInstanceLock) {
     }
     // what Curius was not sent before (a call that failed, a launch without the network) goes a while after launch
     setTimeout(() => { if (curius) void curius.sweep().catch(() => {}); }, 20000).unref();
-    registerEngelbartIpc({
+    // A file of the person's own that was moved is followed to where it is now, and one that was deleted leaves the
+    // library (2026-11-22, ./store/file-follow.cjs): a pass a little after launch, every two minutes, and soon after the
+    // library changes. A row with ink on it is never taken out. ENGELBART_FILE_FOLLOW=off: none.
+    if (process.env.ENGELBART_FILE_FOLLOW !== 'off' && process.platform === 'darwin') {
+      const inked = async (row) => {
+        const file = library.inkFileOf(await store.context(), row);
+        if (!file) return false;
+        try { return Object.values(JSON.parse(fs.readFileSync(file, 'utf8'))).some((list) => Array.isArray(list) && list.length > 0); } catch { return true; }
+      };
+      fileFollower = require('./store/file-follow.cjs').createFileFollower({
+        context: () => store.context(),
+        options: { hasInk: inked, onChange: () => libraryChanged(), log: (line) => console.warn(`[engelbart] ${line}`) },
+      });
+      setTimeout(() => { if (fileFollower) fileFollower.start(); }, 6000).unref();
+    }
+    const docs = registerEngelbartIpc({
       // Settings › Appearance: what is kept, and a switch of it, which every window takes at once.
       appearance: {
         read: () => ({ dark: appearanceDark }),
@@ -1438,7 +1538,7 @@ if (!hasSingleInstanceLock) {
       // whose browser is its own) the sign-ins copied into Engelbart's browser. A packaged copy's browser is left alone: it
       // may be the one the person works in.
       // A source's annotation style changed (2026-11-11): every window's open pages give their next marks the new one.
-      annotationSettingsChanged: () => { for (const ctx of windows.all()) if (ctx.browserViews) void ctx.browserViews.styleChanged().catch(() => {}); },
+      annotationSettingsChanged: () => { for (const ctx of windows.all()) if (ctx.browserViews) { void ctx.browserViews.styleChanged().catch(() => {}); if (ctx.browserViews.theirsChanged) ctx.browserViews.theirsChanged(); } }, // (a page's Curius switch too)
       afterTestReset: async () => {
         try { if (webSignIn && webSignIn.forget) webSignIn.forget(); } catch { /* nothing kept */ }
         if (toolsFake && toolsFake.reset) { toolsFake.reset(); try { await tools.check(); } catch { /* checked again later */ } }
@@ -1467,7 +1567,8 @@ if (!hasSingleInstanceLock) {
       // Several windows: which one called, an answer to it alone, and what it saved told to every other.
       windowHandler,
       reply: (ctx, channel, payload) => windows.deliver(ctx, channel, payload),
-      announce: (channel, payload, options) => windows.broadcast(channel, payload, options),
+      // (a change to the library made from a window: its files are written down soon, so one added and then moved is followed)
+      announce: (channel, payload, options) => { if (channel === 'engelbart:library-changed' && fileFollower) fileFollower.soon(); return windows.broadcast(channel, payload, options); },
       store,
       beforeContextChange: () => Promise.all(windows.all().map((ctx) => ctx.postItViews.activate(null))),
       openExternal: async (value) => {
@@ -1543,6 +1644,82 @@ if (!hasSingleInstanceLock) {
       ctx.agentReveal = null;
       return held;
     }));
+    // A place shown (2026-10-12, the Agent Viewer's row; 2026-11-17, quick capture's question, its note and what it
+    // found): the window on the place's project comes to the front, else the focused one (which opens the project;
+    // App.jsx), and is told where. It is also kept on the window, for a Workspace that mounts after the event went by
+    // (agentMap:take-reveal).
+    const revealPlace = (target) => {
+      const ctx = windows.showing(target.place.projectId) || focusedWindow() || openWindow();
+      if (!ctx || ctx.win.isDestroyed()) return false;
+      ctx.agentReveal = target;
+      if (ctx.win.isMinimized()) ctx.win.restore();
+      ctx.win.show();
+      app.focus({ steal: true }); // asked from the capture bar, another app is in front
+      ctx.win.focus();
+      windows.send(ctx, 'engelbart:agent-reveal', target);
+      return true;
+    };
+    // Quick capture: the bar, its shortcut and the helper that watches for it. Its documents are changed through the
+    // IPC's own save queue (docs), so a window that has today's note open sees an entry arrive.
+    quickCapture = createQuickCapture({
+      app, BrowserWindow, screen, globalShortcut, ipcMain, shell: electronShell, clipboard,
+      homeRoot: store.layout.root,
+      appRoot: path.join(__dirname, '../..'),
+      context: () => store.context(),
+      projects, library, search: { searchLibrary },
+      docs,
+      reveal: revealPlace,
+      focusedPlace: () => { const ctx = focusedWindow(); return ctx && ctx.place ? ctx.place : null; },
+      // What the window in front is doing, said by its own page (screens/Workspace.jsx captureState): the document in
+      // front, what the Stage shows, the text selected. A web page on the Stage is a view of its own, so its selection
+      // is asked of that view. Null when the window does not answer in time.
+      ownState: async () => {
+        const ctx = focusedWindow();
+        if (!ctx || !ctx.win || ctx.win.isDestroyed()) return null;
+        const within = (work, ms) => Promise.race([Promise.resolve().then(work).catch(() => null), new Promise((resolve) => { const timer = setTimeout(() => resolve(null), ms); if (timer.unref) timer.unref(); })]);
+        const state = await within(() => ctx.win.webContents.executeJavaScript('typeof window.__engelbartCaptureState === "function" ? window.__engelbartCaptureState() : null', false), 400);
+        if (!state || typeof state !== 'object') return null;
+        if (!state.selection && state.stage && state.stage.kind === 'web' && state.stage.tab && ctx.browserViews && ctx.browserViews.has(state.stage.tab)) {
+          const picked = await within(() => ctx.browserViews.pageSelection(state.stage.tab), 400);
+          const exact = picked && picked.quote && typeof picked.quote.exact === 'string' ? picked.quote.exact.trim() : '';
+          if (exact) return { ...state, selection: exact, selectionIn: 'stage' };
+        }
+        return state;
+      },
+      // The step a plain question starts on ("Sonnet · high", or Codex's own), for the bar's "Asking Bart" line.
+      // The step a question from the bar starts on: Sonnet at high or Codex's counterpart, whatever was picked last in a
+      // document (bart/in-force.cjs forAnnotation, as a question from an annotation).
+      chatStep: () => { try { const step = readQuestion('a question', forAnnotation(readModels('bart'))).steps[0]; return step ? `${step.name} · ${String(EFFORT_LABELS[step.effort] || step.effort).toLowerCase()}` : ''; } catch { return ''; } },
+      bart: () => bart,
+      nameChat: () => nameChat,
+      // ⌘S on a pdf brings the highlights already made on it: the ones in the file, and Google Scholar's reader's
+      // (capture/highlights.cjs). Read here, in Electron: its V8 reads what Chrome's wrote, a plain Node's does not.
+      importHighlights,
+      // Whether what was typed is a question or a thing to keep (capture/classify.cjs): Haiku or Luna at medium.
+      classify: process.env.ENGELBART_BART_FAKE === '1'
+        ? createFakeClassifier({ readModels: () => readModels('capture') })
+        : createClassifier({ readModels: () => readModels('capture'), runDirectory: path.join(app.getPath('userData'), 'capture-runs'), codexHome: path.join(app.getPath('userData'), 'codex-home-capture'), tools, log: (line) => console.error(`[engelbart] ${line}`) }),
+      broadcast: (channel, payload) => (windows ? windows.broadcast(channel, payload) : false),
+      trustedHandler,
+      // A hidden run (the smokes) registers no shortcut and shows no bar; ENGELBART_CAPTURE_SHOW=1 shows the bar alone
+      // (scripts/smoke-capture.cjs, for a picture of it over the desktop).
+      headless: process.env.ENGELBART_HEADLESS === '1' && process.env.ENGELBART_CAPTURE_SHOW !== '1',
+      register: process.env.ENGELBART_HEADLESS !== '1',
+      log: (line) => console.error(`[engelbart] ${line}`),
+    });
+    quickCapture.start();
+    app.on('will-quit', () => { globalShortcut.unregisterAll(); quickCapture.stop(); });
+    // The daily note (./store/daily.cjs), made as a journal's day is: now, a little past each UTC midnight (its name is
+    // the UTC date) and when the computer wakes.
+    let dailyTimer = null;
+    const dailyNow = async () => {
+      try { const { made } = await ensureDaily(await store.context()); if (made && windows) windows.broadcast('engelbart:library-changed', {}); } catch (error) { console.error(`[engelbart] daily note: ${error && error.message ? error.message : error}`); }
+      if (dailyTimer) clearTimeout(dailyTimer);
+      dailyTimer = setTimeout(dailyNow, msToNextUtcDay());
+      if (dailyTimer.unref) dailyTimer.unref();
+    };
+    void dailyNow();
+    powerMonitor.on('resume', () => { void dailyNow(); });
     registerAgentMapIpc({
       ipcMain,
       trustedHandler,
@@ -1557,19 +1734,7 @@ if (!hasSingleInstanceLock) {
         runLog,
         chat: askChat({ readModels: () => readModels('bart'), runDirectory: path.join(app.getPath('userData'), 'benchmark-runs'), codexHome: path.join(app.getPath('userData'), 'codex-home-benchmark'), tools, ...(process.env.ENGELBART_BART_FAKE === '1' ? { makeBart: createFakeBart } : {}) }),
       }) : null,
-      // A row clicked (2026-10-12): the window on the ask's project comes to the front, else the focused one (which opens
-      // the project; App.jsx), and is told where. It is also kept on the window, for a Workspace that mounts after the
-      // event went by (agentMap:take-reveal).
-      reveal: (target) => {
-        const ctx = windows.showing(target.place.projectId) || focusedWindow() || openWindow();
-        if (!ctx || ctx.win.isDestroyed()) return false;
-        ctx.agentReveal = target;
-        if (ctx.win.isMinimized()) ctx.win.restore();
-        ctx.win.show();
-        ctx.win.focus();
-        windows.send(ctx, 'engelbart:agent-reveal', target);
-        return true;
-      },
+      reveal: revealPlace, // a row clicked
       // The map's export: a page of its own, saved where the person picks.
       saveFile: async (text, name) => {
         const parent = agentMap.window();

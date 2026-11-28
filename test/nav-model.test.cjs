@@ -108,3 +108,27 @@ test('wsLabel: a workspace tab shows its own name, no longer than "Workspace" (M
   assert.equal(wsLabel('Big new plan'), 'Big new\u2026', 'no space before the ellipsis');
   assert.equal(wsLabel(''), 'Workspace');
 });
+
+test('⌘J has three places while the project has three: the ones worked in, then its others by when each last changed (2026-11-22)', async () => {
+  const { atLeast, flatWorkspaces, nextPlace } = await load();
+  const roots = [
+    { id: 'a', name: 'Alpha', edited: '2026-11-01T10:00:00.000Z', children: [{ id: 'c', name: 'Gamma', edited: '2026-11-20T10:00:00.000Z', children: [] }] },
+    { id: 'b', name: 'Beta', edited: '2026-11-10T10:00:00.000Z', children: [] },
+    { id: 'd', name: 'Delta', edited: null, children: [] },
+  ];
+  const places = flatWorkspaces(roots);
+  assert.deepEqual(places.map((p) => [p.id, p.edited]), [['a', '2026-11-01T10:00:00.000Z'], ['c', '2026-11-20T10:00:00.000Z'], ['b', '2026-11-10T10:00:00.000Z'], ['d', null]]);
+  const about = { projectId: P, projectName: 'Proj' };
+  const none = atLeast([], places, about);
+  assert.deepEqual(none.map((e) => e.workspaceId), ['c', 'b', 'a'], 'none worked in: the three changed last');
+  assert.deepEqual([none[0].projectId, none[0].name, none[0].path, none[0].projectName, none[0].at], [P, 'Gamma', 'Alpha/Gamma', 'Proj', '2026-11-20T10:00:00.000Z']);
+  const one = atLeast([place('d', '2026-11-22T09:00:00.000Z')], places, about);
+  assert.deepEqual(one.map((e) => e.workspaceId), ['d', 'c', 'b'], 'the one worked in first, then two more');
+  const three = [place('a', '3'), place('b', '2'), place('d', '1')];
+  assert.equal(atLeast(three, places, about), three, 'three worked in: as they are');
+  assert.deepEqual(atLeast([], places.slice(0, 2), about).map((e) => e.workspaceId), ['c', 'a'], 'a project with two has two');
+  // ⌘J goes round them from a place that is not one of them
+  const seen = []; let at = 'd';
+  for (let press = 0; press < 4; press += 1) { at = nextPlace({ here: here(at), recent: none }).workspaceId; seen.push(at); }
+  assert.deepEqual(seen, ['c', 'b', 'a', 'c']);
+});

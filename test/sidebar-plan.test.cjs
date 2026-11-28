@@ -143,6 +143,7 @@ test('a source\'s icon is its kind\'s: note, file, picture, code for html, globe
     { type: 'website', tags: [] }, { type: 'folder', tags: [] }, { type: 'pdf', tags: ['paper'] }, { type: 'folder', tags: ['git'] }, { type: 'csv', tags: [] },
   ];
   assert.deepEqual(rows.map(sourceIcon), ['note', 'file', 'image', 'html', 'website', 'folder', 'pdf', 'git', 'file']);
+  assert.equal(sourceIcon({ type: 'html', tags: [], path: '/data/assets/pages/a/index.html', url: 'https://example.org/a' }), 'website', 'a page saved from the web is a website (2026-11-21)');
   assert.deepEqual(folderRows([1, 2, 3, 4, 5]), { shown: [1, 2, 3, 4, 5], more: false });
   assert.deepEqual(folderRows([1, 2, 3, 4, 5, 6]), { shown: [1, 2, 3, 4], more: true });
 });

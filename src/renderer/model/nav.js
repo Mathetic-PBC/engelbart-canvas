@@ -6,9 +6,9 @@ const same = (a, b) => !!a && !!b && a.projectId === b.projectId && a.workspaceI
 /**
  * An agent waiting for you comes first, the one that has waited longest (its workspace, once however many wait there);
  * the workspace you are in never counts. With nothing waiting, the workspaces used last take turns: the one after where
- * you are in `recent`, or its first when you are somewhere else. Going to a workspace or writing in it moves it to the
- * front, so the next row is then where you came from; a turn made by ⌘J leaves the order as it was (main/store/
- * projects.cjs recordUse `turn`), so press after press goes through all of them and round.
+ * you are in `recent`, or its first when you are somewhere else. Working in a workspace (writing in it, renaming it)
+ * moves it to the front; going to one leaves the order as it was (2026-11-22, main/store/projects.cjs recordUse), so
+ * press after press goes through all of them and round.
  * → { projectId, workspaceId, name, path, projectName, why: 'agent' | 'recent', at, waiting } | null
  */
 export function nextPlace({ here, recent = [], agents = [] }) {
@@ -49,6 +49,24 @@ export function placesToGo({ here, recent = [], agents = [] }) {
   return out;
 }
 
+/**
+ * ⌘J's places are never fewer than `keep` while the project has that many (2026-11-22, Hudson: "There should always be at
+ * least three"): the ones worked in (`recent`, this project's), then, when those are fewer, the project's others by when
+ * each last changed on disk (`places`: flatWorkspaces, with `edited`), newest first.
+ */
+export function atLeast(recent = [], places = [], { projectId, projectName = '', keep = 3 } = {}) {
+  if (recent.length >= keep) return recent;
+  const when = (iso) => Date.parse(iso || '') || 0;
+  const held = new Set(recent.map((entry) => entry.workspaceId));
+  const more = places
+    .filter((place) => place && place.id && !held.has(place.id))
+    .map((place, i) => ({ place, i }))
+    .sort((a, b) => when(b.place.edited) - when(a.place.edited) || a.i - b.i)
+    .slice(0, keep - recent.length)
+    .map(({ place }) => ({ projectId, workspaceId: place.id, name: place.name, path: [...(place.above || []), place.name].join('/'), projectName, at: place.edited || null, wrote: place.edited || null }));
+  return [...recent, ...more];
+}
+
 /** How long ago, the short way: "now", "4 min", "2 h", "3 d". */
 export function ago(iso, now = Date.now()) {
   const then = Date.parse(iso || '');
@@ -65,7 +83,7 @@ export function flatWorkspaces(roots) {
   const out = [];
   const walk = (list, above) => {
     for (const node of list || []) {
-      out.push({ id: node.id, name: node.name, above });
+      out.push({ id: node.id, name: node.name, above, edited: node.edited || null });
       walk(node.children, [...above, node.name]);
     }
   };

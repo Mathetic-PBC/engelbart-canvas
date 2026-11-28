@@ -411,9 +411,10 @@ test('the rows: each agent\'s default per provider, the default providers as a r
 test('the gear opens the settings window at Models, then Connections and Import context (was Guided setup), with Test data only in test mode', () => {
   const { PAGES } = load('ui/Settings.jsx');
   const ids = (props) => PAGES.filter((page) => !page.shown || page.shown(props)).map((page) => page.id);
-  assert.deepEqual(ids({ test: null }), ['model', 'connections', 'appearance', 'guided-setup']);
-  assert.deepEqual(ids({ test: { testMode: false } }), ['model', 'connections', 'appearance', 'guided-setup']);
-  assert.deepEqual(ids({ test: { testMode: true } }), ['model', 'connections', 'appearance', 'guided-setup', 'test-data']);
+  // Keyboard shortcuts (2026-11-17): the last of Settings' own pages.
+  assert.deepEqual(ids({ test: null }), ['model', 'connections', 'appearance', 'guided-setup', 'shortcuts']);
+  assert.deepEqual(ids({ test: { testMode: false } }), ['model', 'connections', 'appearance', 'guided-setup', 'shortcuts']);
+  assert.deepEqual(ids({ test: { testMode: true } }), ['model', 'connections', 'appearance', 'guided-setup', 'shortcuts', 'test-data']);
   // 2026-10-23 ("hitting Import context in the sidebar should behave how the current Start button is"): an action, no page.
   const importContext = PAGES.find((page) => page.id === 'guided-setup'); // Appearance stands before it since 2026-11-17
   assert.deepEqual([importContext.section, importContext.title, importContext.Body, typeof importContext.run], ['Settings', 'Import context', undefined, 'function']);
@@ -433,9 +434,9 @@ test('the gear opens the settings window at Models, then Connections and Import 
   assert.deepEqual([signins.section, signins.title, signins.Body, typeof signins.run], ['Settings', 'Import sign-ins', undefined, 'function']);
   try {
     Object.defineProperty(global, 'navigator', { value: { platform: 'MacIntel' }, configurable: true });
-    assert.deepEqual(ids({ test: null }), ['model', 'connections', 'appearance', 'guided-setup', 'import-signins'], 'after Import context, on a Mac');
+    assert.deepEqual(ids({ test: null }), ['model', 'connections', 'appearance', 'guided-setup', 'import-signins', 'shortcuts'], 'after Import context, on a Mac');
   } finally { Object.defineProperty(global, 'navigator', { value: { platform: 'Win32' }, configurable: true }); }
-  assert.deepEqual(ids({ test: null }), ['model', 'connections', 'appearance', 'guided-setup'], 'nowhere else: it reads a Mac\'s browsers');
+  assert.deepEqual(ids({ test: null }), ['model', 'connections', 'appearance', 'guided-setup', 'shortcuts'], 'nowhere else: it reads a Mac\'s browsers');
   const did = [];
   signins.run({ close: () => did.push('close'), signins: () => did.push('picker') });
   assert.deepEqual(did, ['close', 'picker']);
@@ -470,8 +471,9 @@ test('Escape with a page\'s "…" menu open closes the menu, not Settings; the n
 test('searching the column: title or keyword, any case, trimmed; hidden pages never match (SR-02, A1, A4)', () => {
   const { PAGES, pageMatches } = load('ui/Settings.jsx');
   const listed = (query, test = null) => PAGES.filter((page) => !page.shown || page.shown({ test })).filter((page) => pageMatches(page, query)).map((page) => page.id);
-  assert.deepEqual(listed(''), ['model', 'connections', 'appearance', 'guided-setup'], 'empty: every page');
-  assert.deepEqual(listed('   '), ['model', 'connections', 'appearance', 'guided-setup'], 'blank is empty');
+  assert.deepEqual(listed(''), ['model', 'connections', 'appearance', 'guided-setup', 'shortcuts'], 'empty: every page');
+  assert.deepEqual(listed('   '), ['model', 'connections', 'appearance', 'guided-setup', 'shortcuts'], 'blank is empty');
+  assert.deepEqual(listed('capture'), ['shortcuts'], 'Keyboard shortcuts by what one of them opens');
   assert.deepEqual(listed('onboarding'), ['guided-setup'], 'Guided setup by what it runs');
   assert.deepEqual(listed('conn'), ['connections'], 'the title');
   assert.deepEqual(listed('zot'), ['connections'], 'a keyword');
@@ -495,7 +497,7 @@ test('the column: the search field first, headings only over pages listed, "No r
   assert.match(all, /<input type="text" aria-label="Search settings" data-settings-search="1" placeholder="Search…"/);
   assert.ok(!/autofocus/i.test(all), 'not focused on open');
   assert.ok(all.indexOf('data-settings-search') < all.indexOf('>Settings<'), 'above the first heading');
-  assert.deepEqual(items(all), ['model', 'connections', 'appearance', 'guided-setup', 'import-signins', 'test-data']);
+  assert.deepEqual(items(all), ['model', 'connections', 'appearance', 'guided-setup', 'import-signins', 'shortcuts', 'test-data']);
   assert.ok(all.includes('>Settings<') && all.includes('>Developer<'));
   assert.match(all, /<div style="display:flex;flex-direction:column;gap:2px"><button/, 'a 2px gap between items');
   assert.ok(all.includes('margin:16px 0 4px'), 'a later heading keeps its 16px');

@@ -227,6 +227,62 @@ export function passageOf(marks, mark) {
   return parts.sort((a, b) => a.page - b.page || a.y - b.y || a.i - b.i).map((p) => p.text.trim()).filter(Boolean).join('\n');
 }
 
+/* ------------------------------------------------------------- ← → through the person's marks (2026-11-22) */
+// Hudson: "I should be able to easily navigate using my left and right arrows to next annotations, basically, that I've
+// made or notes that I've made". Suggested sections are no marks (CSS highlights over the text), so they are never here.
+
+/**
+ * The person's marks in reading order: by page, then down the page (a highlight's topmost band, a note typed on the page
+ * at its `pos`, else its `y`), then across it. A note typed on the page with nothing in it yet is left out (it is not
+ * kept, canvas.js keptMarks). `marks`: { [page]: Mark[] }, page units. → [{ page, id, group, y, x }]
+ */
+export function markOrder(marks) {
+  const out = [];
+  for (const [key, list] of Object.entries(marks || {})) {
+    const page = Number(key);
+    if (!Number.isFinite(page)) continue;
+    (list || []).forEach((m, i) => {
+      if (!m || !m.id) return;
+      const rects = Array.isArray(m.rects) ? m.rects.filter((r) => r && Number.isFinite(Number(r.y))) : [];
+      if (!rects.length && !String(m.note || '').trim()) return;
+      let y, x;
+      if (rects.length) {
+        const top = rects.reduce((a, r) => (Number(r.y) < Number(a.y) || (Number(r.y) === Number(a.y) && Number(r.x) < Number(a.x)) ? r : a));
+        y = Number(top.y); x = Number(top.x) || 0;
+      } else {
+        const pos = m.pos && Number.isFinite(Number(m.pos.y)) ? m.pos : null;
+        y = pos ? Number(pos.y) : Number(m.y) || 0; x = pos ? Number(pos.x) || 0 : 0;
+      }
+      out.push({ page, id: m.id, group: m.group || null, y, x, i });
+    });
+  }
+  return out.sort((a, b) => a.page - b.page || a.y - b.y || a.x - b.x || a.i - b.i).map(({ i, ...rest }) => rest);
+}
+
+/**
+ * Where ← (dir −1) or → (dir 1) goes in `order` (markOrder): the mark before or after `focusId`, passing over the other
+ * parts of its selection across pages (same `group`); with none in focus, from `from` ({ page, y }: the top of what is in
+ * view, page units), → the first mark at or below it and ← the last one above it. null at either end (no wrapping), or
+ * with no marks. → the entry of order, or null.
+ */
+export function stepMark(order, { focusId = null, dir = 1, from = null } = {}) {
+  const list = Array.isArray(order) ? order : [];
+  if (!list.length) return null;
+  // A selection across pages is gone to at its first part, from either side.
+  const head = (o) => (o && o.group ? list.find((x) => x.group === o.group) : o) || null;
+  const at = focusId ? list.findIndex((o) => o.id === focusId) : -1;
+  if (at >= 0) {
+    const group = list[at].group;
+    for (let i = at + dir; i >= 0 && i < list.length; i += dir) if (!group || list[i].group !== group) return head(list[i]);
+    return null;
+  }
+  const page = from ? Number(from.page) || 0 : 0, y = from ? Number(from.y) || 0 : 0;
+  const below = (o) => o.page > page || (o.page === page && o.y >= y);
+  if (dir > 0) return list.find(below) || null;
+  for (let i = list.length - 1; i >= 0; i -= 1) if (!below(list[i])) return head(list[i]);
+  return null;
+}
+
 // How far a note may be pushed down its own margin before the other one is tried: the other margin is a last resort
 // (2026-10-06; it was 12, and a note crossed the page for a neighbour's few lines).
 export const NOTE_SLACK = 200;

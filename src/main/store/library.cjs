@@ -14,13 +14,14 @@ const { randomUUID, createHash } = require('node:crypto');
 const { fileURLToPath, pathToFileURL } = require('node:url');
 const { DIR_MODE } = require('./home.cjs');
 const projects = require('./projects.cjs');
-const { LIBRARY_TAGS } = require('./db.cjs');
+const { LIBRARY_TAGS, NAME_MOST } = require('./db.cjs');
 const { CHAT_APPS, categoryOfApp } = require('../../shared/connect-sources.cjs');
 const { reading } = require('../stage/files.cjs');
 const { readHtmlMeta } = require('./page-meta.cjs');
 const { WEB, withAsk } = require('../../shared/mark-answers.cjs');
 const { CROP_RE, cropNumber, cropsOf, nextCropName, isBox } = require('../browser/boxes.cjs');
 const { addressKey, isPreviewAddress } = require('../../shared/address-key.cjs');
+const { isLivePage, liveTitle } = require('../../shared/live-page.cjs');
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const MAX_PDF_BYTES = 200 * 1024 * 1024;
@@ -297,7 +298,7 @@ async function readWebMark(ctx, where, markId) {
 // 2026-11-11 (notes drawn in the page, browser/page-preload.cjs): a highlight's note moved by hand (`pos`, { x, y } from
 // its passage's first line, null for its own place) and resized (`w`, CSS px). `deleteAsk` (an answer's id) marks that
 // answer deleted, inside the same turn as the write, so an answer landing meanwhile is never lost.
-const PATCHABLE = ['note', 'box', 'text', 'pos', 'w'];
+const PATCHABLE = ['note', 'box', 'text', 'pos', 'w', 'h']; // `h` (2026-11-22): a note's own height, sized by its corner
 
 /**
  * Mark `markId` of web page `url` with `patch` ({ note, box, text }: what PATCHABLE allows) put on it, and for a box
@@ -800,8 +801,10 @@ async function addItem(ctx, input, { describe, identifyRepo, inspectPdf, name: g
   if (describe && page) {
     try { about = await describe(found); } catch { about = null; }
   }
-  const title = about && typeof about.title === 'string' ? about.title.replace(/\s+/g, ' ').trim().slice(0, 200) : '';
-  const named = typeof given === 'string' ? given.replace(/\s+/g, ' ').trim().slice(0, 200) : '';
+  // a page that plays is named by its title without what YouTube puts around it (shared/live-page.cjs)
+  const live = page && isLivePage(found.url), asName = (value) => (live ? liveTitle(value) : value);
+  const title = about && typeof about.title === 'string' ? asName(about.title.replace(/\s+/g, ' ').trim()).slice(0, NAME_MOST) : '';
+  const named = typeof given === 'string' ? asName(given.replace(/\s+/g, ' ').trim()).slice(0, NAME_MOST) : '';
   // Everything but a pdf is fully categorized by the resolver; a pdf is once it has been read.
   let row = await ctx.libraryDb.insert({ id: randomUUID(), name: named || (page && title ? title : found.name), type: found.type, tags: found.tags, path: found.path || null, url: found.url || null, folder_path: found.folder_path || null, project_id: null, github_id: found.github_id || null, categorized: found.type === 'pdf' ? null : CATEGORY_RULES, ...aboutRow(knows, { source: sourceOfFound(found), category: tagged(found, 'git') ? 'repo' : null }) });
   if (inspectPdf && row.type === 'pdf') {
@@ -847,7 +850,7 @@ async function addPdfCopy(ctx, input, bytes, { inspectPdf, name: given = null, a
   const file = writePdfCopy(ctx, id, bytes);
   let fromAddress = '';
   try { fromAddress = decodeURIComponent(new URL(input.trim()).pathname.split('/').pop() || '').replace(/\.pdf$/i, ''); } catch { fromAddress = ''; }
-  const named = typeof given === 'string' ? given.replace(/\s+/g, ' ').trim().slice(0, 200) : '';
+  const named = typeof given === 'string' ? given.replace(/\s+/g, ' ').trim().slice(0, NAME_MOST) : '';
   let row;
   try {
     row = await ctx.libraryDb.insert({ id, name: named || fromAddress.slice(0, 200) || found.name, type: 'pdf', tags: found.tags, path: file, url: found.url, folder_path: null, project_id: null, github_id: null, categorized: null, ...aboutRow(about, { source: 'web' }) });
@@ -876,6 +879,7 @@ async function addPageCopy(ctx, input, save, { name: given = null, about = null 
   if (typeof input !== 'string' || !/^https?:\/\//i.test(input.trim())) throw new TypeError('Only a page from the web is saved as a copy');
   const found = resolveAddition(input, { homeDir: ctx.homeDir });
   if (!plainPage(found)) throw new TypeError('Only a plain web page is saved as a copy');
+  if (isLivePage(found.url)) throw new TypeError('A page that plays is saved as its address'); // (addItem; shared/live-page.cjs)
   const same = sameAs(await ctx.libraryDb.list(), found);
   if (same) throw alreadyThere(same);
   const id = randomUUID();
@@ -890,7 +894,7 @@ async function addPageCopy(ctx, input, save, { name: given = null, about = null 
     const saved = await save(dir);
     if (!saved || addressKey(saved.url) !== addressKey(found.url)) throw new Error('The page changed before it was saved. Save it again.');
     if (!fileThere(file)) throw new Error('The page was not saved');
-    const clean = (value) => (typeof value === 'string' ? value.replace(/\s+/g, ' ').trim().slice(0, 200) : '');
+    const clean = (value) => (typeof value === 'string' ? value.replace(/\s+/g, ' ').trim().slice(0, NAME_MOST) : ''); // the whole title (db.cjs NAME_MOST)
     row = await ctx.libraryDb.insert({ id, name: clean(given) || clean(saved.title) || found.name, type: 'html', tags: [], path: file, url: found.url, folder_path: null, project_id: null, github_id: null, categorized: CATEGORY_RULES, ...aboutRow(about, { source: 'web' }) });
   } catch (error) {
     fs.rmSync(dir, { recursive: true, force: true });
@@ -904,19 +908,43 @@ async function addPageCopy(ctx, input, save, { name: given = null, about = null 
   return summary ? ctx.libraryDb.setSummary(id, summary, new Date()) : row;
 }
 
+// An import run again brought the same note in again (2026-11-22, Hudson: "fix these duplicates": "08-21-2026" twice, one
+// Obsidian note imported on 10-17 and again on 10-23, the same bytes in two folders): a copy of the library's own
+// (<data root>/assets/md/<id>/) by the same name whose file holds exactly `text`, and every picture `pictures` names,
+// is the row an import asks for. Only the file is compared: a copy edited since is not the same. → the row, or null
+async function sameMarkdownCopy(ctx, base, title, text, pictures) {
+  const wanted = Buffer.from(text, 'utf8');
+  for (const row of await ctx.libraryDb.list()) {
+    if (row.type !== 'md' || row.name !== title || !row.path || (row.tags || []).includes('note')) continue;
+    const dir = path.dirname(row.path);
+    if (path.dirname(dir) !== base || path.basename(dir) !== row.id) continue;
+    let held;
+    try { held = fs.readFileSync(row.path); } catch { continue; }
+    if (!held.equals(wanted)) continue;
+    if (pictures.every((picture) => fs.existsSync(path.join(dir, path.basename(picture.name))))) return row;
+  }
+  return null;
+}
+
 /**
  * A Markdown text kept as a file of the library's own (2026-10-08, Connect your library: "save the imported content not as
  * notes but as md files ... saved as files in the engelbart assets folder"): <data root>/assets/md/<id>/<name>.md, its
  * pictures beside it, and a row of type `md` with no `note` tag and no project. `pictures` [{ file, name }] are copied in
  * as `name` (the text links them by that name). `about`: what the import knows of it (aboutRow); its name was given, so
- * the title rules leave it as it is. A row that cannot be written leaves no folder. → the row
+ * the title rules leave it as it is. A row that cannot be written leaves no folder. `reuse` (an import's, connect/notes.cjs
+ * writeFile): a copy of the library's own by the same name, with the same text and every picture named, is that row, and
+ * nothing is written. → the row
  */
-async function addMarkdownCopy(ctx, { name, text, pictures = [], about = null } = {}) {
+async function addMarkdownCopy(ctx, { name, text, pictures = [], about = null, reuse = false } = {}) {
   const title = String(name == null ? '' : name).replace(/[\x00-\x1f\x7f]/g, '').replace(/\s+/g, ' ').trim().slice(0, 200) || 'Untitled';
   const stem = title.replace(/[/\\:]/g, '-').replace(/^\.+/, '').trim() || 'Untitled';
-  const id = randomUUID();
   const base = path.join(ctx.dataRoot, 'assets', 'md');
   fs.mkdirSync(base, { recursive: true, mode: DIR_MODE });
+  if (reuse) {
+    const same = await sameMarkdownCopy(ctx, fs.realpathSync(base), title, String(text == null ? '' : text), pictures);
+    if (same) return same;
+  }
+  const id = randomUUID();
   // by its real path, as the resolver gives a file: the copy open in the Stage is found as this row
   const dir = path.join(fs.realpathSync(base), id);
   fs.mkdirSync(dir, { mode: DIR_MODE });

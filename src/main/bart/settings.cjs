@@ -8,6 +8,7 @@
 //   @brainstorm  brainstorm.providers.<p>
 //   @discover    discover.providers.<p>.standard (quick and deep under the panel's Advanced)
 //   Build        build.providers.<p>.default, which a post-it's quick task starts on too
+//   capture      capture.providers.<p>, the step that reads what is typed into the quick capture bar (2026-11-18)
 // The last action wins: setting @bart's default provider forgets @bart's last pick by hand, and setting its default on a
 // provider forgets that pick when it is on that provider; Build's do the same to Build's pick and the quick task's
 // (./choices.cjs). A pick by hand after that is kept as before, and wins until the next save.
@@ -21,7 +22,7 @@ const { TOOL_OF } = require('../tools/requirements.cjs');
 
 // What a save may name: the two default providers, then per agent { <provider>: { model, effort } } (@discover's
 // { <provider>: { quick?, standard?, deep? } }).
-const PATCH_KEYS = Object.freeze(['provider', 'buildProvider', 'bart', 'brainstorm', 'discover', 'build']);
+const PATCH_KEYS = Object.freeze(['provider', 'buildProvider', 'bart', 'brainstorm', 'discover', 'build', 'capture']);
 
 const isObject = (value) => !!value && typeof value === 'object' && !Array.isArray(value);
 
@@ -127,6 +128,9 @@ function changesOf(current, patch) {
       if (!MODES.includes(mode)) throw new TypeError(`@discover's level must be one of ${MODES.join(', ')}`);
       change(['discover', 'providers', provider, mode], stepOf(current.providers[provider], value, `@discover ${mode} on ${provider}`), current.discover.providers[provider][mode]);
     }
+  }
+  for (const [provider, value] of eachProvider(current, patch.capture, 'Quick capture')) {
+    change(['capture', 'providers', provider], stepOf(current.providers[provider], value, `Quick capture on ${provider}`), current.capture.providers[provider]);
   }
   for (const [provider, value] of eachProvider(current, patch.build, 'Build')) {
     const entry = current.build.providers[provider];

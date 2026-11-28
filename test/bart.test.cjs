@@ -2162,7 +2162,8 @@ test('`@bart --haiku --low x` picks Haiku at low on Claude Code; a question afte
 });
 
 test('a models file left as 2026-10-06 wrote it gains Haiku and low, with a base and without; Claude Code efforts the person edited stay theirs (2026-10-12)', () => {
-  const shipped = JSON.parse(JSON.stringify(PAST_DEFAULT_MODELS.at(-1)));
+  // the last but one: since 2026-11-18 the last is the file as 2026-10-12 wrote it, before quick capture's step
+  const shipped = JSON.parse(JSON.stringify(PAST_DEFAULT_MODELS.at(-2)));
   assert.deepEqual([Object.keys(shipped.providers.anthropic.models), shipped.providers.anthropic.efforts, shipped.providers.openai.efforts, !!shipped.brainstorm], [['sonnet', 'opus', 'fable'], ['medium', 'high', 'xhigh', 'max'], ['medium', 'high', 'xhigh', 'ultra'], true], 'the 10-06 shape');
   for (const withBase of [true, false]) {
     const how = withBase ? 'with a base' : 'without one';

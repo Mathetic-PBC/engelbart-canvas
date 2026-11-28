@@ -17,6 +17,7 @@ import { shownProviders, defaultProvider, defaultStep, patchOf } from '../model/
 import { ConnectionsPage, TOOL_CONNECTIONS, TOOL_NAME } from '../workspace/Connections.jsx';
 import { Group, Row, BUTTON, text } from './SettingsRows.jsx';
 import { startGuidedSetup } from './GuidedSetup.jsx';
+import { ShortcutsPage } from './Shortcuts.jsx';
 
 const EASE = 'cubic-bezier(.25,.1,.25,1)';
 
@@ -88,6 +89,17 @@ export function IntelligenceLevels({ initial = null }) {
                 </Row>
               );
             })}
+            {/* Quick capture (2026-11-18): the step that reads what is typed into the bar and says whether it is a question or a thought to keep. */}
+            {settings.models.capture && (() => {
+              const step = defaultStep(settings.models, 'capture', provider);
+              const pick = (next) => api.saveSettingsModels(patchOf('capture', provider, next)).then((value) => { setSettings(value); setError(''); }, (e) => setError(errorMessage(e)));
+              return (
+                <Row label="Quick capture" data-level={`${provider}:capture`}>
+                  <Choice label={`${entry.name} quick capture model`} field="model" width={96} value={step.model} options={models} onChange={(model) => pick({ model, effort: step.effort })} />
+                  <Choice label={`${entry.name} quick capture effort`} field="effort" width={110} value={step.effort} options={efforts} onChange={(effort) => pick({ model: step.model, effort })} />
+                </Row>
+              );
+            })()}
           </Group>
         );
       })}
@@ -177,6 +189,8 @@ const ADD_ICON = icon(<><circle cx="12" cy="12" r="10" /><path d="M8 12h8" /><pa
 const KEY_ICON = icon(<><path d="m15.5 7.5 2.3 2.3a1 1 0 0 0 1.4 0l2.1-2.1a1 1 0 0 0 0-1.4L19 4" /><path d="m21 2-9.6 9.6" /><circle cx="7.5" cy="15.5" r="5.5" /></>);
 // Lucide's "moon".
 const MOON_ICON = icon(<path d="M20.985 12.486a9 9 0 1 1-9.473-9.472c.405-.022.617.46.402.803a6 6 0 0 0 8.268 8.268c.344-.215.825-.004.803.401" />);
+// Lucide's "keyboard": Keyboard shortcuts.
+const KEYBOARD_ICON = icon(<><path d="M10 8h.01M12 12h.01M14 8h.01M16 12h.01M18 8h.01M6 8h.01M7 16h10M8 12h.01" /><rect width="20" height="16" x="2" y="4" rx="2" /></>);
 const FLASK_ICON = icon(<><path d="M10 2v7.527a2 2 0 0 1-.211.896L4.72 20.55a1 1 0 0 0 .9 1.45h12.76a1 1 0 0 0 .9-1.45l-5.069-10.127A2 2 0 0 1 14 9.527V2" /><path d="M8.5 2h7" /><path d="M7 16h10" /></>);
 
 // The settings window's pages, in order, under their headings in the left column. `shown` (optional) decides from the
@@ -193,6 +207,9 @@ export const PAGES = Object.freeze([
     keywords: ['onboarding', 'setup', 'guided setup', 'import', 'context', 'walkthrough', 'getting started', 'welcome', 'library'] },
   { id: 'import-signins', section: 'Settings', title: 'Import sign-ins', icon: KEY_ICON, run: startSignins, shown: isMac,
     keywords: ['sign in', 'sign-ins', 'cookies', 'browser', 'Chrome', 'Safari', 'Arc', 'login', 'logged in', 'Stage'] },
+  // Keyboard shortcuts (2026-11-17, ./Shortcuts.jsx): quick capture's global one, ⌘J and ⌃1–9, each changeable.
+  { id: 'shortcuts', section: 'Settings', title: 'Keyboard shortcuts', icon: KEYBOARD_ICON, Body: () => <ShortcutsPage />,
+    keywords: ['shortcut', 'shortcuts', 'keyboard', 'keys', 'hotkey', 'quick capture', 'capture', 'next agent', 'go to a project', 'Accessibility'] },
   { id: 'test-data', section: 'Developer', title: 'Test data', icon: FLASK_ICON, shown: ({ test }) => !!(test && test.testMode), Body: TestData,
     keywords: ['reveal', 'reset', 'start over', 'test library'] },
 ]);
@@ -209,6 +226,8 @@ export const menuHasEscape = (target) => !!(target && target.closest && target.c
 /** What Escape does where it was pressed: 'menu' (an open "…" menu takes it), 'clear' (the search field holds text), or 'close' the window. */
 export function escapeAction(target) {
   if (menuHasEscape(target)) return 'menu';
+  // A shortcut being recorded (./Shortcuts.jsx) takes every key, Escape too: it cancels the recording.
+  if (typeof document !== 'undefined' && document.querySelector && document.querySelector('[data-shortcut-recording="1"]')) return 'menu';
   if (target && target.matches && target.matches('[data-settings-search]') && target.value) return 'clear';
   return 'close';
 }

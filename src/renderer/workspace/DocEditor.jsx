@@ -15,6 +15,11 @@
 //   * fenced code blocks (2026-09-22): the lines between two fences are code, read with parseLines() (a `# x` in a block
 //     is not a heading). Typing a fence and Enter closes it and puts the caret inside; in a block Enter keeps the line's
 //     indent and Tab indents by two spaces.
+//   * a paragraph set in (2026-11-21, Hudson: "add support for indentation like hitting tab"): Tab anywhere in a
+//     paragraph sets it in a step, Shift+Tab or Backspace at its start a step back, eight at most; Enter goes on at the
+//     same depth and an empty one steps out. Stored as two spaces a step before its text (model/doc.js parseLine,
+//     isInset), drawn as the indent of the paragraph's first line (2026-11-22; the lines it wraps onto start at the
+//     margin, as in Google Docs): the spaces are never on the page, so offsets are the text's.
 //   * @brainstorm (2026-09-30) is an @bart line asked of another agent. An answer of its that is a card (main/bart/card.cjs:
 //     a fenced JSON block) is drawn as one card in place of its lines, as a Build is drawn from its record; the lines
 //     never take the caret. The last card of a card's thread is live: an answer (a row clicked, or the follow-up field
@@ -53,7 +58,7 @@
 import React from 'react';
 import { createPortal } from 'react-dom';
 import { HAMMER_PATHS } from '../model/hammer.js';
-import { parseLine, parseLines, codeBlocks, todoLine, esc, tokShown, ATTACH_RE, mathBlockHtml, textMathHtml, tokensOf, rawOffset, replyRawOffset, inlineHtml, highlight, fenceShown, isFence, isCode, isAnswer, isMarked, lineText, sameLine, replyLine, titleLine, canonicalLine, retypedRow, listMark, threads, turnText, holdsLink, isResearch, researchText, isRefine, refineLine, isAddress, sameAddress, madeMentionOf, madeKey, chatMention, mentionAt, folderPath, folderMentionAt, agentOf, answeredBy, askedNow, flattenPaste, selectionMarkdown, selectionHtml, withLinks, INLINE, AGENT_TOKEN, ATTRIBUTION_RE, BART_RE, FENCE_RE, BUILD_TOKEN, tokenOf, topicOfThread, whenShown } from '../model/doc.js';
+import { parseLine, parseLines, codeBlocks, todoLine, esc, tokShown, ATTACH_RE, mathBlockHtml, textMathHtml, tokensOf, rawOffset, replyRawOffset, inlineHtml, highlight, fenceShown, isFence, isCode, isAnswer, isMarked, isInset, insetLine, lineText, sameLine, replyLine, titleLine, canonicalLine, retypedRow, listMark, threads, turnText, holdsLink, isResearch, researchText, isRefine, refineLine, isAddress, sameAddress, madeMentionOf, madeKey, chatMention, mentionAt, folderPath, folderMentionAt, agentOf, answeredBy, askedNow, flattenPaste, selectionMarkdown, selectionHtml, withLinks, INLINE, AGENT_TOKEN, ATTRIBUTION_RE, BART_RE, FENCE_RE, BUILD_TOKEN, tokenOf, topicOfThread, whenShown } from '../model/doc.js';
 import { fieldRows, isVerbRow, isFolderRow, folderRows, firstPick, parentRel } from '../model/rail.js';
 import { readFlags, readQuestion, readDiscover, withChoice, withMode, discoverSpans, modelOf, effortOf, buildRequestOf, EFFORT_LABELS } from '../../main/bart/question.cjs';
 import { SKIPPED, MAP_GROUPS, isResultOffer, cardOfAnswer, questionOf, isChoice, answerLine, withWrap, readAnswer, recapLine, resultParts } from '../../main/bart/card.cjs';
@@ -225,6 +230,7 @@ const CARD_CSS = '.bart-ic{display:inline-flex;align-items:center;justify-conten
   // and still; one at work is what it was when clicked, at half strength.
   + '.paper-mark{position:absolute;top:1px;right:-4px;display:inline-flex;align-items:center;justify-content:center;width:24px;height:24px;padding:0;border:0;border-radius:6px;background:none;color:#c9c9c9;cursor:pointer;transition:color 120ms,background 120ms}'
   + '[data-paper-line]:hover .paper-mark:not(:disabled){color:#4d4d4d}.paper-mark:not(:disabled):hover{background:#f2f2f2}'
+  + '[data-inset] .t *{text-indent:0}' // a paragraph's first-line indent is the paragraph's, not each chip's in it
   + '.paper-mark:disabled{cursor:default}.paper-mark[data-save="here"]{color:#4d4d4d}.paper-mark[data-busy]{opacity:.5}'
   + '.paper-mark:focus-visible{outline:none;box-shadow:0 0 0 3px rgba(0,112,243,.18)}'
   // @brainstorm's card (2026-10-13): its options are an answer's list, each row a button: blue when hovered or ticked,
@@ -320,6 +326,8 @@ const ICON = {
   // An open exchange's Collapse, at the top right of its question (2026-10-15): Lucide's chevron-down, its folded row's turned.
   open: icon('<path d="m6 9 6 6 6-6"></path>', 16, 1.75),
   pointer: icon(`<path d="${AGENTS_PATH}"></path>`, 15, 1.75),
+  // a conversation opened in a window of its own (2026-11-22, Hudson's picture: a square with an arrow out of its corner)
+  window: icon('<path d="M11 5H6a2 2 0 0 0-2 2v11a2 2 0 0 0 2 2h11a2 2 0 0 0 2-2v-5"></path><path d="M14 4h6v6"></path><path d="M20 4l-9 9"></path>'),
   trash: icon('<path d="M3 6h18"></path><path d="M8 6V4a1 1 0 0 1 1-1h6a1 1 0 0 1 1 1v2"></path><path d="M19 6v13a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6"></path><path d="M10 11v6"></path><path d="M14 11v6"></path>'),
   chevron: `<span style="display:inline-flex;color:#8f8f8f">${icon('<path d="m6 9 6 6 6-6"></path>', 12, 2)}</span>`,
   send: icon('<path d="M12 19V5"></path><path d="m5 12 7-7 7 7"></path>', 13, 2.2),
@@ -554,6 +562,9 @@ const MESSAGE_BOX = 'display:flex;align-items:flex-end;gap:8px;padding:9px 10px 
 // the `- ` or `10. ` faint while the caret is on the line, so its text starts at the same place either way. A mark wider
 // than the column (`100.`, a todo's `- [ ] `) widens it, the drawn one by about the space the edited one has after it.
 const MARK_COL = '1.75em';
+// One step of a paragraph set in, in px (its first line's): a list row's own step (its `padding-left` a depth, below),
+// which is also where a bullet's text starts, so a paragraph one step in under a bullet starts under the bullet's words.
+const INSET_STEP = 24;
 const MARK_DRAWN = `flex:none;min-width:${MARK_COL};padding-right:0.25em;box-sizing:border-box`;
 const MARK_EDITED = `display:inline-block;min-width:${MARK_COL};margin-left:-${MARK_COL};box-sizing:border-box;white-space:pre`;
 
@@ -741,6 +752,7 @@ export default class DocEditor extends React.Component {
     // The @ menu opening and closing (a line's or a follow-up field's): the workspace asks for what things say then (MATH-29).
     if (prevState && !prevState.mention !== !this.state.mention && this.props.onMentionOpen) this.props.onMentionOpen(!!this.state.mention);
     if (!this.state.mention && this.state.browse) this.setState({ browse: null }); // a folder opened in the menu closes with it (MATH-22)
+    if (prevState && prevProps.docKey === this.props.docKey && prevState.activeLine !== this.state.activeLine && !this.props.readOnly) this.dropEmptyInsets(prevState.activeLine, this.state.activeLine);
     if (prevProps.docKey !== this.props.docKey) {
       this.dropEdit(prevProps);
       this.wantView = true; this.settle = null; this.askHold = null;
@@ -1307,10 +1319,11 @@ export default class DocEditor extends React.Component {
         + `<span class="t" style="flex:1;min-width:0">${content || '<br>'}</span></div>`;
     }
     if (p.type === 'h') {
-      const size = [26, 22, 18][p.level - 1]; const content = active ? this.activeHtml(tokensOf(p, line)) : inlineHtml(p.text, this.mentionOpts);
+      // #### and ##### (2026-11-22): the text's own size, told from it by weight, the fifth level in grey as well.
+      const size = [26, 22, 18, 16, 16][p.level - 1], small = p.level > 3; const content = active ? this.activeHtml(tokensOf(p, line)) : inlineHtml(p.text, this.mentionOpts);
       // Right under a card it has room above its text to click in (gapAt): a new line goes there.
       const pad = i > 0 && this.cardEnds()[i - 1] === i - 1 ? '12px 0 4px' : '4px 0';
-      return `<div ${raw} style="padding:${pad};min-height:35px;font:500 ${size}px/1.6 var(--font-sans);letter-spacing:-0.3px"><span class="t">${content || '<br>'}</span></div>`;
+      return `<div ${raw} data-heading="${p.level}" style="padding:${pad};min-height:35px;font:${small ? 600 : 500} ${size}px/1.6 var(--font-sans);letter-spacing:${small ? '-0.1px' : '-0.3px'}${p.level === 5 ? ';color:#666' : ''}"><span class="t">${content || '<br>'}</span></div>`;
     }
     if (p.type === 'bart') {
       if (at && at.box && at.role === 'question') return this.researchHtml(i, raw, p, at);
@@ -1494,8 +1507,13 @@ export default class DocEditor extends React.Component {
       const content = active ? `\u200b<span data-src="${esc(line)}" data-open="0" data-img-line="1">${drawn}</span>\u200b` : drawn;
       return `<div ${raw} style="padding:4px 0;min-height:35px"><span class="t" style="display:block">${content}</span></div>`;
     }
-    const content = active ? this.activeHtml(tokensOf(p, line)) : inlineHtml(line, this.mentionOpts);
-    return `<div ${raw} style="padding:4px 0;min-height:35px"><span class="t">${content || '<br>'}</span></div>`;
+    // A paragraph set in (2026-11-21, Tab): its first line starts a list row's step in for each step, and the lines it
+    // wraps onto start at the margin (2026-11-22, Hudson: "It should only indent the first line, even though this is
+    // technically one line ... just like how Google Docs works"; it was the whole paragraph). Its spaces are not on the
+    // page: the line's text is what follows them. What stands in the line (a mention's chip) is not set in again (.t *).
+    const inset = isInset(p) ? p.depth * INSET_STEP : 0;
+    const content = active ? this.activeHtml(tokensOf(p, line)) : inlineHtml(inset ? p.text : line, this.mentionOpts);
+    return `<div ${raw}${inset ? ` data-inset="${p.depth}"` : ''} style="padding:4px 0;${inset ? `text-indent:${inset}px;` : ''}min-height:35px"><span class="t">${content || '<br>'}</span></div>`;
   }
   // One line of a fenced code block, on the grey of the cards, in the mono face. The opening fence is the block's head:
   // its language and Copy, or the fence as typed while the caret is on it. The closing fence is the block's foot, a
@@ -1737,7 +1755,7 @@ export default class DocEditor extends React.Component {
   answerLook(text, turn = null, cites = null) {
     const q = parseLine(text), ink = (html) => html.replace(/<strong style="font-weight:600">/g, '<strong style="color:#171717;font-weight:600">');
     const opts = this.answerOpts(turn, cites);
-    if (q.type === 'h') return { content: ink(inlineHtml(q.text, opts)), look: `font:600 ${[18, 17, 16][q.level - 1]}px/1.5 var(--font-sans);color:#171717;padding-top:8px;`, minHeight: 26 };
+    if (q.type === 'h') return { content: ink(inlineHtml(q.text, opts)), look: `font:600 ${[18, 17, 16, 15, 15][q.level - 1]}px/1.5 var(--font-sans);color:${q.level === 5 ? '#666' : '#171717'};padding-top:8px;`, minHeight: 26 };
     if (isMarked(q.type)) return { content: `<span style="display:flex;padding-left:${q.depth * 18}px"><span contenteditable="false" style="${MARK_DRAWN};color:#8f8f8f;user-select:none">${esc(listMark(q))}</span><span style="flex:1;min-width:0">${ink(inlineHtml(q.text, opts))}</span></span>`, look: 'padding-top:4px;padding-bottom:4px;', minHeight: 26 };
     return { content: ink(inlineHtml(text, opts)), look: 'text-wrap:pretty;', minHeight: text ? 26 : 22 };
   }
@@ -2506,6 +2524,8 @@ export default class DocEditor extends React.Component {
     return `<div ${raw || ''} contenteditable="false" data-readonly="1" data-foot="${q}" style="user-select:none;cursor:default;display:flex;align-items:center;gap:2px;padding:12px 10px ${closes ? 10 : 6}px 10px;background:${folded ? 'none' : '#fafafa'};border-radius:${radius(false, closes)};margin-bottom:${closes ? '8px' : '0'}">`
       + lefts.join('')
       + fold
+      // the conversation in a window of its own (2026-11-22), left of Delete; not in such a window itself
+      + (this.props.onFloatThread ? wrap(`<button class="bart-ic" data-act="floatbart" data-turn="${q}" aria-label="Open in a window">${ICON.window}</button>${tip('Open in a window', 'right')}`) : '')
       + wrap(`<button class="bart-ic" data-danger="1" data-act="dropturn" data-turn="${q}" aria-label="Delete">${ICON.trash}</button>${tip('Delete', 'right')}`)
       + '</div>';
   }
@@ -2520,7 +2540,8 @@ export default class DocEditor extends React.Component {
     return `<div ${raw} contenteditable="false" data-readonly="1" data-foot="${q}" style="user-select:none;cursor:default;display:flex;align-items:center;padding:8px 12.5px ${closes ? 12 : 0}px;background:#fafafa;border-radius:${radius(false, closes)};margin-bottom:${closes ? 8 : 0}px">`
       + one(`data-act="copybart" data-turn="${q}"${copied ? ' style="color:#4d4d4d"' : ''}`, copied ? 'Copied' : 'Copy', ICON.copy, 'left')
       + one(`data-act="regen" data-turn="${q}" data-quiet="1"${busy ? ' disabled' : ''}`, busy ? 'Regenerate once it answers' : 'Regenerate', ICON.regenerate, 'left')
-      + one(`data-act="dropturn" data-turn="${q}"`, 'Delete', ICON.trash, 'right', 'margin-left:auto')
+      + (this.props.onFloatThread ? one(`data-act="floatbart" data-turn="${q}"`, 'Open in a window', ICON.window, 'right', 'margin-left:auto') : '')
+      + one(`data-act="dropturn" data-turn="${q}"`, 'Delete', ICON.trash, 'right', this.props.onFloatThread ? '' : 'margin-left:auto')
       + '</div>';
   }
   // One line of an @bart answer (2026-10-15, David's reference): 15px/1.55 on the card's grey, 18px in, a 1.5px rule 12px
@@ -3349,13 +3370,13 @@ export default class DocEditor extends React.Component {
       const raw = d.dataset.raw ?? ''; if (Number(d.dataset.line) !== activeId || d.dataset.mathBlock) return raw; // a drawn ```math block holds no text of its own
       const p = psOld[Number(d.dataset.line)] || parseLine(raw); if (this.lockedAt(old, Number(d.dataset.line))) return raw;
       const t = d.querySelector('.t'); let txt = t ? this.activeRaw(t) : '';
-      if (p.type === 'h' && Number(d.dataset.line) !== this.state.activeLine && !/^#{1,3} /.test(txt)) txt = raw.slice(0, p.level + 1) + txt;
+      if (p.type === 'h' && Number(d.dataset.line) !== this.state.activeLine && !/^#{1,5} /.test(txt)) txt = raw.slice(0, p.level + 1) + txt;
       // So is a quote's `> ` (2026-10-16), typed into before the line was redrawn with it.
       if (p.type === 'quote' && Number(d.dataset.line) !== this.state.activeLine) { const lead = raw.slice(0, raw.length - p.text.length); if (!txt.startsWith(lead)) txt = lead + txt; }
       // Typed into a fence still drawn as its language: the backticks are put back in front of what was typed.
       if (isFence(p) && Number(d.dataset.line) !== this.state.activeLine) txt = p.text.slice(0, p.text.length - fenceShown(p).length) + txt;
       if (p.type === 'reply') return sameLine(p, txt);
-      if (!isMarked(p.type)) return txt;
+      if (!isMarked(p.type)) return isInset(p) ? sameLine(p, txt) : txt; // a paragraph set in keeps its steps
       // A bulk deletion that empties a row leaves a plain empty line, as deleting everything should.
       if (bulk && !txt.trim()) { cleared = true; return ''; }
       // The space that finishes a marker the person is still typing (`- []` then a space) belongs to the marker, not to
@@ -3479,7 +3500,14 @@ export default class DocEditor extends React.Component {
     if (mod && same && e.key.toLowerCase() === 'i') { e.preventDefault(); this.wrap(i, cur, a, b, '*'); return; }
     if (mod && same && e.key.toLowerCase() === 'k') { e.preventDefault(); this.link(i, cur, a, b); return; }
     if (mod && e.key === 'Enter') { e.preventDefault(); return; }
-    if (e.key === 'Tab') { e.preventDefault(); if (isMarked(p.type)) { this.indent(i, e.shiftKey ? -1 : 1); this.caret = { line: i, offset: a }; } else if (isCode(p) && same) this.indentCode(i, cur, a, b, e.shiftKey); return; }
+    // Tab sets the caret's line a step in, Shift+Tab a step back (2026-11-21: a paragraph too, wherever the caret is in it;
+    // a list row as before, under the row above it). The selection stays on the same characters.
+    if (e.key === 'Tab') {
+      e.preventDefault();
+      if (isMarked(p.type) || (p.type === 'p' && !this.lockedAt(ls, i))) { this.indent(i, e.shiftKey ? -1 : 1); this.caret = same ? { line: i, sel: [a, b], back: c.focus.offset < c.anchor.offset } : { line: i, offset: c.anchor.offset }; }
+      else if (isCode(p) && same) this.indentCode(i, cur, a, b, e.shiftKey);
+      return;
+    }
     // `@Note name` + Enter (the @ menu's Note, 2026-09-22): a note by that name is made in this workspace and the words become its mention.
     if (e.key === 'Enter' && !e.shiftKey && !mod && this.props.onNoteVerb && NOTE_VERB_RE.test(cur)) { e.preventDefault(); this.noteVerb(i); return; }
     if (e.key === 'Enter' && !e.shiftKey && !mod && p.type === 'bart') { e.preventDefault(); this.askInline(i); return; }
@@ -3504,7 +3532,10 @@ export default class DocEditor extends React.Component {
         if (p.depth > 0) { this.indent(i, -1); this.caret = { line: i, offset: 0 }; } else this.setLines((x) => x.map((l, j) => (j === i ? '' : l)), { line: i, offset: 0 });
         return;
       }
+      // An empty paragraph set in steps back out, as an empty row does; one with text is continued at its depth (sameLine).
+      if (isInset(p) && !p.text.trim()) { this.indent(i, -1); this.caret = { line: i, offset: 0 }; return; }
       const head = cur.slice(0, a), tail = cur.slice(b), l1 = sameLine(p, head), l2 = p.type === 'todo' ? todoLine(p.depth, false, tail) : p.num != null ? sameLine({ ...p, num: p.num + 1 }, tail) : sameLine(p, tail);
+      if (isInset(p)) this.heldInset = i + 1; // Enter from a paragraph set in: the line it makes is set in the same, empty or not
       this.setLines((x) => { const out = [...x]; out[i] = l1; out.splice(i + 1, 0, l2); return out; }, { line: i + 1, offset: 0 });
       this.setState({ activeLine: i + 1, mention: null }); return;
     }
@@ -3538,6 +3569,8 @@ export default class DocEditor extends React.Component {
       return;
     }
     if (e.key === 'Backspace' && collapsed && a === 0) {
+      // At the start of a paragraph set in, it takes one step off, as it takes a nested row's.
+      if (isInset(p)) { e.preventDefault(); this.indent(i, -1); this.caret = { line: i, offset: 0 }; return; }
       if (isMarked(p.type)) {
         e.preventDefault();
         if (p.depth > 0) { this.indent(i, -1); this.caret = { line: i, offset: 0 }; } else this.setLines((x) => x.map((l, j) => (j === i ? p.text : l)), { line: i, offset: 0 });
@@ -3752,7 +3785,9 @@ export default class DocEditor extends React.Component {
     }
     const first = cur.slice(0, a) + parts[0], last = parts[parts.length - 1] + cur.slice(b);
     const inAnswer = (text) => (p.type === 'reply' ? sameLine(p, text) : text);
-    this.setLines((x) => { const out = [...x]; out[i] = sameLine(p, first); out.splice(i + 1, 0, ...parts.slice(1, -1).map(inAnswer), inAnswer(last)); return out; }, { line: i + parts.length - 1, offset: parts[parts.length - 1].length });
+    // The caret after what was pasted: counted in the last line's text, which a pasted line set in holds without its steps.
+    const ended = inAnswer(last), lead = isCode(p) || isFence(p) || p.type === 'reply' ? 0 : ended.length - lineText(parseLine(ended), ended).length;
+    this.setLines((x) => { const out = [...x]; out[i] = sameLine(p, first); out.splice(i + 1, 0, ...parts.slice(1, -1).map(inAnswer), ended); return out; }, { line: i + parts.length - 1, offset: Math.max(0, parts[parts.length - 1].length - (isInset(parseLine(ended)) ? lead : 0)) });
     this.setState({ activeLine: i + parts.length - 1, mention: null });
   };
   // ⌘C and ⌘X (2026-10-02): the document's markdown, not the page drawn from it, so a link keeps its address in the
@@ -4040,6 +4075,7 @@ export default class DocEditor extends React.Component {
       if (k === 'foldall') { this.collapseAll(Number(act.dataset.turn)); return; }
       if (k === 'foldthread') { if (act.disabled) return; if (e.altKey && !this.props.readOnly && act.closest && act.closest('[data-thread-row]')) this.startTitle(i); else { this.replyOnExpand(i, 'title'); this.toggleThread(i); } return; }
       if (k === 'edittitle') { if (this.props.readOnly) this.toggleThread(i); else this.startTitle(i); return; }
+      if (k === 'floatbart') { if (this.props.onFloatThread) this.props.onFloatThread(Number(act.dataset.turn)); return; }
       if (k === 'dropturn') { this.closePicker(); this.deleteTurn(Number(act.dataset.turn)); return; }
       if (k === 'dropline') { this.removeLine(i); return; }
       if (k === 'copybart') {
@@ -5071,7 +5107,12 @@ export default class DocEditor extends React.Component {
   namesHold(query, free = false) {
     const q = String(query || '').toLowerCase();
     const rows = this.props.mentionItems ? this.props.mentionItems(q) : this.props.mentionable || [];
-    if (rows.some((r) => r && r.kind !== 'verb' && r.type !== 'chat' && String(r.name || '').toLowerCase().includes(q))) return true;
+    // A name holds the words typed when it holds them as typed, or when each of them starts a word of it, in any order
+    // (2026-11-22, Hudson: `@andy meeting` did not find "Notes from meeting with Andy"; model/rail.js ranks that way, and
+    // here the menu closed at the space before the search had answered, and once closed it stays closed).
+    const words = q.trim().split(/\s+/).filter(Boolean);
+    const startsEach = (name) => { const parts = String(name || '').toLowerCase().split(/[^\p{L}\p{N}]+/u).filter(Boolean); return words.length > 0 && words.every((w) => parts.some((part) => part.startsWith(w))); };
+    if (rows.some((r) => r && r.kind !== 'verb' && r.type !== 'chat' && (String(r.name || '').toLowerCase().includes(q) || startsEach(r.name)))) return true;
     const holds = free && this.props.mentionItems && this.props.mentionItems.holds;
     if (typeof holds !== 'function') return false;
     const first = q.trim().split(/\s+/)[0] || '';
@@ -5103,9 +5144,27 @@ export default class DocEditor extends React.Component {
   }
   wrap(i, cur, st, en, mark) { this.writeText(i, cur.slice(0, st) + mark + cur.slice(st, en) + mark + cur.slice(en), { line: i, sel: [st + mark.length, en + mark.length] }); }
   link(i, cur, st, en) { const sel = cur.slice(st, en) || 'link'; const a = st + sel.length + 3; this.writeText(i, cur.slice(0, st) + `[${sel}](url)` + cur.slice(en), { line: i, sel: [a, a + 3] }); }
+  // An empty line keeps its indent only while the caret came onto it by a key that set it in (2026-11-22, Hudson: "When I
+  // click on a new line, it should not auto-indent unless the line above it has and I hit enter from that line. But right
+  // now it's auto-indenting too much, like even after a Bart chat"): Enter on a paragraph set in (`heldInset`, the line
+  // it made), or Tab on the line itself. An empty line of nothing but its indent was left behind each time the caret went
+  // elsewhere, and clicking it later put the caret a step in. Now the one the caret leaves, and one it arrives on any
+  // other way (a click, an arrow), is made a plain empty line.
+  dropEmptyInsets(prev, now) {
+    const ls = this.lines(), ps = this.parsedOf(ls), held = this.heldInset;
+    if (held !== now) this.heldInset = null;
+    const empty = (i) => i != null && !!ps[i] && isInset(ps[i]) && !ps[i].text;
+    const drop = [...new Set([prev, now])].filter((i) => empty(i) && !(i === now && held === now));
+    if (!drop.length) return;
+    this.setLines((x) => x.map((l, j) => (drop.includes(j) ? '' : l)), drop.includes(now) ? { line: now, offset: 0 } : undefined);
+  }
   indent(i, dir) {
+    this.heldInset = i; // (set in or out by a key on this line: empty, it keeps what the key gave it)
     this.setLines((ls) => {
-      const ps = this.parsedOf(ls), p = ps[i] || parseLine(''); if (!isMarked(p.type)) return ls; const nd = clamp(p.depth + dir, 0, 8); if (nd === p.depth) return ls;
+      const ps = this.parsedOf(ls), p = ps[i] || parseLine('');
+      // A paragraph (2026-11-21): its own line only, any depth to eight, whatever stands over it.
+      if (p.type === 'p') { const was = p.depth || 0, to = clamp(was + dir, 0, 8); if (to === was) return ls; const out = [...ls]; out[i] = insetLine(to, p.text); return out; }
+      if (!isMarked(p.type)) return ls; const nd = clamp(p.depth + dir, 0, 8); if (nd === p.depth) return ls;
       if (dir > 0) { const prev = ps[i - 1] || parseLine(''); if (!isMarked(prev.type) || nd > prev.depth + 1) return ls; }
       const out = [...ls]; out[i] = sameLine({ ...p, depth: nd }, p.text);
       for (let j = i + 1; j < ls.length; j++) { const q = ps[j]; if (!isMarked(q.type) || q.depth <= p.depth) break; out[j] = sameLine({ ...q, depth: clamp(q.depth + dir, 0, 8) }, q.text); }

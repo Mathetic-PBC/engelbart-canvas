@@ -38,3 +38,29 @@ export function closePane(panes, index) {
   if (!Number.isInteger(at) || at < 1 || at > list.length) return list;
   return list.slice(0, at - 1);
 }
+
+/* The pane beside stays with the document it was opened beside (2026-11-22, Hudson: "If I have 2 notes side by side, allow
+ * them to just stay side by side ... If I go to a new tab and then go back, it gets rid of the side by side. So that needs
+ * to save somewhere"). Workspace.jsx keeps one list of panes for each place (`key`: the workspace and the tab in front)
+ * in `all`, { [key]: panes }, and writes it to this machine's storage. */
+
+const NONE = [];
+/**
+ * The panes kept beside `key`, without any whose document is gone (`exists(pane)`); nothing is taken out of `all` for
+ * that, so a list read before the library has loaded is whole once it has. → `all`'s own list when all of it is there.
+ */
+export function panesFor(all, key, exists = () => true) {
+  const held = all && Array.isArray(all[key]) ? all[key] : NONE;
+  const there = held.filter((pane) => pane && typeof pane.id === 'string' && exists(pane));
+  return there.length === held.length ? held : there.length ? there : NONE;
+}
+
+/** `all` with `panes` beside `key` (none: the key goes). → `all` itself when nothing changed. */
+export function withPanes(all, key, panes) {
+  const held = all && typeof all === 'object' ? all : {};
+  const list = Array.isArray(panes) ? panes : NONE;
+  if (held[key] === list || (!list.length && !(key in held))) return held;
+  const out = { ...held };
+  if (list.length) out[key] = list; else delete out[key];
+  return out;
+}

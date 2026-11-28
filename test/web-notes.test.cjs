@@ -79,6 +79,11 @@ test('a note moved by hand keeps its place from its passage; its own width is ke
   assert.equal(PAGE.notePlace({ first: line(200, 500), last: line(200, 500), column: { left: 200, right: 900 }, page: 1000, pos: { x: -500, y: 0 } }).x, PAGE.NOTE_EDGE);
   assert.equal(PAGE.notePlace({ first: line(200, 500), last: line(200, 500), column: { left: 200, right: 900 }, page: 1400, w: 10 }).w, PAGE.NOTE_MIN);
   assert.equal(PAGE.notePlace({ first: line(200, 500), last: line(200, 500), column: { left: 200, right: 900 }, page: 1400, pos: { x: NaN, y: 0 } }).side, 'right', 'a broken pos is none');
+  // moved out of a thin margin it is as wide as it was drawn there, under NOTE_MIN down to NOTE_THIN (2026-11-20: at the
+  // first step of a drag it went to NOTE_W, its words took a third of the lines and its handle left the pointer)
+  assert.equal(PAGE.notePlace({ first: line(200, 500), last: line(200, 500), column: { left: 200, right: 900 }, page: 1400, pos: { x: -100, y: 0 }, w: 84 }).w, 84);
+  assert.equal(PAGE.notePlace({ first: line(200, 500), last: line(200, 500), column: { left: 200, right: 900 }, page: 1400, pos: { x: -100, y: 0 }, w: 10 }).w, PAGE.NOTE_THIN);
+  assert.equal(PAGE.notePlace({ first: line(200, 500), last: line(200, 500), column: { left: 200, right: 900 }, page: 1400, pos: { x: -100, y: 0 } }).w, PAGE.NOTE_W, 'none of its own: a note\'s width');
 });
 
 test('the text column: the outermost element around the passage that is not the page itself', () => {
@@ -236,6 +241,10 @@ test('shapes main takes from a page and gives it', () => {
   assert.deepEqual(VIEWS.patchInput({ id: 'h-1', note: 'hi' }), { id: 'h-1', patch: { note: 'hi' } });
   assert.deepEqual(VIEWS.patchInput({ id: 'h-1', pos: { x: -12.4, y: 30 }, w: 300.2 }), { id: 'h-1', patch: { pos: { x: -12, y: 30 }, w: 300 } });
   assert.deepEqual(VIEWS.patchInput({ id: 'h-1', pos: null }), { id: 'h-1', patch: { pos: null } }, 'back to its own place');
+  // its own height, sized by its corner (2026-11-22: the corner stays under the pointer both ways)
+  assert.deepEqual(VIEWS.patchInput({ id: 'h-1', w: 300, h: 180.6, pos: { x: 0, y: 0 } }), { id: 'h-1', patch: { pos: { x: 0, y: 0 }, w: 300, h: 181 } });
+  assert.equal(VIEWS.patchInput({ id: 'h-1', h: 4 }), null, 'a height under what a line takes');
+  assert.equal(VIEWS.patchInput({ id: 'h-1', h: 9000 }), null);
   for (const bad of [null, {}, { id: 'h-1' }, { id: 'bad id!', note: 'x' }, { id: 'h-1', note: 3 }, { id: 'h-1', note: 'x'.repeat(200001) }, { id: 'h-1', pos: { x: 'a', y: 1 } }, { id: 'h-1', w: 5 }, { id: 'h-1', w: 1e6 }]) assert.equal(VIEWS.patchInput(bad), null, JSON.stringify(bad));
   assert.deepEqual(VIEWS.sectionsInput(null), []);
   assert.deepEqual(VIEWS.sectionsInput([{ label: 'Intro', find: 'In the beginning', to: 'Methods' }, { find: 'Results' }]), [{ label: 'Intro', find: 'In the beginning', to: 'Methods' }, { label: '', find: 'Results', to: '' }]);
@@ -595,4 +604,28 @@ test('a note may start with @create: it asks, as @bart does, and the agent goes 
   assert.deepEqual(PAGE.noteParts('@create a diagram of this'), { lead: '', label: '@create', rest: ' a diagram of this' });
   assert.equal(PAGE.noteQuestion('@Create a diagram of this'), 'a diagram of this');
   assert.deepEqual(PAGE.noteParts('@creature'), { lead: '', label: '', rest: '@creature' });
+});
+
+test('→ and ← go to the next and the previous of the person\'s marks, in reading order, and stop at either end (2026-11-22)', () => {
+  const { pageKey, stepMark } = PAGE;
+  const k = (key, more = {}) => ({ key, meta: false, ctrl: false, alt: false, composing: false, ...more });
+  assert.equal(pageKey(k('ArrowRight'), { marks: true }), 'next');
+  assert.equal(pageKey(k('ArrowLeft'), { marks: true, focused: true }), 'prev', 'with one in focus too');
+  assert.equal(pageKey(k('ArrowRight'), { marks: false }), null, 'a page with none of the person\'s marks keeps its arrows');
+  assert.equal(pageKey(k('ArrowRight'), { marks: true, field: true }), null, 'not while a field has the keyboard');
+  assert.equal(pageKey(k('ArrowRight'), { marks: true, selection: true }), null, 'not while a selection is being made');
+  assert.equal(pageKey(k('ArrowRight', { shift: true }), { marks: true }), null, 'Shift and an arrow selects');
+  assert.equal(pageKey(k('ArrowRight', { meta: true }), { marks: true }), null);
+  assert.equal(pageKey(k('ArrowDown'), { marks: true }), null, 'up and down scroll');
+  const list = [{ id: 'c', top: 900, left: 40 }, { id: 'a', top: 100, left: 300 }, { id: 'b2', top: 400, left: 500 }, { id: 'b1', top: 400, left: 80 }, { id: 'x', top: NaN }];
+  assert.equal(stepMark(list, 'a', 1), 'b1', 'down the page, then across');
+  assert.equal(stepMark(list, 'b1', 1), 'b2');
+  assert.equal(stepMark(list, 'b2', -1), 'b1');
+  assert.equal(stepMark(list, 'c', 1), null, 'the last: nowhere on');
+  assert.equal(stepMark(list, 'a', -1), null, 'the first: nowhere back');
+  assert.equal(stepMark(list, null, 1, 350), 'b1', 'none in focus: the first at or below the top of the view');
+  assert.equal(stepMark(list, null, -1, 350), 'a', 'or the last above it');
+  assert.equal(stepMark(list, null, 1, 2000), null);
+  assert.equal(stepMark(list, 'gone', 1, 0), 'a', 'one in focus that is no longer there counts as none');
+  assert.equal(stepMark([], null, 1), null);
 });

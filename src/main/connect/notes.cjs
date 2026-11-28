@@ -148,7 +148,9 @@ async function writeFile(ctx, { title, body, images = [], about = null }, { libr
     } catch { /* the picture went, or cannot be read: named instead */ }
     text = text.split(`![${image.alt}](${image.token})`).join(replacement);
   }
-  return library.addMarkdownCopy(ctx, { name: sanitizeName(title), text, pictures, about });
+  // The same note brought in again is the row it already is (2026-11-22, Hudson: "fix these duplicates"; an Obsidian
+  // note imported twice was two rows): library.addMarkdownCopy `reuse`.
+  return library.addMarkdownCopy(ctx, { name: sanitizeName(title), text, pictures, about, reuse: true });
 }
 
 const stagedDir = (sessionDir) => path.join(sessionDir, 'notes');

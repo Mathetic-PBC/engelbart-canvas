@@ -35,6 +35,7 @@ const buildStore = require('../build/store.cjs');
 const { addressKey } = require('../../shared/address-key.cjs');
 const { holder } = require('../../shared/project-holds.cjs');
 const { mentionedIds } = require('../../shared/mentions.cjs');
+const { looseNote } = require('./daily.cjs');
 
 // A workspace's meta.json `status` is no longer shown or changed (2026-09-25: the todo / in progress / done marks were
 // deleted). It stays on disk only as the mark that a folder is a workspace and not an older layout's goal (migrate.cjs).
@@ -707,6 +708,31 @@ async function renameWorkspace(ctx, projectId, workspaceId, name) {
   return publicWorkspace(workspaceRecord(next));
 }
 
+/**
+ * A project moved inside its top-level project (2026-11-24, Hudson: "i should be able to drag projects and sunbproject
+ * sinto dofferent projects ... to make it a child of something just like holding it over"): into `parentId`, or to the
+ * top (`parentId` null), with everything nested in it. Its folder is moved; its id, and so everything that names it (a
+ * view, a Build, a note made in it, ⌘J's places), stays. Refused: into itself or something inside it, and where what is
+ * nested in it would then go deeper than projects go. Already there, nothing is done. → the workspace
+ */
+const heightOf = (dir, depth = 0) => (depth > 32 ? 1 : 1 + workspaceRecords(dir).reduce((most, held) => Math.max(most, heightOf(held.dir, depth + 1)), 0));
+async function moveWorkspace(ctx, projectId, workspaceId, parentId = null) {
+  const { project, workspace, parentDir } = findWorkspace(ctx, projectId, workspaceId);
+  let into = project.dir;
+  if (parentId) {
+    if (parentId === workspace.id) throw new Error('A project cannot go inside itself.');
+    const target = findWorkspace(ctx, projectId, parentId).workspace;
+    if (target.dir.startsWith(`${workspace.dir}${path.sep}`)) throw new Error('A project cannot go inside one of its own.');
+    into = target.dir;
+  }
+  if (into === parentDir) return publicWorkspace(workspace);
+  const nesting = (into === project.dir ? 0 : nestingOf(project.dir, into)) + heightOf(workspace.dir);
+  if (nesting > MAX_NESTING) throw new Error('Projects go four levels deep: there is no room for this one there.');
+  const next = path.join(into, workspaceDirName(into, workspace.name, workspace.name));
+  fs.renameSync(workspace.dir, next);
+  return publicWorkspace(workspaceRecord(next));
+}
+
 // Delete, from the switcher (2026-09-30): the workspace goes into the trash with everything nested in it, into
 // <project>/.trash, a dot folder no listing of workspaces sees. meta.json `trashed` keeps when it went, its name and the
 // workspace it was under, so Restore puts it back there (at the top when that one is gone too). The sidebar's trash lists
@@ -1043,6 +1069,10 @@ async function readImage(ctx, id) {
 async function resolveDoc(ctx, projectId, ref) {
   if (!ref || typeof ref !== 'object') throw new TypeError('doc ref must be an object');
   if (ref.kind === 'note') {
+    // A daily note (2026-11-17, ./daily.cjs) is no project's: its file is its library row's, whichever project's window
+    // reads or saves it, and the main process with no project at all (quick capture).
+    const loose = await looseNote(ctx, ref.id);
+    if (loose) return { file: loose.path, loose };
     const { project, notesDb, row } = await noteHome(ctx, projectId, ref.id);
     return { file: path.join(project.dir, row.path), note: row, notesDb };
   }
@@ -1096,6 +1126,7 @@ async function writeDoc(ctx, projectId, ref, text) {
     await resolved.notesDb.touch(resolved.note.id);
     await ctx.libraryDb.recordEdit(resolved.note.id, text.length); // the note's character count, current with every save
   }
+  if (resolved.loose) await ctx.libraryDb.recordEdit(resolved.loose.id, text.length);
   if (resolved.workspace) patchWorkspaceMeta(resolved.workspace, { chars: text.length }); // and the workspace's
   return { lastEdited: nowIso() };
 }
@@ -1111,7 +1142,6 @@ async function writeDoc(ctx, projectId, ref, text) {
 // keys documents (`ws:<id>`, `note:<id>`). Positions belong to the workspace, so one note can be halfway down in one
 // workspace and at the top in another. Scrolling writes here and nowhere else: a document's edit time never moves.
 const STATE_FILE = 'state.json';
-const MAX_TABS = 40;
 const MAX_POSITIONS = 200;
 const idOrNull = (value) => (typeof value === 'string' && UUID_RE.test(value) ? value : null);
 const plainObject = (value) => (value && typeof value === 'object' && !Array.isArray(value) ? value : null);
@@ -1195,8 +1225,7 @@ function cleanView(value) {
     seen.add(id);
     const clean = { id, title: typeof tab.title === 'string' ? tab.title.slice(0, 200) : '' };
     if (tab.kind === 'workspace') clean.kind = 'workspace'; // another workspace's document open here as a tab (2026-09-23)
-    tabs.push(clean);
-    if (tabs.length >= MAX_TABS) break;
+    tabs.push(clean); // as many as are open (2026-11-20: no most; forty were kept before)
   }
   const positions = {};
   for (const [key, position] of Object.entries(plainObject(input.positions) || {}).slice(-MAX_POSITIONS)) {
@@ -1231,8 +1260,8 @@ function writeView(ctx, projectId, workspaceId, view) {
 // `stages[projectId]` is what the project's Stage had open (MATH-10, 2026-10-05): its tabs, each a library row
 // `{ item, title }` or a place `{ address, title }` (a URL or an absolute path), and `active`, the index of the one in
 // front. One list for the project, shared by its workspaces, as the Stage is. Written by the renderer as tabs change
-// (Stage.jsx), so ⌘R and quitting give the same tabs back; no page's contents, ink or history are kept.
-const MAX_STAGE_TABS = 15; // MAX_TABS in renderer/model/stage.js
+// (Stage.jsx), so ⌘R and quitting give the same tabs back; no page's contents, ink or history are kept. As many as are
+// open: the Stage has no most since 2026-11-20 (it was 15).
 const MAX_ADDRESS = 2048;
 
 /** A place a Stage tab can go back to: http, https or file, or an absolute path; never about:. */
@@ -1254,7 +1283,6 @@ function cleanStage(value) {
     if (!item && !address) return;
     const key = item ? `i:${item}` : `l:${addressKey(address.startsWith('/') ? `file://${address}` : address)}`;
     if (seen.has(key)) { at.set(i, seen.get(key)); return; }
-    if (tabs.length >= MAX_STAGE_TABS) return;
     seen.set(key, tabs.length);
     at.set(i, tabs.length);
     const title = typeof entry.title === 'string' ? entry.title.slice(0, 200) : '';
@@ -1409,11 +1437,15 @@ function removeFromFolder(ctx, folderId, id) {
 //   recent: [{ projectId, workspaceId, at, wrote }]  the workspaces used, the one used last first: of each project, every
 //           one used during the last hour, or its last three, whichever is more (2026-09-23, Hudson: "whichever group
 //           contains MORE workspaces"; 2026-11-13: "the ones I've used in the last hour or the last 3 that I've used").
-//           A workspace is used when it is gone to, made, or its document or a note open in it is typed into (`at`);
-//           `wrote` is when it was last made or typed into, null for one only gone to. The three are each project's
-//           own: ⌘J goes round one project's workspaces, and counted over all projects, three used elsewhere left the
-//           project in front with one, the one you are in, and ⌘J with nowhere to go. A turn of ⌘J is a use that keeps
-//           the workspace's place in the row (recordUse `turn`), or two presses would only go there and back.
+//           A workspace is used when something is done in it: it is made, renamed, its document or a note open in it
+//           is typed into, a Build is started from it (`at`, the same as `wrote`). Going to one is not using it
+//           (2026-11-22, Hudson: "I don't like how Command+J includes ones that I just click on. So I should actually
+//           have to edit it or rename it or do something with it"; from 2026-11-13 until then a visit counted, kept
+//           with `wrote: null`: those are no longer read). The three stay however old ("They should persist even for
+//           weeks"). The three are each project's own: ⌘J goes round one project's workspaces, and counted over all
+//           projects, three used elsewhere left the project in front with one, the one you are in, and ⌘J with
+//           nowhere to go. A project with fewer than three worked in is filled to three by the renderer, from its
+//           workspaces by when each last changed on disk (model/nav.js atLeast).
 //   agents: [{ id, kind, projectId, workspaceId, doc, status, started, finished }]  every agent the app started that is
 //           still `running`, or has finished and is `waiting` for you to look (it is dropped when its workspace is
 //           visited). `kind` is 'bart' (the inline @bart asks) or 'build' (a Build's turn, 2026-09-25); `workspaceId`
@@ -1429,8 +1461,9 @@ const liveAgents = new Set(); // ids of the agents running in this process
 const isoOrNull = (value) => (typeof value === 'string' && value.length <= 40 && !Number.isNaN(Date.parse(value)) ? value : null);
 
 /**
- * Once each, in the order held: of each project, the three used last whatever their age, and any other used during the
- * last hour. An entry with no `wrote` is from before going to a workspace counted (2026-11-13): it was written in then.
+ * Once each, the one worked in last first: of each project, the three worked in last whatever their age, and any other
+ * worked in during the last hour. An entry with no `wrote` key is from before going to a workspace counted (2026-11-13):
+ * it was written in then. One with `wrote: null` was only gone to (2026-11-13 to 22) and is not among them.
  */
 function cleanRecent(value, now = Date.now()) {
   const held = [];
@@ -1438,10 +1471,13 @@ function cleanRecent(value, now = Date.now()) {
     const input = plainObject(entry) || {};
     const projectId = idOrNull(input.projectId), workspaceId = idOrNull(input.workspaceId), at = isoOrNull(input.at);
     if (!projectId || !workspaceId || !at || held.some((had) => had.projectId === projectId && had.workspaceId === workspaceId)) continue;
-    held.push({ projectId, workspaceId, at, wrote: input.wrote === undefined ? at : isoOrNull(input.wrote) });
+    const wrote = input.wrote === undefined ? at : isoOrNull(input.wrote);
+    if (!wrote) continue; // only gone to
+    held.push({ projectId, workspaceId, at: wrote, wrote });
   }
+  held.sort((a, b) => Date.parse(b.at) - Date.parse(a.at));
   const kept = new Set(), counts = new Map();
-  for (const entry of [...held].sort((a, b) => Date.parse(b.at) - Date.parse(a.at))) {
+  for (const entry of held) {
     const had = counts.get(entry.projectId) || 0;
     if (had >= RECENT_KEEP && !(now - Date.parse(entry.at) <= RECENT_WINDOW)) continue;
     counts.set(entry.projectId, had + 1);
@@ -1507,21 +1543,21 @@ function readNav(ctx) {
 }
 
 /**
- * A workspace was used: gone to, or (`wrote`) made or written in. It moves to the front of `recent`, with the time. A
- * `turn` (⌘J went to it) keeps its place when it is already among them, so the next press goes on to the one after.
+ * Something was done in a workspace (`wrote`: it was made, renamed, written in, built from): it moves to the front of
+ * `recent`, with the time. Going to one (no `wrote`) changes nothing (2026-11-22): ⌘J's places are the ones worked in,
+ * and its turns go through them in the order they are in.
  */
-function recordUse(ctx, projectId, workspaceId, { wrote = false, turn = false } = {}) {
+function recordUse(ctx, projectId, workspaceId, { wrote = false } = {}) {
   findWorkspace(ctx, projectId, workspaceId);
   const held = cleanRecent(readState(ctx).recent);
-  const at = held.findIndex((entry) => entry.projectId === projectId && entry.workspaceId === workspaceId);
+  if (!wrote) return held;
   const now = nowIso();
-  const entry = { projectId, workspaceId, at: now, wrote: wrote ? now : at < 0 ? null : held[at].wrote };
-  const recent = cleanRecent(turn && at >= 0 ? held.map((had, i) => (i === at ? entry : had)) : [entry, ...held.filter((had, i) => i !== at)]);
+  const recent = cleanRecent([{ projectId, workspaceId, at: now, wrote: now }, ...held.filter((entry) => !(entry.projectId === projectId && entry.workspaceId === workspaceId))]);
   writeState(ctx, { recent });
   return recent;
 }
 
-/** A workspace was written in (or made). */
+/** A workspace was written in (or made, or renamed). */
 const recordEdit = (ctx, projectId, workspaceId) => recordUse(ctx, projectId, workspaceId, { wrote: true });
 
 function writeAgents(ctx, change) {
@@ -1657,6 +1693,7 @@ module.exports = {
   loadProject,
   createWorkspace,
   renameWorkspace,
+  moveWorkspace,
   trashWorkspace,
   trashedWorkspaces,
   restoreWorkspace,

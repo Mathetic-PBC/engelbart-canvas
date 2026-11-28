@@ -93,3 +93,29 @@ test('closing the pane beside closes it; the document never closes', async () =>
   assert.deepEqual(closePane(undefined, 1), []);
   assert.deepEqual(ids(one), ['a'], 'the list given is never changed');
 });
+
+test('the pane beside stays with the document it was opened beside: one list for each place, none for a document that is gone (2026-11-22)', async () => {
+  const { panesFor, withPanes, openBeside, closePane } = await load();
+  const A = 'ws-1\nnote-a', B = 'ws-1\nnote-b';
+  const pane = { kind: 'note', id: 'note-x', title: 'X', link: 'X' };
+  let all = {};
+  assert.deepEqual(panesFor(all, A), [], 'nothing beside yet');
+  all = withPanes(all, A, openBeside(panesFor(all, A), { kind: 'note', id: 'note-a' }, { kind: 'note', id: 'note-x', title: 'X' }, 'X').panes);
+  assert.deepEqual(all, { [A]: [pane] });
+  assert.deepEqual(panesFor(all, B), [], 'another tab has its own: nothing');
+  assert.equal(panesFor(all, A), all[A], 'back on the first tab it is there, the same list');
+  assert.equal(withPanes(all, A, all[A]), all, 'nothing changed: the same object');
+  assert.equal(withPanes(all, B, []), all, 'closing nothing changes nothing');
+  // one whose note is gone is not shown, and stays kept (the library may not have loaded)
+  assert.deepEqual(panesFor(all, A, () => false), []);
+  assert.deepEqual(all, { [A]: [pane] });
+  assert.equal(panesFor(all, A, (held) => held.id === 'note-x'), all[A]);
+  // closed: the place keeps none
+  all = withPanes(all, A, closePane(panesFor(all, A), 1));
+  assert.deepEqual(all, {});
+  // what storage may hold
+  assert.deepEqual(panesFor({ [A]: 'nope' }, A), []);
+  assert.deepEqual(panesFor({ [A]: [null, { id: 7 }, pane] }, A), [pane]);
+  assert.deepEqual(panesFor(null, A), []);
+  assert.deepEqual(withPanes(null, A, [pane]), { [A]: [pane] });
+});

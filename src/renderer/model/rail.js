@@ -80,25 +80,69 @@ export function contentHolds(bodies, query) {
 }
 const said = (hits, kind, id) => !!(hits && hits[kind] && hits[kind].has(id));
 const saidOrder = (hits, kind, id) => (said(hits, kind, id) ? hits[kind].get(id).order : Infinity);
-// How well a row matches what is typed (MATH-59, 2026-10-06), best first: 0 its name starts with it, 1 its name holds it,
-// 2 where it is or its kind does, 3 the rest of `hay` (its summary), 4 only the main process's search (`hits`, hitsFor);
-// null, not at all.
-function matchRank(row, needle, hits) {
+// How well a row matches what is typed (MATH-59, 2026-10-06; by its words since 2026-11-22), best first, → { rank, some }:
+//   0 its name starts with what is typed, 1 its name holds it, 2 its name holds every word in any order;
+//   3 the main process's search found it by its name (a typo, an accent: `hits`, hitsFor);
+//   4 where it is or its kind holds every word, 5 the rest of `hay` (its summary) does;
+//   6 the search found it by what is known about it (a paper's title and authors);
+//   7 its name holds some of the words (`some` of them, each of three letters or more, at a word's start), offered only
+//     when no name holds them all (rankedHits);
+//   8 the search found it only in the person's notes on it or its text; null, not at all.
+// 2026-11-22, Hudson: "I have literally a document that says notes from meeting with Andy or something and it's not
+// showing up ... And then I have to ask Bart to find it." What was typed was matched as one phrase, so `@andy meeting`
+// never matched "Notes from meeting with Andy" by its name; it came, if at all, only from the main process's search,
+// level with every row that search found by a typo in its text, and the open project's rows were put ahead of it.
+const WORD_EDGE = '(?:^|[^\\p{L}\\p{N}])';
+const escapeRe = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+// Each word at the start of a word, as the main process's search reads them too: `meeting with a` is not in "Meeting
+// with David" for the "a" in "David" (scripts/smoke-quote-mention.cjs).
+const wordStarts = (words) => words.map((word) => new RegExp(WORD_EDGE + escapeRe(word), 'u'));
+const wordEdges = (words) => wordStarts(words.filter((word) => word.length >= 3));
+function matchRank(row, needle, hits, words = needle.split(/\s+/).filter(Boolean), edges = wordEdges(words), starts = wordStarts(words)) {
   const name = String(row.name || '').toLowerCase();
-  if (name.startsWith(needle)) return 0;
-  if (name.includes(needle)) return 1;
-  if ([row.url || '', row.path || '', row.folder_path || '', kindLabel(row)].join(' ').toLowerCase().includes(needle)) return 2;
-  if (hay(row).includes(needle)) return 3;
-  return said(hits, 'items', row.id) ? 4 : null;
+  const every = (text) => starts.length > 0 && starts.every((start) => start.test(text));
+  const found = hits && hits.items ? hits.items.get(row.id) : null;
+  if (name.startsWith(needle)) return { rank: 0 };
+  if (name.includes(needle)) return { rank: 1 };
+  if (every(name)) return { rank: 2 };
+  if (found && found.field === 'name') return { rank: 3 };
+  const place = [row.url || '', row.path || '', row.folder_path || '', kindLabel(row)].join(' ').toLowerCase();
+  if (place.includes(needle) || every(place)) return { rank: 4 };
+  const all = hay(row);
+  if (all.includes(needle) || every(all)) return { rank: 5 };
+  if (found && found.field === 'about') return { rank: 6 };
+  if (words.length > 1) {
+    const some = edges.filter((edge) => edge.test(name)).length;
+    if (some) return { rank: 7, some };
+  }
+  return found ? { rank: 8 } : null;
 }
-/** The rows that match `needle`, best first (matchRank), each rank in the rows' own order; rank 4 in the search's. */
-function ranked(rows, needle, bodies) {
+const SAID_RANKS = new Set([3, 6, 8]);
+/**
+ * The rows that match `needle`, best first (matchRank) → [{ row, rank }]. Within a rank: the search's order where the
+ * search found them; a name holding more of the words first, and one the search found too (every word, the rest in its
+ * text) before one it did not; then, with `here` (a Set of library ids), what the open project holds (2026-10-16, a
+ * tie-breaker only since 2026-11-22: a row of this project that barely matches no longer comes before one that does);
+ * then the rows' own order.
+ */
+function rankedHits(rows, needle, bodies, here = null) {
   const hits = hitsFor(bodies, needle);
-  return rows.map((row, i) => ({ row, i, rank: matchRank(row, needle, hits) }))
-    .filter((hit) => hit.rank != null)
-    .sort((a, b) => a.rank - b.rank || (a.rank === 4 ? saidOrder(hits, 'items', a.row.id) - saidOrder(hits, 'items', b.row.id) : 0) || a.i - b.i)
-    .map((hit) => hit.row);
+  const words = needle.split(/\s+/).filter(Boolean);
+  const home = (row) => (here && here.has(row.id) ? 0 : 1);
+  const edges = wordEdges(words), starts = wordStarts(words);
+  const all = rows.map((row, i) => ({ row, i, ...(matchRank(row, needle, hits, words, edges, starts) || { rank: null }) }));
+  // A name holding only some of the words is offered when no name holds them all: `@Meeting with A` narrows to "Meeting
+  // with Amir" as it is typed, not to every "Meeting with …" too (scripts/smoke-quote-mention.cjs).
+  // One of them the search found by every word (the rest in its text) stays, as what it says found it.
+  const whole = all.some((hit) => hit.rank != null && hit.rank <= 3);
+  if (whole) for (const hit of all) if (hit.rank === 7) hit.rank = said(hits, 'items', hit.row.id) ? 8 : null;
+  return all.filter((hit) => hit.rank != null)
+    .sort((a, b) => a.rank - b.rank
+      || (SAID_RANKS.has(a.rank) ? saidOrder(hits, 'items', a.row.id) - saidOrder(hits, 'items', b.row.id) : 0)
+      || (a.rank === 7 ? (said(hits, 'items', a.row.id) ? 0 : 1) - (said(hits, 'items', b.row.id) ? 0 : 1) || b.some - a.some : 0)
+      || home(a.row) - home(b.row) || a.i - b.i);
 }
+const ranked = (rows, needle, bodies) => rankedHits(rows, needle, bodies).map((hit) => hit.row);
 
 /**
  * The search field under the workspace's name (Canvas.dc.html `results`): it finds anything the library holds and brings
@@ -211,9 +255,11 @@ const FIRST_WORKSPACES = 3; // before anything is typed
  * project's other workspaces (2026-09-25; `workspaces` as model/nav.js flatWorkspaces gives them, the ones written in
  * last first, never `hereId`): three before anything is typed, else up to six whose names hold the words, then (with
  * `bodies`) whose documents hold what is typed; then up to ten things from the library, ranked before they are cut
- * (MATH-59, matchRank): names that start with what is typed, names that hold it, where they are or their kind, their
- * summary, and last (with `bodies`) only what they say. The whole library is offered, pictures included, whatever project holds a row;
- * with `here`, what this workspace holds first (2026-10-16).
+ * (MATH-59, matchRank): names that start with what is typed, names that hold it, names that hold its words in any order,
+ * where they are or their kind, their summary, names that hold some of the words, and last (with `bodies`) only what
+ * they say. The whole library is offered, pictures included, whatever project holds a row; with `here`, what this
+ * workspace holds first among rows that match as well (2026-10-16; 2026-11-22). Since 2026-11-22 a workspace found only
+ * by its document comes after the library's rows found by their names, before those found only by what they say.
  */
 export function mentionRows({ query, library, page, pageRow, workspaces = [], hereId = null, bodies = null, zotero = false, here = null }) {
   const needle = String(query || '').trim().toLowerCase();
@@ -222,27 +268,35 @@ export function mentionRows({ query, library, page, pageRow, workspaces = [], he
   // pasted "Attachment n" rows do not fill the first ten; typed, it is ranked by its name like the rest.
   const pool = needle ? library : [...library.filter((row) => row.type !== 'image'), ...library.filter((row) => row.type === 'image')];
   // What this workspace holds (`here`, a Set of library ids) comes first (2026-10-16), then the rest of the library: a
-  // note of another project, or a source no project holds, is offered as well. A row found only by what it says stays
-  // after every row found by its name, wherever it is.
+  // note of another project, or a source no project holds, is offered as well. Since 2026-11-22 only among rows that
+  // match as well (rankedHits): a row of this project found by a typo in its text no longer comes before a row of
+  // another project whose name holds every word.
   const hits = needle ? hitsFor(bodies, needle) : null;
-  const tier = (row) => (needle && matchRank(row, needle, hits) === 4 ? 2 : 0) + (here && here.has(row.id) ? 0 : 1) + (!needle && row.type === 'image' ? 4 : 0);
-  const found = needle ? ranked(pool, needle, bodies) : pool;
-  const ordered = here ? found.map((row, i) => ({ row, i, t: tier(row) })).sort((a, b) => a.t - b.t || a.i - b.i).map((hit) => hit.row) : found;
-  let items = ordered.map((row) => ({ kind: 'item', key: row.id, row, name: row.name }));
+  const found = needle ? rankedHits(pool, needle, bodies, here) : pool.map((row) => ({ row, rank: null }));
+  const ordered = !needle && here ? found.map((hit, i) => ({ ...hit, i, t: (here.has(hit.row.id) ? 0 : 1) + (hit.row.type === 'image' ? 4 : 0) })).sort((a, b) => a.t - b.t || a.i - b.i) : found;
+  const byText = new Set(ordered.filter((hit) => hit.rank === 8).map((hit) => hit.row.id)); // found only by what they say
+  let items = ordered.map((hit) => ({ kind: 'item', key: hit.row.id, row: hit.row, name: hit.row.name }));
   const out = [...verbs];
-  if (page && page.title && (!needle || `${page.title} ${page.input}`.toLowerCase().includes(needle))) {
+  const pageText = page ? `${page.title} ${page.input}`.toLowerCase() : '';
+  if (page && page.title && (!needle || pageText.includes(needle) || needle.split(/\s+/).every((word) => pageText.includes(word)))) {
     if (pageRow) { out.push({ kind: 'item', key: pageRow.id, row: pageRow, name: pageRow.name, open: true }); items = items.filter((hit) => hit.key !== pageRow.id); }
     // A page with no title yet is called by its address's host and path, not the address (2026-10-17, model/web-name.js).
     else out.push({ kind: 'fresh', key: `page:${page.input}`, name: /^https?:\/\//i.test(page.input || '') ? webName(page.title, page.input) : mentionName(page.title), input: page.input, open: true });
   }
   const others = workspaces.filter((workspace) => workspace.id !== hereId);
   const named = needle ? findWorkspaces(others, needle) : [];
-  const byDocument = needle ? others.filter((workspace) => !named.includes(workspace) && said(hits, 'workspaces', workspace.id)) : [];
-  const spaces = (needle ? [...named, ...byDocument].slice(0, MAX_WORKSPACES) : others.slice(0, FIRST_WORKSPACES))
-    .map((workspace) => ({ kind: 'workspace', key: `ws:${workspace.id}`, id: workspace.id, name: workspace.name, above: workspace.above || [] }));
+  // Found by their documents: in the search's order (what holds the words as typed before a typo, store/search.cjs).
+  const byDocument = needle ? others.filter((workspace) => !named.includes(workspace) && said(hits, 'workspaces', workspace.id))
+    .sort((a, b) => saidOrder(hits, 'workspaces', a.id) - saidOrder(hits, 'workspaces', b.id)) : [];
+  const spaceRow = (workspace) => ({ kind: 'workspace', key: `ws:${workspace.id}`, id: workspace.id, name: workspace.name, above: workspace.above || [] });
+  const spaces = needle ? [...named, ...byDocument].slice(0, MAX_WORKSPACES) : others.slice(0, FIRST_WORKSPACES);
   // The connected Zotero library (MATH-65 build 2): one row, opened like a library folder, before the library's own.
   const zoteroRow = zotero && (!needle || ZOTERO_ROW.name.toLowerCase().startsWith(needle)) ? [{ kind: 'item', key: ZOTERO_ROW.id, row: ZOTERO_ROW, name: ZOTERO_ROW.name }] : [];
-  return [...out, ...spaces, ...zoteroRow, ...items.slice(0, MAX_MENTIONS)];
+  const shown = items.slice(0, MAX_MENTIONS);
+  const byName = shown.filter((hit) => !byText.has(hit.key));
+  const nameSpaces = spaces.filter((workspace) => !needle || named.includes(workspace)).map(spaceRow);
+  const textSpaces = spaces.filter((workspace) => needle && !named.includes(workspace)).map(spaceRow);
+  return [...out, ...nameSpaces, ...zoteroRow, ...byName, ...textSpaces, ...shown.filter((hit) => byText.has(hit.key))];
 }
 
 /* ------------------------------------------------------------ files in a folder (MATH-22) */

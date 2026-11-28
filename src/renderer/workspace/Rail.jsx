@@ -1,12 +1,13 @@
 import React from 'react';
 import { createPortal } from 'react-dom';
 import { api, errorMessage } from '../api.js';
+import { shortcutText } from '../model/shortcuts.js';
 import { KIND, KindGlyph as Glyph } from '../ui/Icons.jsx';
 import { isUntitled } from '../model/names.js';
 import { looksAddable, searchRows } from '../model/rail.js';
 import { flatWorkspaces } from '../model/nav.js';
-import {
-  LEVEL_ROWS, MAX_DEPTH, folderRows, indexTree, libraryLabel, openPath, projectPlan, projectSlots, rollUp,
+import { dropInto,
+  LEVEL_ROWS, MAX_DEPTH, PROJECT_ROWS, folderRows, heldBy, indexTree, libraryLabel, notesByProject, openPath, projectSlots, rollUp, treePlan,
   shortcutOf, summarize, summaryOf, toggleOpen, workspaceActivity,
 } from '../model/sidebar.js';
 import { libraryCounts } from '../model/kind.js';
@@ -32,11 +33,13 @@ import {
 //     Project page, Keyboard shortcuts); then Settings and New note;
 //   fixed rows: Agents (the Inbox folded in; a count in a rounded square, its outline breathing while one runs, filled grey
 //     once all of them wait for you, 9+), Library (its size, 999+), Search;
-//   Projects: at most three level-2 projects, a shortlist a click never reorders, ten rows in all counting what is open under
-//     them and every More; one path open at a time; a group shows five, or four and More; a guide line only beside the
+//   Projects: three level-2 projects always (a shortlist a click never reorders) and the rest while there is room; as many
+//     rows as the sidebar has room for, never fewer than ten, counting what is open under them and every More
+//     (2026-11-17; it was ten, and a group showed five); one path open at a time; a project's notes under it, after its
+//     projects (2026-11-17), each row with its icon where a level holds both kinds; a guide line only beside the
 //     deepest group open; counts roll up, each agent once; the + (on hover) makes a project within that one; a level-2
 //     project you are not in shows its chevron on hover; resting on a folded project shows what is in it; Ctrl+1–9 and ⌘J;
-//   Sources: this project's folder (its sources, five or four and More), then the person's own folders, the same in every
+//   Sources: this project's folder (its sources but the notes made in it, which are in Projects; five or four and More), then the person's own folders, the same in every
 //     project, and Create new; + adds to the project or, on a folder, to that folder;
 //   the foot: the stickies shown or hidden, and the trash when it holds something.
 // Chevrons point down while open and up while folded. The sidebar folds away from the toggle in the title bar or ⌘\.
@@ -47,6 +50,7 @@ const ICON = 18; // the icon's box in a row
 const OPEN_KEY = 'engelbart.sidebar.open';
 const SLOTS_KEY = 'engelbart.sidebar.slots'; // top-level project id → the level-2 projects its section shows
 const SIZE = { row: 14.5, indent: 13.5, head: 13 }; // the text of a row, an indented row and a section's title
+const ROOM_SPARE = 12; // px kept free under the sidebar's last row when Projects is given the room there is
 const HOVER_OPEN = 350, HOVER_SWITCH = 90, HOVER_CLOSE = 180; // the note previews' beat (SidebarPanels.jsx usePeek)
 
 /* ------------------------------------------------------------------ marks */
@@ -338,6 +342,11 @@ const giveBack = (event) => {
 };
 
 const CHEV = (size = 13) => <I.ChevronDown size={size} stroke={2.4} />;
+// A project dragged in the sidebar (Rail's dragOnto): what its drag carries, the heading's name as a target, and how
+// long it is held over a folded project before that opens.
+const PROJECT_DRAG = 'application/x-engelbart-project';
+const TOP = '\u0000top';
+const SPRING_MS = 650;
 
 /** A chevron that folds: down while open, up while folded (styles.css .sb-chev). `onHover`: only while the row is hovered. */
 function Chevron({ open, onClick, label, onHover = false, ...rest }) {
@@ -353,7 +362,7 @@ function Chevron({ open, onClick, label, onHover = false, ...rest }) {
  * where you are; `holds`: you are in something folded inside it (its name in bold). A div, so the buttons it holds can be
  * buttons.
  */
-function Row({ icon, label, title, indent = false, active = false, holds = false, faint = false, right = null, flash = false, onClick, onDoubleClick, onContextMenu, onMouseEnter, onMouseLeave, onMouseOver, expanded, className = '', style, ...rest }) {
+function Row({ icon, label, title, indent = false, iconed = false, active = false, holds = false, faint = false, right = null, flash = false, onClick, onDoubleClick, onContextMenu, onMouseEnter, onMouseLeave, onMouseOver, expanded, className = '', style, ...rest }) {
   const strong = active || holds;
   return (
     <div
@@ -377,6 +386,7 @@ function Row({ icon, label, title, indent = false, active = false, holds = false
       style={{ flex: 'none', position: 'relative', display: 'flex', alignItems: 'center', height: LINE, boxSizing: 'border-box', padding: indent ? '0 6px 0 10px' : '0 6px 0 8px', borderRadius: 6, cursor: 'pointer', outline: 'none', userSelect: 'none', animation: flash ? 'added 1600ms ease-out' : undefined, ...style }}
     >
       {!indent && icon && <span style={{ flex: 'none', width: ICON, height: ICON, marginRight: 10, display: 'flex', alignItems: 'center', justifyContent: 'center', color: active ? '#171717' : '#5c5c5c' }}>{icon}</span>}
+      {indent && iconed && icon && <span data-sb-row-icon="1" style={{ flex: 'none', width: 16, height: 16, marginRight: 8, display: 'flex', alignItems: 'center', justifyContent: 'center', color: strong ? '#171717' : '#737373' }}>{icon}</span>}
       <span style={{ flex: '0 1 auto', minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', ...text(indent ? SIZE.indent : SIZE.row, faint ? '#9b9b9b' : strong ? '#171717' : indent ? '#4d4d4d' : '#262626', strong ? 500 : 400), lineHeight: `${LINE}px` }}>{label}</span>
       <span style={{ flex: '1 0 6px' }} />
       {right}
@@ -437,7 +447,8 @@ export default function Rail({
   width, hidden = false, // the sidebar folded away, or the document's full screen (MATH-23): out of sight, kept as it is
   project, onOpenProject, onNewProject, onAllProjects, onRenameProject, onOpenProjectPage = () => {}, projectCounts = new Map(),
   roots = [], hereId = null, recent = [], visits = [], entries = [],
-  onSelectWorkspace, onCreateWorkspace, onRenameWorkspace, onDeleteWorkspace, onOpenVersion,
+  notes = [], // the project's notes ({ id, name, workspaceId, created }): each shows in Projects under the project it was made in (2026-11-17)
+  onSelectWorkspace, onCreateWorkspace, onRenameWorkspace, onMoveWorkspace = null, onDeleteWorkspace, onOpenVersion,
   onJournal = null, // (id, on): a project becomes a daily journal, or stops being one (2026-11-13)
   onGoAgent = () => {}, onDismissAgent = null, onNextAgent = () => {}, onSeenAll = () => {}, onToggleRail = () => {}, railHidden = false,
   rows = [], activeRowId = null, flashId = null,
@@ -456,6 +467,11 @@ export default function Rail({
   const [makingFolder, setMakingFolder] = React.useState(false);
   const [menu, setMenu] = React.useState(null); // { at, items }: a right click's
   const [renaming, setRenaming] = React.useState(null); // 'project', or the id of a project, a source or a folder being renamed
+  // A project being dragged to another (see dragOnto): its id, the row or heading it is held over, and the folded row
+  // that will open under it.
+  const dragRef = React.useRef(null);
+  const springRef = React.useRef({ id: null, timer: null });
+  const [dropAt, setDropAt] = React.useState(null); // a project's id, or TOP for the Projects heading
   const [dropping, setDropping] = React.useState(false);
   const asideRef = React.useRef(null);
   const peek = usePeek();
@@ -502,9 +518,20 @@ export default function Rail({
   const counts = React.useMemo(() => rollUp(tree, entries), [tree, entries]);
   const crumbOf = React.useCallback((id) => (tree.get(id) ? tree.get(id).path.map((step) => tree.get(step).node.name) : []), [tree]);
   // What is open follows where you are: the way down to it, and it when it holds projects. A chevron changes it until you go elsewhere.
-  const [expanded, setExpanded] = React.useState(() => openPath(tree, hereId));
+  // A project's notes are in the tree with its projects (2026-11-17), so a project that holds only notes opens too.
+  const notesBy = React.useMemo(() => notesByProject(tree, notes), [tree, notes]);
+  const [expanded, setExpanded] = React.useState(() => openPath(tree, hereId, notesBy));
   const shownFor = React.useRef(hereId);
-  if (shownFor.current !== hereId) { shownFor.current = hereId; setExpanded(openPath(tree, hereId)); }
+  if (shownFor.current !== hereId) { shownFor.current = hereId; setExpanded(openPath(tree, hereId, notesBy)); }
+  // A note made where you are opens the way down to it, folded or not: the new row is in sight.
+  const hereNotes = hereId ? (notesBy.get(hereId) || []).length : 0;
+  const noteCount = React.useRef({ id: hereId, n: hereNotes });
+  React.useEffect(() => {
+    const was = noteCount.current;
+    noteCount.current = { id: hereId, n: hereNotes };
+    if (was.id !== hereId || hereNotes <= was.n || !tree.has(hereId)) return;
+    setExpanded((now) => (tree.get(hereId).path.every((id) => now.has(id)) ? now : new Set([...now, ...tree.get(hereId).path])));
+  }, [hereId, hereNotes]); // eslint-disable-line react-hooks/exhaustive-deps
   // When each level-2 project was last worked in, with everything in it: written in (the tree's `edited`, state.json
   // `recent`), or gone to (the clock's visits).
   const recency = React.useMemo(() => {
@@ -525,7 +552,30 @@ export default function Rail({
     if (held && held.length === order.length && held.every((id, i) => id === order[i])) return;
     setSlotsAll((now) => ({ ...now, [project.id]: order }));
   }, [order.join(','), project.id]); // eslint-disable-line react-hooks/exhaustive-deps
-  const plan = React.useMemo(() => projectPlan({ index: tree, order, expanded }), [tree, order, expanded]);
+  // The section is as long as the sidebar has room for (2026-11-17, "it can be more than 10 … it should depend on how
+  // big the monitor is"): the lines left once Agents, Library, Search, the section heads and Sources have theirs, never
+  // fewer than the ten it had. Measured after each drawing and when the sidebar's height changes.
+  const scrollRef = React.useRef(null), fixedRef = React.useRef(null), projectsRef = React.useRef(null), projectRowsRef = React.useRef(null), sourcesRef = React.useRef(null);
+  const [room, setRoom] = React.useState(PROJECT_ROWS);
+  const measure = React.useCallback(() => {
+    const scroll = scrollRef.current, fixed = fixedRef.current, section = projectsRef.current, list = projectRowsRef.current, sources = sourcesRef.current;
+    if (!scroll || !scroll.clientHeight || !fixed || !section || !list || !sources) return;
+    const natural = [...sources.children].reduce((sum, child) => { const style = window.getComputedStyle(child); return sum + child.offsetHeight + (parseFloat(style.marginTop) || 0) + (parseFloat(style.marginBottom) || 0); }, 0);
+    const others = fixed.offsetHeight + (section.offsetHeight - list.offsetHeight) + natural + ROOM_SPARE;
+    const fit = Math.max(PROJECT_ROWS, Math.floor((scroll.clientHeight - others) / LINE));
+    setRoom((now) => (now === fit ? now : fit));
+  }, []);
+  React.useLayoutEffect(measure);
+  React.useEffect(() => {
+    if (typeof ResizeObserver !== 'function' || !scrollRef.current) return undefined;
+    const observer = new ResizeObserver(measure);
+    observer.observe(scrollRef.current);
+    return () => observer.disconnect();
+  }, [measure]);
+  const plan = React.useMemo(() => treePlan({ index: tree, notesBy, slots: order, recency, expanded, hereId, rows: room }), [tree, notesBy, order, recency, expanded, hereId, room]);
+  // The note in front, when its row is drawn under the project you are in: that row is where you are, and the project holds it.
+  const hereGroup = hereId ? plan.groups.get(hereId) : null;
+  const frontNote = !!(hereGroup && hereGroup.shown.some((entry) => entry.kind === 'note' && entry.id === activeRowId));
   const projectsOpen = isOpen('section:projects', true);
 
   // Resting on a folded project shows what is in it (2026-10-13), after the sidebar's beat; it goes a beat after the pointer
@@ -576,7 +626,7 @@ export default function Rail({
   const chevronPress = (id, element) => {
     quiet();
     if (expanded.has(id) && !plan.opened.has(id)) { toggle('siblings', element, { key: id, parentId: id }); return; } // open, with no room for what is in it
-    setExpanded((now) => toggleOpen(tree, now, id));
+    setExpanded((now) => toggleOpen(tree, now, id, notesBy));
   };
   const create = (parentId) => { quiet(); close(); setCreating({ parent: parentId ? { id: parentId, name: nameOf(parentId) } : { id: null, name: project.name } }); };
   const projectMenu = (event, id) => {
@@ -596,9 +646,62 @@ export default function Rail({
     ] });
   };
 
+  // A project dragged onto another, or onto the Projects heading (2026-11-24, Hudson: "i should be able to drag projects
+  // and sunbproject sinto dofferent projects ... to make it a child of something just like holding it over"): held over a
+  // project it can go into, that row is outlined, and opens after a moment if it is folded; let go there, it is moved
+  // into it with what is nested in it. The heading takes it to the top. Where it cannot go (itself, something inside it,
+  // too deep, where it already is) shows nothing and takes nothing (model/sidebar.js dropInto).
+  const dragOf = (event) => (onMoveWorkspace && dragRef.current && [...event.dataTransfer.types].includes(PROJECT_DRAG) ? dragRef.current : null);
+  const overTarget = (target) => { if (dropAt !== target) setDropAt(target); };
+  const stopSpring = () => { clearTimeout(springRef.current.timer); springRef.current = { id: null, timer: null }; };
+  const endDrag = () => { stopSpring(); dragRef.current = null; setDropAt(null); };
+  const dragStart = (event, id) => {
+    if (!onMoveWorkspace) { event.preventDefault(); return; }
+    quiet(); peek.drop(); close();
+    event.dataTransfer.setData(PROJECT_DRAG, id);
+    event.dataTransfer.effectAllowed = 'move';
+    dragRef.current = id;
+  };
+  const dragOnto = (event, parentId) => {
+    const id = dragOf(event);
+    if (!id) return;
+    event.stopPropagation();
+    if (dropInto(tree, id, parentId)) { if (dropAt !== null) setDropAt(null); stopSpring(); return; } // over one that takes nothing: nothing is outlined
+    event.preventDefault();
+    event.dataTransfer.dropEffect = 'move';
+    overTarget(parentId || TOP);
+    // held over a folded project: it opens, so one inside it can be the target
+    if (parentId && springRef.current.id !== parentId) {
+      stopSpring();
+      if (heldBy(tree, notesBy, parentId).length && !plan.opened.has(parentId)) springRef.current = { id: parentId, timer: setTimeout(() => { if (dragRef.current) setExpanded((now) => (now.has(parentId) ? now : toggleOpen(tree, now, parentId, notesBy))); }, SPRING_MS) };
+      else springRef.current = { id: parentId, timer: null };
+    }
+  };
+  const dragLeft = (event, parentId) => {
+    if (event.currentTarget.contains(event.relatedTarget)) return;
+    if (springRef.current.id === parentId) stopSpring();
+    setDropAt((now) => (now === (parentId || TOP) ? null : now));
+  };
+  const dropOnto = (event, parentId) => {
+    const id = dragOf(event);
+    if (!id) return;
+    event.stopPropagation();
+    const refused = dropInto(tree, id, parentId);
+    endDrag();
+    if (refused) return;
+    event.preventDefault();
+    if (parentId) setExpanded((now) => (now.has(parentId) ? now : toggleOpen(tree, now, parentId, notesBy))); // open on what was dropped in it
+    onMoveWorkspace(id, parentId || null);
+  };
+  const dropProps = (parentId) => (onMoveWorkspace ? {
+    'data-sb-drop': dropAt === (parentId || TOP) ? '1' : undefined,
+    onDragOver: (event) => dragOnto(event, parentId), onDragLeave: (event) => dragLeft(event, parentId), onDrop: (event) => dropOnto(event, parentId),
+  } : {});
+
   const projectRow = (id) => {
     const at = tree.get(id), node = at.node;
-    const kids = (node.children || []).map((child) => child.id);
+    const held = heldBy(tree, notesBy, id); // its projects, then the notes made in it
+    const mixedLevel = !!(at.parent && plan.groups.get(at.parent) && plan.groups.get(at.parent).mixed); // notes beside it: each row shows what it is
     const open = plan.opened.has(id); // open, and showing some of what is in it
     const here = id === hereId;
     const holds = !here && !!hereId && tree.has(hereId) && tree.get(hereId).path.includes(id) && (!open);
@@ -608,7 +711,7 @@ export default function Rail({
     const over = (event) => {
       const element = event.currentTarget;
       if (event.target.closest && event.target.closest('.sb-chev, .sb-add, input')) { if (flyoutRef.current) leaveFly(); else holdFly(); if (n) showTip(null); return; }
-      if (kids.length && !open && (!panel || panel.kind === 'project') && renaming !== id) wantFly(id, element); else if (flyoutRef.current && flyoutRef.current.id !== id) leaveFly();
+      if (held.length && !open && (!panel || panel.kind === 'project') && renaming !== id) wantFly(id, element); else if (flyoutRef.current && flyoutRef.current.id !== id) leaveFly();
       if (n && !panel) showTip(element, { kind: 'shortcut', n });
     };
     const row = (
@@ -617,47 +720,87 @@ export default function Rail({
         data-sb-project-row={id}
         data-level={at.level}
         indent={at.level > 2}
-        icon={<I.WorkspaceIcon />}
+        iconed={mixedLevel}
+        icon={at.level > 2 ? <I.WorkspaceIcon size={15} /> : <I.WorkspaceIcon />}
         label={renaming === id ? <RenameField initial={node.name} onDone={(name) => { setRenaming(null); if (name) onRenameWorkspace(id, name); }} /> : node.name}
         title={n ? undefined : node.name}
         aria-label={n ? `${node.name}, Ctrl+${n}` : undefined}
         faint={isUntitled(node.name)}
-        active={here}
-        holds={holds}
+        active={here && !frontNote}
+        holds={holds || (here && frontNote)}
         flash={flashId === id}
-        expanded={kids.length ? open : undefined}
+        expanded={held.length ? open : undefined}
         onClick={() => { if (renaming !== id) go(id); }}
         onDoubleClick={() => { quiet(); setRenaming(id); }}
         onContextMenu={(event) => projectMenu(event, id)}
+        draggable={!!onMoveWorkspace && renaming !== id}
+        onDragStart={(event) => dragStart(event, id)}
+        onDragEnd={endDrag}
+        {...dropProps(id)}
         onMouseOver={over}
         onMouseLeave={() => { leaveFly(); showTip(null); }}
         right={(
           <span className="sb-tools">
             <span className="sb-slot-add">{canAdd && renaming !== id && <AddButton label={`Create project within ${node.name}`} data-sb-new-child={id} onClick={() => create(id)} onTip={labelTip} />}</span>
             <span className="sb-slot-count"><Count summary={counts.get(id)} data-sb-count={id} /></span>
-            <span className="sb-slot-chev">{kids.length > 0 && <Chevron open={open} onHover={at.level === 2 && !inBranch} label={open ? `Fold ${node.name}` : `Open ${node.name}`} data-sb-chevron={id} data-sb-trigger={`siblings:${id}`} onClick={(event) => chevronPress(id, event.currentTarget)} />}</span>
+            <span className="sb-slot-chev">{held.length > 0 && <Chevron open={open} onHover={at.level === 2 && !inBranch} label={open ? `Fold ${node.name}` : `Open ${node.name}`} data-sb-chevron={id} data-sb-trigger={`siblings:${id}`} onClick={(event) => chevronPress(id, event.currentTarget)} />}</span>
           </span>
         )}
       />
     );
     if (!open) return row;
-    const shownKids = kids.filter((kid) => plan.shown.has(kid));
-    const hiddenKids = kids.filter((kid) => !plan.shown.has(kid));
+    const group = plan.groups.get(id);
+    const hiddenProjects = group.hidden.filter((entry) => entry.kind === 'project').map((entry) => entry.id);
     return (
       <React.Fragment key={id}>
         {row}
-        <div className={`sb-kids l${at.level + 1}`} data-sb-children={id} data-guide={plan.guide === id ? '1' : '0'}>
-          {shownKids.map(projectRow)}
-          {hiddenKids.length > 0 && <MoreRow indent data-sb-trigger={`siblings:${id}`} data-sb-more={id} open={!!(panel && panel.kind === 'siblings' && panel.key === id)} count={summaryOf(tree, entries, hiddenKids)} onClick={(event) => toggle('siblings', event.currentTarget, { key: id, parentId: id })} />}
+        <div className={`sb-kids l${at.level + 1}`} data-sb-children={id} data-guide={plan.guide === id ? '1' : '0'} data-mixed={group.mixed ? '1' : '0'}>
+          {group.shown.map((entry) => (entry.kind === 'project' ? projectRow(entry.id) : treeNote(entry.note, id, group.mixed)))}
+          {group.hidden.length > 0 && <MoreRow indent data-sb-trigger={`siblings:${id}`} data-sb-more={id} open={!!(panel && panel.kind === 'siblings' && panel.key === id)} count={hiddenProjects.length ? summaryOf(tree, entries, hiddenProjects) : null} onClick={(event) => toggle('siblings', event.currentTarget, { key: id, parentId: id })} />}
         </div>
       </React.Fragment>
     );
   };
 
+  // A note in the tree (2026-11-17): under the project it was made in, beside that project's own projects. It opens,
+  // previews, renames and drags as a source does; its minus (on the notes of the project you are in) takes it off the
+  // project. Its icon shows where the level holds projects too.
+  const noteRowOf = (note) => libraryById.get(note.id) || { id: note.id, name: note.name, type: 'md', tags: ['note'] };
+  const treeNote = (note, parentId, mixed) => {
+    const row = noteRowOf(note);
+    const mine = parentId === hereId && inRail(row.id);
+    return (
+      <Row
+        key={`note:${note.id}`}
+        data-sb-tree-note={note.id}
+        data-sb-note-in={parentId}
+        indent
+        iconed={mixed}
+        icon={<I.NoteIcon size={15} />}
+        label={renaming === row.id ? <RenameField initial={row.name} onDone={(name) => { setRenaming(null); if (name) onRenameRow(row, name); }} style={text(SIZE.indent)} /> : row.name}
+        title={row.name}
+        faint={isUntitled(row.name)}
+        active={row.id === activeRowId}
+        flash={flashId === row.id}
+        onClick={(event) => { if (renaming === row.id) return; quiet(); peek.drop(); onOpenRow(row, event); }}
+        onDoubleClick={() => { peek.drop(); setRenaming(row.id); }}
+        onContextMenu={(event) => sourceMenu(event, row, null)}
+        onMouseEnter={(event) => { if (renaming !== row.id && !panel) peek.open(row, event.currentTarget, panelEdge(event.currentTarget)); }}
+        onMouseLeave={peek.close}
+        draggable={renaming !== row.id}
+        onDragStart={(event) => { peek.drop(); if (!writeLibDrag(event.dataTransfer, [row])) event.preventDefault(); }}
+        right={renaming === row.id || !mine ? null : <RowAction label="Remove from this project" onClick={() => { peek.drop(); onRemoveRow(row); }} data-sb-remove={row.id}><I.MinusCircleIcon size={15} /></RowAction>}
+      />
+    );
+  };
+  const openNote = (note) => { quiet(); close(); peek.drop(); onOpenRow(noteRowOf(note)); };
+
   /* --------------------------------------------------------------- sources */
   const projectFolderKey = `folder:${hereId || project.id}`;
   const sourcesOpen = isOpen('section:sources', true);
   const libraryById = React.useMemo(() => new Map(library.map((row) => [row.id, row])), [library]);
+  // The notes made in this project are in Projects, under it (2026-11-17); its folder keeps the files, the links and the notes brought in from elsewhere.
+  const sourceRows = React.useMemo(() => { const inTree = new Set((notesBy.get(hereId) || []).map((note) => note.id)); return inTree.size ? rows.filter((row) => !inTree.has(row.id)) : rows; }, [rows, notesBy, hereId]);
   const folderRowsOf = (folder) => folder.items.map((id) => libraryById.get(id)).filter(Boolean);
   const sourceMenu = (event, row, folder) => {
     event.preventDefault();
@@ -735,7 +878,7 @@ export default function Rail({
           <div data-sb-folder-rows={folder ? folder.id : 'project'} style={{ display: 'flex', flexDirection: 'column', paddingLeft: 24 }}>
             {shown.map((row) => sourceRow(row, folder))}
             {more && <MoreRow data-sb-trigger={`sources:${folder ? folder.id : 'project'}`} data-sb-more={folder ? folder.id : 'project'} open={!!morePanel} onClick={(event) => toggle('sources', event.currentTarget, { key: folder ? folder.id : 'project', folderId: folder ? folder.id : null })} />}
-            {!folder && !list.length && onNewNote && (
+            {!folder && !list.length && !hereNotes && onNewNote && (
               <button type="button" className="sb-row" data-sb-plus-note="1" onClick={() => onNewNote(null)} style={{ display: 'flex', alignItems: 'center', gap: 6, height: LINE, padding: '0 10px', border: 0, borderRadius: 6, background: 'transparent', cursor: 'pointer', ...text(SIZE.indent, '#8f8f8f') }}>+ Note</button>
             )}
           </div>
@@ -798,22 +941,22 @@ export default function Rail({
         <button type="button" className="sb-icon" title="New note" aria-label="New note" data-sb-new-note="1" disabled={!onNewNote} onClick={() => { close(); if (onNewNote) onNewNote(null); }}><I.ComposeIcon /></button>
       </div>
 
-      <div data-sb-scroll="1" onScroll={() => { peek.drop(); quiet(); }} style={{ flex: '1 1 0', minHeight: 0, display: 'flex', flexDirection: 'column', overflowY: 'auto', scrollbarWidth: 'none', paddingBottom: 4 }}>
+      <div ref={scrollRef} data-sb-scroll="1" onScroll={() => { peek.drop(); quiet(); }} style={{ flex: '1 1 0', minHeight: 0, display: 'flex', flexDirection: 'column', overflowY: 'auto', scrollbarWidth: 'none', paddingBottom: 4 }}>
         {/* Fixed in place: Agents, Library, Search. */}
-        <nav aria-label="Places" data-sb-fixed="1" style={{ flex: 'none', display: 'flex', flexDirection: 'column', gap: 1, paddingTop: 4 }}>
+        <nav ref={fixedRef} aria-label="Places" data-sb-fixed="1" style={{ flex: 'none', display: 'flex', flexDirection: 'column', gap: 1, paddingTop: 4 }}>
           <Row data-sb-trigger="agents" data-sb-fixed-row="agents" icon={<I.AgentsIcon />} label="Agents" active={!!(panel && panel.kind === 'agents')} right={<span style={{ flex: 'none', display: 'flex', alignItems: 'center', marginLeft: 4 }}><Pill summary={agentsSummary} data-sb-count="agents" /></span>} onClick={(event) => toggle('agents', event.currentTarget)} />
           <Row data-sb-trigger="library" data-sb-fixed-row="library" icon={<I.LibraryIcon />} label="Library" active={!!(panel && panel.kind === 'library')} right={<span data-sb-count="library" style={{ flex: 'none', marginLeft: 6, ...text(12, '#8f8f8f'), fontVariantNumeric: 'tabular-nums' }}>{libraryLabel(libraryTotal)}</span>} onClick={(event) => toggle('library', event.currentTarget)} />
           <Row data-sb-fixed-row="search" icon={<I.SearchIcon />} label="Search" active={searching} onClick={() => { close(); setSearching(true); }} />
         </nav>
 
         {/* Projects: the shortlist, what is open under it, More. */}
-        <section data-sb-section="projects" style={{ flex: 'none', display: 'flex', flexDirection: 'column' }}>
-          <SectionHead label="Projects" open={projectsOpen} onToggle={() => toggleStored('section:projects', true)} data-sb-head="projects">
-            <button type="button" className="sb-shortcut hov-wash" data-sb-next-agent="1" aria-label="Next agent needing attention (⌘J)" onMouseEnter={(event) => labelTip(event.currentTarget, 'Next agent needing attention')} onMouseLeave={() => showTip(null)} onClick={() => { showTip(null); onNextAgent(); }} style={{ marginRight: 8, padding: '2px 3px', border: 0, borderRadius: 4, background: 'transparent', cursor: 'pointer' }}>⌘J</button>
+        <section ref={projectsRef} data-sb-section="projects" style={{ flex: 'none', display: 'flex', flexDirection: 'column' }}>
+          <SectionHead label="Projects" open={projectsOpen} onToggle={() => toggleStored('section:projects', true)} data-sb-head="projects" {...dropProps(null)}>
+            <button type="button" className="sb-shortcut hov-wash" data-sb-next-agent="1" aria-label={`Next agent needing attention (${shortcutText('next')})`} onMouseEnter={(event) => labelTip(event.currentTarget, 'Next agent needing attention')} onMouseLeave={() => showTip(null)} onClick={() => { showTip(null); onNextAgent(); }} style={{ marginRight: 8, padding: '2px 3px', border: 0, borderRadius: 4, background: 'transparent', cursor: 'pointer' }}>{shortcutText('next')}</button>
             <AddButton label={`Create project within ${project.name}`} data-sb-new-workspace="1" onClick={() => create(null)} onTip={labelTip} />
           </SectionHead>
           {projectsOpen && (
-            <div data-sb-projects="1" style={{ display: 'flex', flexDirection: 'column' }}>
+            <div ref={projectRowsRef} data-sb-projects="1" style={{ display: 'flex', flexDirection: 'column' }}>
               {!roots.length && <div style={{ height: LINE, display: 'flex', alignItems: 'center', paddingLeft: 10, ...text(13, '#a3a3a3') }}>No projects yet</div>}
               {plan.order.map(projectRow)}
               {plan.hidden.length > 0 && <MoreRow data-sb-trigger="projects" data-sb-more="projects" open={!!(panel && panel.kind === 'projects')} count={summaryOf(tree, entries, plan.hidden)} onClick={(event) => toggle('projects', event.currentTarget)} />}
@@ -823,6 +966,7 @@ export default function Rail({
 
         {/* Sources: this project's folder, the person's own folders, Create new. */}
         <section
+          ref={sourcesRef}
           data-sb-section="sources"
           data-dropping={dropping ? '1' : undefined}
           onDragOver={dragOver}
@@ -835,7 +979,7 @@ export default function Rail({
           </SectionHead>
           {sourcesOpen && (
             <div data-sb-sources-body="1" style={{ display: 'flex', flexDirection: 'column' }}>
-              {hereId && folderRow({ key: projectFolderKey, name: nameOf(hereId) || 'This project', rows, defaultOpen: true })}
+              {hereId && folderRow({ key: projectFolderKey, name: nameOf(hereId) || 'This project', rows: sourceRows, defaultOpen: true })}
               {folders.map((folder) => folderRow({ key: `folder:${folder.id}`, name: folder.name, rows: folderRowsOf(folder), folder, defaultOpen: false }))}
               <Row data-sb-create-folder="1" icon={<I.FolderPlusIcon />} label="Create new" onClick={() => { close(); setMakingFolder(true); }} />
             </div>
@@ -871,7 +1015,7 @@ export default function Rail({
       </div>
 
       {peek.peek && !panel && !menu && <PeekCard peek={peek.peek} more={peek.more} onHold={peek.hold} onClose={peek.close} onOpenWorkspace={(pid, wid) => { peek.drop(); onOpenHeld(pid, wid); }} />}
-      {flyout && tree.has(flyout.id) && <ProjectFlyout flyout={flyout} tree={tree} counts={counts} hereId={hereId} onGo={go} onHold={holdFly} onLeave={leaveFly} />}
+      {flyout && tree.has(flyout.id) && <ProjectFlyout flyout={flyout} tree={tree} counts={counts} hereId={hereId} notesBy={notesBy} onOpenNote={openNote} onGo={go} onHold={holdFly} onLeave={leaveFly} />}
       {tip && (tip.kind === 'shortcut'
         ? <Tip at={tip.at} data-sb-tip="shortcut"><span className="sb-tip-key">⌃{tip.n}</span><span>Toggle project with <kbd>Ctrl + {tip.n}</kbd></span></Tip>
         : <Tip at={tip.at} data-sb-tip="label">{tip.label}</Tip>)}
@@ -897,10 +1041,10 @@ export default function Rail({
         />
       )}
       {panel && panel.kind === 'projects' && <ProjectsPanel anchor={panel.anchor} roots={roots} tree={tree} counts={counts} hereId={hereId} onGo={go} onNew={() => create(null)} onMenu={projectMenu} onOpenVersion={onOpenVersion} onClose={close} ignore={ignore('projects')} />}
-      {panel && panel.kind === 'siblings' && tree.has(panel.parentId) && <SiblingsPanel anchor={panel.anchor} parentId={panel.parentId} roots={roots} tree={tree} counts={counts} hereId={hereId} onGo={go} onMenu={projectMenu} onOpenVersion={onOpenVersion} onClose={close} ignore={ignore('siblings', panel.key)} />}
+      {panel && panel.kind === 'siblings' && tree.has(panel.parentId) && <SiblingsPanel anchor={panel.anchor} parentId={panel.parentId} roots={roots} tree={tree} counts={counts} hereId={hereId} notesBy={notesBy} onOpenNote={openNote} onGo={go} onMenu={projectMenu} onOpenVersion={onOpenVersion} onClose={close} ignore={ignore('siblings', panel.key)} />}
       {panel && panel.kind === 'sources' && (() => {
         const folder = panel.folderId ? folders.find((one) => one.id === panel.folderId) : null;
-        const list = folder ? folderRowsOf(folder) : rows;
+        const list = folder ? folderRowsOf(folder) : sourceRows;
         const title = folder ? folder.name : nameOf(hereId) || project.name;
         return <SourcesPanel anchor={panel.anchor} title={title} rows={list} activeId={activeRowId} removeLabel={() => (folder ? `Remove from ${folder.name}` : 'Remove from this project')} onOpen={onOpenRow} onRemove={folder ? (row) => onRemoveFromFolder(folder.id, row.id) : (row) => { if (inRail(row.id)) onRemoveRow(row); }} onOpenWorkspace={onOpenHeld} onClose={close} ignore={ignore('sources', panel.key)} />;
       })()}

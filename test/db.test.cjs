@@ -37,7 +37,7 @@ test('library: schema, insert, type constraint, list order', async () => {
 
 test('library: tags are a closed set beside the type, note is for md only, and which category rules a row has had is recorded', async () => {
   const library = await db.openLibraryDb(root);
-  assert.deepEqual(db.LIBRARY_TAGS, ['paper', 'git', 'note']);
+  assert.deepEqual(db.LIBRARY_TAGS, ['paper', 'git', 'note', 'daily']); // daily (2026-11-17): a day's daily note, always beside note
   const link = await library.insert({ id: randomUUID(), name: 'arXiv 1706.03762', type: 'website', url: 'https://arxiv.org/abs/1706.03762', tags: ['paper', 'paper'] });
   assert.deepEqual(link.tags, ['paper'], 'once each');
   await assert.rejects(() => library.insert({ id: randomUUID(), name: 'x', type: 'pdf', tags: ['website'] }), /Unknown library tag/);

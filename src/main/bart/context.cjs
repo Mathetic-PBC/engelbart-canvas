@@ -30,13 +30,15 @@
 // in front is <stage source="overleaf"> in place of the web page's, with the open file read live from its editor and the
 // folder of the project's copy (refreshed before the turn when over a minute old); every other is a line of
 // <overleaf_tabs> after <stage>. Both are in `now`. Started first: a download runs while the documents are read.
+// A question asked outside every project (2026-11-21, the quick capture bar; buildLibraryContext): no project and no
+// project's document, the note it was written in, and the whole library as Context.json, every project's items.
 
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { fileURLToPath } = require('node:url');
 const projects = require('../store/projects.cjs');
-const { buildCatalog } = require('../context/catalog.cjs');
+const { buildCatalog, entryFor } = require('../context/catalog.cjs');
 const { expandDoc } = require('../context/expand-mentions.cjs');
 const { PENDING_RE } = require('./reply.cjs');
 const { stripAgentReplies, stripTitles, topicOf } = require('./strip.cjs');
@@ -323,7 +325,8 @@ function workspaceLines(project, workspace) {
  * sent ('' for the other agents). `entries` (the library as Context.json
  * holds it) and `workspaceName` are for the fake agents, which name what a real one would read.
  */
-async function buildContext(ctx, projectId, { ref, workspaceId, askId, agent = 'bart', highlight = null, stage = null, live = null, overleaf = null }) {
+async function buildContext(ctx, projectId, { ref, workspaceId, askId, agent = 'bart', highlight = null, stage = null, live = null, overleaf = null, question = '', first = null }) {
+  if (!projectId) return buildLibraryContext(ctx, { ref, question, found: first });
   const overleafRun = agent === 'bart' && typeof overleaf === 'function' ? Promise.resolve().then(() => overleaf(ctx)).catch(() => null) : null;
   const found = projects.findWorkspace(ctx, projectId, workspaceId);
   const { project, workspace } = found;
@@ -432,4 +435,141 @@ async function buildContext(ctx, projectId, { ref, workspaceId, askId, agent = '
   return { project, dirs, head, contextJson: `<context_json>\n${JSON.stringify(entries, null, 1)}\n</context_json>`, mentionedFiles: mentionedFilesBlock(files), files, documents: documents.join('\n\n'), now, entries, workspaceName: workspace.name, topic };
 }
 
-module.exports = { HERE, NO_STAGE, NO_HIGHLIGHTS, SELECTION_WAIT_MS, SCOPED, ZOTERO_READERS, LIBRARY_READERS, markPlace, buildContext, conversationBlock, catalogEntries, mentionedFiles, mentionedFilesBlock, libraryDirs, block, highlightBlock, paperOf, webPageOf };
+// A question asked outside every project (2026-11-21). Hudson, of the quick capture bar's first two builds, which asked
+// it from the project the window last showed: "I don't want it to carry the last project. I think questions should be
+// able to search the entire library. Yeah, so they should get that whole JSON of the entire library, but they shouldn't
+// have any specific project".
+//
+// So: no project, no code directory, no project's document. The list is every item of the library but pictures,
+// whichever project holds it (`projects`: their names; none for an item in no project, a daily note's), in the form a
+// project's <context_json> has. The one document is the note the question was written in (today's daily note), the question's place
+// marked in it: the entry above it says what was in front of the person and what they had selected there.
+//
+// None of the list is sent (2026-11-21, Hudson, of a build that sent the first 300,000 characters of it: "get rid of
+// the limit and just like add an instruction to querey it instead of relying on that ledger"). All of it is written to
+// one file (libraryFile), and the head tells Chat to query that file and the items' own text before it answers. His
+// library that day: at least 1,493 items, 870,000 characters as this JSON. `found` (the bar's own search for the
+// question's words) only orders the file and the folders granted.
+const libraryFile = (dataRoot) => path.join(dataRoot, 'assets', 'context', 'library.json');
+
+/** The list as the file holds it: JSON, one field to a line, so that a search's match comes with its item's other lines. */
+const libraryText = (entries) => `[\n${entries.map((entry) => `{\n${Object.entries(entry).map(([key, value]) => ` ${JSON.stringify(key)}: ${JSON.stringify(value)}`).join(',\n')}\n}`).join(',\n')}\n]\n`;
+
+/** `text` with the place of the question marked: after the last line that is `asked`. */
+function markAsked(text, asked) {
+  const lines = String(text || '').split('\n'), at = asked ? lines.lastIndexOf(asked) : -1;
+  if (at < 0) return lines.join('\n');
+  lines.splice(at + 1, 0, HERE);
+  return lines.join('\n');
+}
+
+/** Every live project → { project, spaces: its documents' records with their folders, held: (row) → whether it holds the row }. */
+async function projectsHolding(ctx) {
+  const out = [];
+  for (const project of projects.projectRecords(ctx)) {
+    try {
+      const spaces = projects.flattenWorkspaces(project.dir);
+      out.push({ project, spaces: spaces.map((space) => ({ ...space, dir: path.join(project.dir, space.path) })), held: projects.holder(project, spaces, await projects.notesMadeIn(project.dir, spaces)) });
+    } catch { /* a project that cannot be read holds nothing here */ }
+  }
+  return out;
+}
+
+/** The library's rows in the order the file lists them: `found` (ids, best first), then what `seen` holds, then the most recently edited. */
+function libraryOrder(rows, seen, found) {
+  const rank = new Map((found || []).map((id, n) => [id, n]));
+  const key = (row) => (rank.has(row.id) ? 0 : seen.has(row.id) ? 1 : 2);
+  return [...rows].sort((a, b) => key(a) - key(b) || (rank.get(a.id) ?? 0) - (rank.get(b.id) ?? 0) || String(b.last_edited || '').localeCompare(String(a.last_edited || '')));
+}
+
+/** The folders to grant for `entries`' files, as libraryDirs does for a project's, the first `MAX_LIBRARY_DIRS` in the entries' order. */
+function entryDirs(entries, granted, home = os.homedir()) {
+  const out = [];
+  for (const entry of entries) {
+    if (out.length >= MAX_LIBRARY_DIRS) break;
+    const dir = !entry.path ? null : entry.type === 'folder' ? path.resolve(entry.path) : path.dirname(path.resolve(entry.path));
+    if (!dir || dir === path.parse(dir).root || dir === path.resolve(home) || [...granted, ...out].some((root) => within(dir, root))) continue;
+    try { if (!fs.statSync(dir).isDirectory()) continue; } catch { continue; }
+    out.push(dir);
+  }
+  return out;
+}
+
+/**
+ * What a question asked outside every project carries → buildContext's shape, `project` null. `ref`: the note it was
+ * written in ({ kind: 'note', id }); `question`: its words, as the line `@chat <question>` holds them, for its place;
+ * `found`: library ids its words were found in, best first. `entries` is the whole list (what was read while answering
+ * is matched against it, ./ask.cjs readWhileAnswering); `spaces`: every project's documents, each citable; `library`:
+ * { items, file }, the file being '' when it could not be written (the list is then sent, as <context_json>).
+ */
+async function buildLibraryContext(ctx, { ref = null, question = '', found = null } = {}) {
+  const rows = await ctx.libraryDb.list();
+  const seen = new Set();
+  const documents = [];
+  let from = 'the quick capture bar, outside any project';
+  if (ref && ref.kind === 'note') {
+    const note = await expandDoc(ctx, null, ref, { seen });
+    documents.push(block('note', note.title, markAsked(stripTitles(note.body), question ? `@chat ${question}` : '')));
+    from = `the quick capture bar, outside any project. The question is written in the note "${note.title}" (today's), where its place is marked; the lines just above it say what was in front of the person when they asked (a "From" line; asked from inside Engelbart, the document they were in, and an "On the Stage" line for what its Stage showed) and, as a quote under the one it was selected in, any text they had selected`;
+  }
+  // Nothing of Engelbart's is in front of a question typed over another app; the highlights of what the note mentions are.
+  const marked = mentionedBlock(await mentionedPapers(ctx, { dir: ctx.dataRoot }, rows.filter((row) => seen.has(row.id))));
+  documents.push(NO_STAGE, ...(marked ? [marked] : []));
+  const holding = await projectsHolding(ctx);
+  const listed = libraryOrder(rows.filter((row) => row.type !== 'image'), seen, found);
+  const texts = await sourceTexts(ctx, listed), notes = await noteTexts(ctx, listed);
+  const none = new Map();
+  const entries = listed.map((row) => {
+    const entry = entryFor(row, { dir: '\0' }, none);
+    return {
+      name: entry.name,
+      type: entry.type,
+      tags: entry.tags,
+      projects: holding.filter(({ held }) => held(row)).map(({ project }) => project.name),
+      path: entry.path ? path.resolve(entry.path) : entry.folderPath ? path.resolve(entry.folderPath) : null,
+      url: entry.url,
+      summary: entry.summaryStale ? null : entry.summary,
+      ...(texts.has(row.id) ? { text: texts.get(row.id) } : {}),
+      ...(notes.has(row.id) ? { notes: notes.get(row.id) } : {}),
+      lastEdited: entry.lastEdited,
+      mentioned: seen.has(row.id),
+    };
+  });
+  let file = libraryFile(ctx.dataRoot);
+  try {
+    fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
+    fs.writeFileSync(file, libraryText(entries), { mode: 0o600 });
+  } catch { file = ''; } // it cannot be written: the list is sent
+  const fields = '"projects" names the projects an item is in (none: it is in no project); "summary" is a blurb for deciding whether to open an item, not the item; "text" and "notes", where an item has them, are files: its text as the app keeps it, and the person\'s highlights on it.';
+  const about = file
+    ? `library: the person's whole library, all ${entries.length} items of every project, is the file ${file}. None of it is listed here: query it. It is JSON, one item after another, one field to a line (name, type, tags, projects, path, url, summary, then text and notes where an item has them, lastEdited, mentioned). Before you answer, search that file with Grep for the question's words, for names, and for the words a summary of the answer's source would use, with 8 lines of context either side of a match so that the item's name and path come with it; a line too long to be shown is read with Read at its line number. Search the items themselves as well: Grep over ${ctx.dataRoot} reaches every note, and the text of every PDF and read page (the files in assets/text) and the person's highlights (assets/notes); a match in one of those two folders belongs to the item whose "text" or "notes" is that file, found by searching the library file for the file's name, and is cited by that item's own path or url. Try other words before concluding the library has nothing on something, then open what you found by its path and answer from that. Never cite the file itself. ${fields}`
+    : `library: <context_json> lists the person's whole library, all ${entries.length} items of every project. ${fields}`;
+  const head = [
+    '<engelbart>',
+    'project: none',
+    about,
+    ...holding.map(({ project }) => `project "${project.name.replace(/[\r\n"]/g, ' ')}": ${project.dir}`),
+    ...(holding.length ? ['Each project keeps its own documents as the workspace.md files in its folder and the folders inside it. Any of them may be read, and cited like a note.'] : []),
+    `asked from: ${from}`,
+    'answer: it is read in the quick capture bar, a small panel over another app, where a citation is a number that opens its source in Engelbart when clicked. Asked to find something they have (a paper, a note, a page), open what you found and name each item with a citation of it right after its name, of the passage that answers when there is one, else of the item whole; that citation is how they get to the item. Never write a file path, a file name or a folder in the answer.',
+    ...(ctx.dataRoot ? [zoteroMirror.pointerLine(zoteroMirror.mirrorDir(ctx.dataRoot))].filter(Boolean) : []),
+    '</engelbart>',
+    instructionsBlock(ctx.dataRoot),
+    memoryBlock(ctx.dataRoot),
+  ].filter(Boolean).join('\n');
+  const granted = [ctx.dataRoot].filter(Boolean);
+  const dirs = [...granted, ...entryDirs(entries, granted, ctx.homeDir || os.homedir())];
+  for (const held of zoteroFiles(seen)) {
+    const folder = held.dir ? path.resolve(held.dir) : null;
+    if (!folder || folder === path.parse(folder).root || folder === path.resolve(os.homedir()) || dirs.some((root) => within(folder, root))) continue;
+    try { if (fs.statSync(folder).isDirectory()) dirs.push(folder); } catch { /* gone */ }
+  }
+  const files = mentionedFiles(rows, seen, ctx.homeDir || os.homedir());
+  return {
+    project: null, dirs, head, contextJson: file ? '' : `<context_json>\n${JSON.stringify(entries, null, 1)}\n</context_json>`, mentionedFiles: mentionedFilesBlock(files), files,
+    documents: documents.join('\n\n'), now: [NO_STAGE, marked || NO_HIGHLIGHTS].join('\n\n'), entries, workspaceName: '', topic: null,
+    spaces: holding.flatMap(({ spaces }) => spaces), library: { items: entries.length, file },
+  };
+}
+
+module.exports = { HERE, NO_STAGE, NO_HIGHLIGHTS, SELECTION_WAIT_MS, SCOPED, ZOTERO_READERS, LIBRARY_READERS, markPlace, markAsked, buildContext, buildLibraryContext, libraryFile, libraryText, libraryOrder, conversationBlock, catalogEntries, mentionedFiles, mentionedFilesBlock, libraryDirs, block, highlightBlock, paperOf, webPageOf };

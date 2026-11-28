@@ -244,7 +244,8 @@ export default function Home({ projects, trashed = [], library, onCreateScreen, 
 
   async function openRow(row) {
     setPeek(null);
-    if (isNote(row) && row.project_id) { onOpenNote(row); return; }
+    // A note opens as a tab in its project; a daily note (2026-11-17, no project's) in the project edited last.
+    if (isNote(row) && (row.project_id || hasTag(row, 'daily'))) { onOpenNote(row); return; }
     // Anything else opens on a workspace's Stage (2026-09-23), never in the default browser: a workspace that holds it,
     // else the project it is in, else the one last open.
     try {

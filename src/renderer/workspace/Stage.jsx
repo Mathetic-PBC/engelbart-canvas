@@ -8,8 +8,8 @@ import { api, errorMessage } from '../api.js';
 import { usePreviewTouch, useSandboxes } from '../ui/SandboxProgress.jsx';
 import { previewLibraryId } from '../model/sandbox-notifications.js';
 import { KindGlyph, SEARCH, FOLDER, Expand, Collapse } from '../ui/Icons.jsx';
-import { kindOf, stripScheme, OPEN_IN_BROWSER } from '../model/address.js';
-import { MAX_TABS, CLOSED_MAX, closedEntry, SAVE_LABEL, TAB_ICON_SIDE_W, tabLook, tabWidth, WAKE_RETRY_MS, addressKey, afterClose, landTab, landingFinds, linkPlan, looksLikePlace, onStage, placeTab, previewName, previewWait, restoreTabs, stageRows, stageSnapshot, tabKey, tabPlace, parseTable, withPassage, withFoundSections, tabSource, sourceKey, sameSource } from '../model/stage.js';
+import { kindOf, stripScheme, copiedAddress, OPEN_IN_BROWSER } from '../model/address.js';
+import { CLOSED_MAX, closedEntry, SAVE_LABEL, TAB_ICON_SIDE_W, tabLook, tabWidth, WAKE_RETRY_MS, addressKey, afterClose, landTab, landingFinds, linkPlan, looksLikePlace, onStage, placeTab, previewName, previewWait, restoreTabs, keepsCopy, opensAtAddress, copyRowAt, stageRows, stageSnapshot, tabKey, tabPlace, parseTable, withPassage, withFoundSections, tabSource, sourceKey, sameSource } from '../model/stage.js';
 import { markdownBlocks, inlineRuns } from '../model/markdown.js';
 import PaperView from '../pdf/PaperView.jsx';
 import { withAsk } from '../pdf/canvas.js';
@@ -19,6 +19,23 @@ import FindCard from '../ui/FindCard.jsx';
 import { ContextMenu } from './SidebarPanels.jsx';
 
 const IS_MAC = typeof navigator !== 'undefined' && /Mac/i.test(navigator.platform || '');
+
+// A person on Curius, round: their picture when Curius gives one, else their initial on the pale colour Curius gives
+// their name (its extension's sum over the first name's letters; main/browser/page-preload.cjs curiusHue is the same).
+function curiusHue(name) {
+  let sum = 0;
+  for (const ch of String(name || '')) sum = ch.charCodeAt(0) + ((sum << 5) - sum);
+  return ((sum % 360) + 360) % 360;
+}
+function CuriusFace({ person, style }) {
+  const [failed, setFailed] = React.useState(false);
+  const first = person.first || person.name || '?', hue = curiusHue(first);
+  return (
+    <span data-curius-face="1" style={{ flex: 'none', width: 18, height: 18, borderRadius: '50%', overflow: 'hidden', boxSizing: 'border-box', border: '1.5px solid #fff', display: 'flex', alignItems: 'center', justifyContent: 'center', background: `hsl(${hue},55%,87%)`, color: `hsl(${hue},55%,28%)`, font: '600 9.5px/1 var(--font-sans)', ...style }}>
+      {person.picture && !failed ? <img src={person.picture} alt="" referrerPolicy="no-referrer" onError={() => setFailed(true)} style={{ width: '100%', height: '100%', objectFit: 'cover', display: 'block' }} /> : first.trim()[0].toUpperCase()}
+    </span>
+  );
+}
 
 // The Stage (Claude Design "Add - Mention Stage.dc.html", 2026-09-23): the Browser and the Paper pane made one. A tab
 // shows whatever it was given — a library row, a link, a file on disk — in the way its format asks:
@@ -34,7 +51,7 @@ const IS_MAC = typeof navigator !== 'undefined' && /Mac/i.test(navigator.platfor
 // state.json `stages`): each comes back with its title, unshown, and opens the first time it comes forward. ⌘T and ⌘W
 // work from anywhere but the terminal and bring the Stage forward; ⌘F finds in whatever is in front. The address field opens anything: a link or a path goes there, words list
 // this workspace, then the library (never notes: they open in the middle), then a web search. Its right end is the
-// thing's place in the library (+ Save / + Workspace / ✓, Add - Mention.dc.html); a web pdf is saved as a copy.
+// thing's place in the library (+ Save / + Project / ✓, Add - Mention.dc.html); a web pdf is saved as a copy.
 // A link may name a passage (2026-09-30, @discover's guide: `address#find=words`, model/stage.js splitTarget): its tab
 // keeps it as `pendingFind` until what it shows is ready — a pdf drawn (PaperView `target`), a page loaded, a file drawn
 // here — then finds it once: the match in front is scrolled to, and in a pdf the find card opens with the words (a page
@@ -192,10 +209,10 @@ function SaveCard({ title, onSave, onClose, cardRef }) {
           {tip === 'lib' && <SaveTip text="Add to library only" />}
         </div>
         <div style={{ position: 'relative', display: 'flex' }}>
-          <button type="button" className="hov-save" disabled={busy} onClick={() => commit(true)} onMouseEnter={() => setTip('ws')} onMouseLeave={() => setTip(null)} aria-label="Add to library and this workspace" style={{ ...button, border: '1px solid #eaeaea', background: '#f2f2f2', color: '#171717', transition: 'border-color 120ms, background 120ms' }}>
-            <Grid /><span style={{ fontWeight: 600 }}>Workspace</span>
+          <button type="button" className="hov-save" disabled={busy} onClick={() => commit(true)} onMouseEnter={() => setTip('ws')} onMouseLeave={() => setTip(null)} aria-label="Add to library and this project" style={{ ...button, border: '1px solid #eaeaea', background: '#f2f2f2', color: '#171717', transition: 'border-color 120ms, background 120ms' }}>
+            <Grid /><span style={{ fontWeight: 600 }}>Project</span>
           </button>
-          {tip === 'ws' && <SaveTip text="Add to library and this workspace" />}
+          {tip === 'ws' && <SaveTip text="Add to library and this project" />}
         </div>
       </div>
     </div>
@@ -468,6 +485,12 @@ const Stage = React.forwardRef(function Stage({ projectId, visible, full, onFull
   const blank = !pdf && !view && !page && k.kind === 'blank' && !tab.restore; // (a tab given back shows nothing while it opens)
   const web = tab.web;
   const failed = page && web && web.error ? web.error : null;
+  // A saved page whose address cannot be reached (no network, the site gone) shows the copy kept of it (2026-11-21): the
+  // tab goes to the copy's file, once for that failure, and the address field then says so by showing the file.
+  const fallBack = failed && keepsCopy(tab.row) && addressKey(failed.url || '') === addressKey(tab.row.url) ? tab.row : null;
+  React.useEffect(() => {
+    if (fallBack) readPath(tab.id, fallBack.path, fallBack.id);
+  }, [tab.id, fallBack ? fallBack.id : null, failed ? failed.code : 0]); // eslint-disable-line react-hooks/exhaustive-deps
   // A sandbox's preview waits for its first page (2026-10-04): asleep, it can take seconds to wake and its first load can
   // fail meanwhile. "Waking…" shows in its place, a failed load is retried, and after a minute Couldn't load says so.
   const sandboxes = useSandboxes();
@@ -617,14 +640,22 @@ const Stage = React.forwardRef(function Stage({ projectId, visible, full, onFull
   React.useEffect(() => { setAnnotMenu(null); }, [tab.id, srcKey]);
   // Curius (2026-11-11): while it is connected, a web page's menu has its switch; a pdf's too when it has an address on
   // the web (2026-11-12: its highlights go there as a page's do, main/curius/curius.cjs `paper`).
-  const [curiusOn, setCuriusOn] = React.useState(false);
+  // 2026-11-22: its two switches (write, read) are in the menu too, and with reading on the page in front says who saved
+  // it on Curius (`curiusPage`: main asks Curius once for a page, curius.cjs network).
+  const [curiusNow, setCuriusNow] = React.useState(null); // the connection's status
   React.useEffect(() => {
     if (typeof api.curiusStatus !== 'function') return undefined;
     let live = true;
-    api.curiusStatus().then((status) => { if (live) setCuriusOn(!!(status && status.connected)); }).catch(() => {});
-    const off = typeof api.onCurius === 'function' ? api.onCurius((status) => { if (live) setCuriusOn(!!(status && status.connected)); }) : () => {};
+    api.curiusStatus().then((status) => { if (live) setCuriusNow(status || null); }).catch(() => {});
+    const off = typeof api.onCurius === 'function' ? api.onCurius((status) => { if (live && status) setCuriusNow(status); }) : () => {};
     return () => { live = false; off(); };
   }, []);
+  const curiusOn = !!(curiusNow && curiusNow.connected);
+  const setCuriusOption = (key, on) => {
+    if (typeof api.curiusOptions !== 'function') return;
+    setCuriusNow((now) => (now ? { ...now, [key]: on } : now));
+    Promise.resolve(api.curiusOptions({ [key]: on })).then((status) => { if (status) setCuriusNow(status); }, (error) => { if (onError) onError(error); });
+  };
   const pdfRow = pdf && pdf.rowId ? (library || []).find((r) => r && r.id === pdf.rowId) || null : null;
   const pdfAddress = pdf ? (pdfRow ? pdfRow.url || '' : pdf.url || '') : '';
   const curiusHere = curiusOn && (pdf ? /^https?:/i.test(pdfAddress) : !!web && /^https?:/i.test(web.url || ''));
@@ -634,6 +665,18 @@ const Stage = React.forwardRef(function Stage({ projectId, visible, full, onFull
     update(id, (t) => ({ ...t, annot: { key, own: false, style: null, ...(t.annot && t.annot.key === key ? t.annot : {}), curiusOff: !on } }));
     Promise.resolve(api.setCuriusOff(where, !on)).then((settings) => takeSettings(id, key, settings), (error) => { if (onError) onError(error); });
   };
+  // Who saved the page in front on Curius, and how many highlights it has there: asked when the page, the connection,
+  // reading or the page's own switch changes; nothing while reading is off.
+  const curiusReads = curiusOn && curiusNow.read !== false && !pdf && !!web && /^https?:/i.test(web.url || '') && !(web && web.loading) && !(annot && annot.curiusOff);
+  const curiusAddress = curiusReads ? web.url : '';
+  const [curiusPage, setCuriusPage] = React.useState(null); // { url, people, highlights }
+  React.useEffect(() => {
+    if (!curiusAddress || typeof api.curiusPage !== 'function') { setCuriusPage(null); return undefined; }
+    let live = true;
+    Promise.resolve(api.curiusPage(curiusAddress)).then((got) => { if (live) setCuriusPage(got ? { url: curiusAddress, ...got } : null); }, () => { if (live) setCuriusPage(null); });
+    return () => { live = false; };
+  }, [curiusAddress, !!(curiusNow && curiusNow.everyone)]); // (asked again when whose highlights show changes)
+  const curiusOthers = curiusPage && curiusPage.url === curiusAddress ? (curiusPage.people || []).filter((person) => !person.me) : [];
   const closeAnnotMenu = React.useCallback(() => setAnnotMenu(null), []);
   // A style picked in the menu: the tab's at once, then main's answer (which every window hears).
   const pickStyle = (style) => {
@@ -767,8 +810,9 @@ const Stage = React.forwardRef(function Stage({ projectId, visible, full, onFull
       }).catch((error) => update(id, (t) => (t.pdf && t.pdf.seq === seq ? { ...t, pdf: { ...t.pdf, loading: false, error: errorMessage(error) } } : t)));
       return;
     }
-    // (a picture kept with the address it was dragged from shows its copy, as a saved pdf does: MATH-19)
-    if (row.url && !(row.path && (row.type === 'html' || row.type === 'image'))) { update(id, (t) => ({ ...t, url: row.url, file: null, pdf: null })); load(id, row.url); return; }
+    // (a picture kept with the address it was dragged from shows its copy, as a saved pdf does: MATH-19; a saved page
+    // opens where it came from, 2026-11-21: model/stage.js opensAtAddress)
+    if (opensAtAddress(row)) { update(id, (t) => ({ ...t, url: row.url, file: null, pdf: null })); load(id, row.url); return; }
     if (row.path) readPath(id, row.path, row.id);
     else if (row.folder_path) readPath(id, row.folder_path, row.id);
   };
@@ -806,7 +850,7 @@ const Stage = React.forwardRef(function Stage({ projectId, visible, full, onFull
   const openRow = (row, find = '', to = '', options = {}) => {
     if (isGithubSignIn(row.url) && !row.path) { quiet(api.openExternal(row.url)); return; }
     // Open already (MATH-16): its tab comes to the front as it was left, where it was read to; ⌘-click opens another.
-    const where = row.path ? fileUrl(row.path) : row.url || '', also = where && addressKey(where) ? `l:${addressKey(where)}` : '';
+    const where = opensAtAddress(row) && row.type !== 'pdf' ? row.url : row.path ? fileUrl(row.path) : row.url || '', also = where && addressKey(where) ? `l:${addressKey(where)}` : '';
     const id = claim(`i:${row.id}`, find, to, { ...options, also });
     if (id) showRow(id, row);
   };
@@ -825,13 +869,11 @@ const Stage = React.forwardRef(function Stage({ projectId, visible, full, onFull
     const id = claim(`l:${addressKey(fileUrl(file))}`, '', '', options);
     if (id) readPath(id, file, null);
   };
-  // Files from the computer open as tabs of their own; + Save is what puts them in the library. Past 15, the rest are left.
+  // Files from the computer open as tabs of their own; + Save is what puts them in the library.
   const openPaths = (paths) => {
-    let room = MAX_TABS - tabsRef.current.filter((t) => tabKey(t) || t.pdf || t.file).length;
     for (const file of paths) {
-      if (room <= 0) break;
       const id = claim(`l:${addressKey(fileUrl(file))}`);
-      if (id) { readPath(id, file, null); room -= 1; }
+      if (id) readPath(id, file, null);
     }
   };
   const chooseFiles = async () => {
@@ -841,7 +883,6 @@ const Stage = React.forwardRef(function Stage({ projectId, visible, full, onFull
   };
 
   const newTab = () => {
-    if (tabsRef.current.length >= MAX_TABS) return;
     const fresh = blankTab();
     setTabs((current) => [...current, fresh]);
     setActiveId(fresh.id);
@@ -862,7 +903,7 @@ const Stage = React.forwardRef(function Stage({ projectId, visible, full, onFull
   // The tab closed last comes back in a tab of its own, in front; a lone tab nothing was opened in gives way to it.
   const reopenTab = () => {
     const entry = closed.current[closed.current.length - 1];
-    if (!entry || tabsRef.current.length >= MAX_TABS) return false;
+    if (!entry) return false;
     closed.current = closed.current.slice(0, -1);
     const back = { ...blankTab(), restore: { ...entry } };
     setTabs((current) => (current.length === 1 && current[0].url === 'about:blank' && !current[0].item && !current[0].file && !current[0].pdf && !current[0].restore ? [back] : [...current, back]));
@@ -892,7 +933,10 @@ const Stage = React.forwardRef(function Stage({ projectId, visible, full, onFull
     const page = viewer && typeof viewer.currentPage === 'function' ? viewer.currentPage() : 0;
     return { rowId: p.rowId || null, url: p.rowId ? null : p.url, page: page > 0 ? page : 1, kind: 'pdf' };
   };
-  React.useImperativeHandle(ref, () => ({ openRow, openInput, openPaths, openFile, newTab, closeTab: () => closeTab(tab.id), tabAt, front }));
+  // What is in front, for the capture bar (2026-11-22): what it is called, its address or path (what ⌘S saves), the
+  // library's row when it is one, and the tab (a web page's selection is asked of its view by main).
+  const shown = () => (pageInput ? { kind: pdf ? 'pdf' : page ? 'web' : 'file', title: pageTitle || stripScheme(pageInput), input: pageInput, rowId: (tab.row && tab.row.id) || (pdf && pdf.rowId) || null, tab: tab.id, savable } : null);
+  React.useImperativeHandle(ref, () => ({ openRow, openInput, openPaths, openFile, newTab, closeTab: () => closeTab(tab.id), tabAt, front, shown }));
 
   /* ------------------------------------------------------------------- @bart on a highlight (MATH-27) */
   // A finished answer onto its mark: the viewer in front adds it when it shows that pdf, and every tab holding the pdf
@@ -1024,6 +1068,9 @@ const Stage = React.forwardRef(function Stage({ projectId, visible, full, onFull
       if (row && onStage(row)) showRow(id, row); else dropTab(id);
       return;
     }
+    // (kept while it showed a saved page's copy, before a saved page opened at its address: it comes back as the page)
+    const saved = copyRowAt(libraryRef.current, entry.address);
+    if (saved) { update(id, (t) => ({ ...t, restore: null })); showRow(id, saved); return; }
     update(id, (t) => ({ ...t, restore: { ...entry, opening: true } }));
     navigate(id, entry.address).catch(() => {}).then(() => update(id, (t) => (t.restore ? { ...t, restore: null } : t)));
   }, [tab.id, tab.restore]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -1185,6 +1232,14 @@ const Stage = React.forwardRef(function Stage({ projectId, visible, full, onFull
 
   /* ------------------------------------------------------------------------------------------ the address list */
 
+  // The field hides the scheme; a copy of the address it shows carries it (model/address.js copiedAddress).
+  const copyAddress = (event) => {
+    const el = event.target, text = draft === shownDraft ? copiedAddress(draft, shownUrl, el.selectionStart, el.selectionEnd) : null;
+    if (!text || !event.clipboardData) return;
+    event.preventDefault();
+    event.clipboardData.setData('text/plain', text);
+    if (event.type === 'cut') { setDraft(draft.slice(el.selectionEnd)); setTyping(true); }
+  };
   const query = typing && draft !== shownDraft ? draft.trim() : '';
   React.useEffect(() => {
     if (!query || !looksLikePlace(query)) { setFound(null); return undefined; }
@@ -1506,7 +1561,6 @@ const Stage = React.forwardRef(function Stage({ projectId, visible, full, onFull
   // replace it with an icon … create a new note for the current resource". Zoom keeps its keys (⌘+ ⌘− ⌘0, main's),
   // Import sign-ins is in Settings (ui/Settings.jsx); the rest went with the menu.
   const slotStyle = { flex: 1, width: '100%', background: '#fff' };
-  const tabsFull = tabs.length >= MAX_TABS;
   const listOpen = typing && rows.length > 0;
 
   return (
@@ -1568,7 +1622,7 @@ const Stage = React.forwardRef(function Stage({ projectId, visible, full, onFull
             <div style={{ marginTop: 3, font: '12px/1.4 var(--font-sans)', color: '#8f8f8f', overflowWrap: 'anywhere' }}>{placeOf(hoverTab)}</div>
           </div>
         )}
-        <button type="button" className="hov-tab-plus" onClick={newTab} disabled={tabsFull} aria-label="New tab" title={tabsFull ? '15 tabs is the most — close one first' : '⌘T'} style={{ position: 'relative', flex: 'none', opacity: tabsFull ? 0.4 : 1, alignSelf: 'center', width: 28, height: 28, margin: '2px 6px 0 6px', padding: 0, border: 0, borderRadius: '50%', background: 'transparent', cursor: tabsFull ? 'default' : 'pointer', font: '18px/1 var(--font-sans)', color: '#4d4d4d', transition: 'background 120ms' }}>+</button>
+        <button type="button" className="hov-tab-plus" onClick={newTab} aria-label="New tab" title="⌘T" style={{ position: 'relative', flex: 'none', alignSelf: 'center', width: 28, height: 28, margin: '2px 6px 0 6px', padding: 0, border: 0, borderRadius: '50%', background: 'transparent', cursor: 'pointer', font: '18px/1 var(--font-sans)', color: '#4d4d4d', transition: 'background 120ms' }}>+</button>
         {onFull && (
           <button type="button" className="hov-wash2" onClick={() => { setHover(null); onFull(); }} aria-label={full ? 'Exit full screen' : 'Full screen'} title={full ? 'Exit full screen' : 'Full screen'} data-stage-full={full ? '1' : '0'} style={{ flex: 'none', alignSelf: 'center', width: 28, height: 28, margin: '2px 0 0 auto', padding: 0, border: 0, borderRadius: 6, background: 'transparent', cursor: 'pointer', display: 'flex', alignItems: 'center', justifyContent: 'center', transition: 'background 120ms' }}>{full ? <Collapse /> : <Expand />}</button>
         )}
@@ -1591,10 +1645,25 @@ const Stage = React.forwardRef(function Stage({ projectId, visible, full, onFull
             onFocus={(event) => { const el = event.target; setTyping(true); setTimeout(() => { try { el.select(); } catch { /* gone */ } }, 0); }}
             onBlur={() => { setTyping(false); if (document.activeElement !== addressRef.current) setDraft((d) => (d.trim() ? d : shownDraft)); }}
             onKeyDown={onAddressKey}
+            onCopy={copyAddress}
+            onCut={copyAddress}
             spellCheck={false}
             aria-label="Open on stage"
             style={{ flex: 1, minWidth: 0, padding: 0, border: 0, outline: 'none', background: 'transparent', font: '400 13px/1.4 var(--font-sans)', color: '#171717', textAlign: 'left', ...(made && save.crumb && !typing ? { position: 'absolute', width: 1, opacity: 0, pointerEvents: 'none' } : {}) }}
           />
+          {/* Who saved the page on Curius (2026-11-22: "You don't have the profile pictures or the names"): each a round
+              picture (theirs when Curius gives one, else their initial on the pale colour Curius gives their name), the
+              first three, then their first names. */}
+          {curiusOthers.length > 0 && !typing && (
+            <span data-curius-people={curiusOthers.length} title={`On Curius: ${curiusOthers.map((person) => person.name).filter(Boolean).join(', ')}`} style={{ flex: 'none', display: 'flex', alignItems: 'center', gap: 6, maxWidth: 220, cursor: 'default' }}>
+              <span style={{ flex: 'none', display: 'flex', alignItems: 'center' }}>
+                {curiusOthers.slice(0, 3).map((person, i) => <CuriusFace key={person.userLink || i} person={person} style={{ marginLeft: i ? -5 : 0 }} />)}
+              </span>
+              <span style={{ minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', font: '400 12px/1.5 var(--font-sans)', color: '#4d4d4d' }}>
+                {curiusOthers.slice(0, 2).map((person) => person.first || person.name).join(', ')}{curiusOthers.length > 2 ? ` +${curiusOthers.length - 2}` : ''}
+              </span>
+            </span>
+          )}
           {source && !typing && (
             <button
               ref={slidersRef}
@@ -1642,7 +1711,7 @@ const Stage = React.forwardRef(function Stage({ projectId, visible, full, onFull
           <button type="button" className="hov-wash" data-stage-box={boxing === tab.id ? 'on' : 'off'} aria-pressed={boxing === tab.id} onClick={() => quiet(api.browserBox(tab.id))} aria-label="Box part of the page" title="Box part of the page (or hold ⌥ and drag)" style={{ ...ICON_BUTTON, display: 'flex', alignItems: 'center', justifyContent: 'center', background: boxing === tab.id ? '#f2f2f2' : 'transparent', color: boxing === tab.id ? '#0070f3' : '#4d4d4d' }}><BoxGlyph /></button>
         )}
         {annotMenu && source && !typing && (
-          <AnnotationMenu at={annotMenu} anchor={slidersRef} settings={annot} sections={sectionsHere ? sectionsHere.length : 0} onStyle={pickStyle} onSections={showSections} curius={curiusHere ? !(annot && annot.curiusOff) : null} onCurius={setCurius} onClose={closeAnnotMenu} />
+          <AnnotationMenu at={annotMenu} anchor={slidersRef} settings={annot} sections={sectionsHere ? sectionsHere.length : 0} onStyle={pickStyle} onSections={showSections} curius={null /* its own switch for the page went (2026-11-22, Hudson: "Get rid of the top one because it's redundant"): Write and Read are the switches */} onCurius={setCurius} curiusOptions={curiusOn ? { write: curiusNow.write !== false, read: curiusNow.read !== false } : null} onCuriusOption={setCuriusOption} onClose={closeAnnotMenu} />
         )}
         {saving && saveState === 'none' && <SaveCard key={pageInput} title={pageTitle || stripScheme(pageInput)} onSave={save.onSave} onClose={() => setSaving(false)} cardRef={saveCard} />}
         {/* A note on what is in front (2026-11-15, where the ⋮ menu was): named after it, its first line the item's

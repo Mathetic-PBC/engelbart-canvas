@@ -58,3 +58,15 @@ export function stripScheme(u) {
   const back = kindOf(bare).url;
   return back && (back === u || `${back}/` === u) ? bare : u;
 }
+
+/**
+ * What a copy from the address field puts on the clipboard (2026-11-21, Hudson: "make the links https:// instead of
+ * www. when i copy them"): the field shows `shown` for the address `full`, its scheme hidden (stripScheme), so a copy
+ * that starts at the field's start takes the scheme with it, and a copy of all of it is the address itself, as a
+ * browser's is. `start`, `end`: the selection. → the text, or null to copy what is selected as it is.
+ */
+export function copiedAddress(shown, full, start, end) {
+  if (!SCHEME.test(String(full || '')) || !shown || shown === full || shown !== stripScheme(full)) return null;
+  if (start !== 0 || !(end > 0)) return null;
+  return end >= shown.length ? full : full.match(SCHEME)[0] + shown.slice(0, end);
+}

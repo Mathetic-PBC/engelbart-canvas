@@ -67,6 +67,7 @@ const { version } = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 
 if (!release) {
   run('node', ['scripts/build.mjs']);
   run('node', ['scripts/fetch-git.mjs', hostArch]);
+  run('node', ['scripts/build-keys.mjs', hostArch]); // quick capture's helper (Resources/keys)
   await build({ targets: Platform.MAC.createTarget(['dir'], Arch[hostArch]), config, publish: 'never' });
   console.log(`\nrelease/${hostArch === 'arm64' ? 'mac-arm64' : 'mac'}/Engelbart.app`);
 } else {
@@ -83,6 +84,7 @@ if (!release) {
   if (dirty) console.warn(`\nNote: uncommitted changes go into this release too:\n${dirty}\n`);
   run('node', ['scripts/build.mjs'], { NODE_ENV: 'production', ENGELBART_DEVELOPER: '0' }); // what ships has no test mode (src/main/developer.cjs)
   run('node', ['scripts/fetch-git.mjs', 'arm64', 'x64']);
+  run('node', ['scripts/build-keys.mjs', 'arm64', 'x64']);
   fs.mkdirSync(path.join(ROOT, 'release'), { recursive: true });
   for (const stale of fs.readdirSync(path.join(ROOT, 'release'), { withFileTypes: true })) {
     if (stale.isFile() && /^Engelbart-.*\.(dmg|zip|blockmap)$|^latest-mac\.yml$/.test(stale.name)) fs.rmSync(path.join(ROOT, 'release', stale.name));

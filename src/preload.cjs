@@ -222,6 +222,7 @@ const engelbartAPI = Object.freeze({
   setProjectDirectory: invoke('set-project-directory'),
   createWorkspace: invoke('create-workspace'),
   renameWorkspace: invoke('rename-workspace'),
+  moveWorkspace: invoke('move-workspace'), // (projectId, workspaceId, parentId | null): into another project of the same top-level one, or to its top
   setJournal: invoke('set-journal'),
   trashWorkspace: invoke('trash-workspace'),
   restoreWorkspace: invoke('restore-workspace'),
@@ -250,6 +251,15 @@ const engelbartAPI = Object.freeze({
   saveSettingsModels: invoke('save-settings-models'),
   clearModelChoice: invoke('clear-model-choice'),
   onModelsChanged: (callback) => subscribe('engelbart:models-changed', callback),
+  // Settings › Keyboard shortcuts (2026-11-17, src/main/capture): the changeable shortcuts, one set or put back, and
+  // quick capture's kept from firing while a new one is being pressed.
+  shortcuts: invoke('shortcuts'),
+  saveShortcut: invoke('save-shortcut'),
+  resetShortcut: invoke('reset-shortcut'),
+  shortcutsRecording: invoke('shortcuts-recording'),
+  allowFront: invoke('allow-front'),
+  openCapture: invoke('open-capture'),
+  onShortcutsChanged: (callback) => subscribe('engelbart:shortcuts-changed', callback),
   copyText: invoke('copy-text'),
   copyImage: invoke('copy-image'),
   onBartProgress: (callback) => subscribe('engelbart:bart-progress', callback),
@@ -466,6 +476,8 @@ const engelbartAPI = Object.freeze({
   curiusStatus: invoke('curius-status'),
   curiusConnect: invoke('curius-connect'),
   curiusDisconnect: invoke('curius-disconnect'),
+  curiusOptions: invoke('curius-options'), // { write?, read? } → the status (2026-11-22: the two switches)
+  curiusPage: invoke('curius-page'), // (address) → { linkId, people, highlights } | null: what Curius has on a page
   curiusPast: invoke('curius-past'), // 'all' | 'none': the highlights made before connecting
   onCurius: (callback) => subscribe('engelbart:curius', callback),
   onAnnotationSettings: (callback) => subscribe('engelbart:annotation-settings', callback),

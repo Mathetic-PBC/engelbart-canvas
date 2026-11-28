@@ -1,10 +1,11 @@
 'use strict';
 
 // npm run build && npx electron scripts/smoke-next-workspace.cjs
-// Runs the real app, hidden, against disposable data, and presses ⌘J (2026-11-13). It checks that the workspaces used
-// last take turns, every one of them and round, with nothing typed in any; that one gone to by a click is then the
-// front, and the next press where you came from; and, from the state.json ⌘J had stopped on (three workspaces used in
-// another project since, this project's own all older than the hour), that this project's last three still take turns.
+// Runs the real app, hidden, against disposable data, and presses ⌘J (2026-11-13; 2026-11-22, Hudson: "I don't like how
+// Command+J includes ones that I just click on ... There should always be at least three ... They should persist even
+// for weeks"). It checks that the three workspaces worked in last take turns though that was weeks ago; that one only
+// gone to (by a click, or kept as gone to before) is not among them; that renaming one makes it one; that with one
+// worked in ⌘J still has three places; and that another project's take none of this project's three.
 const { app, BrowserWindow } = require('electron');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -70,50 +71,67 @@ app.whenReady().then(async () => {
     for (const name of ['One', 'Two', 'Three']) theirs.push((await api(wc, `createWorkspace(${JSON.stringify(elsewhere.project.id)}, ${JSON.stringify({ name, parentId: null })})`)).id);
     const stateFile = path.join(root, '.engelbart', 'state.json');
     const iso = (minutes) => new Date(Date.now() - minutes * 60000).toISOString();
-    // The app reopens where it was; being there is recorded as using it, which puts it at the front. → where it is
+    // The app reopens where it was. Being there is not using it (2026-11-22): state.json's `recent` stays as written. → where it is
     const open = async (recent, at = null) => {
       const state = JSON.parse(fs.readFileSync(stateFile, 'utf8'));
       fs.writeFileSync(stateFile, JSON.stringify({ ...state, projectId: pid, ...(at ? { workspaceId: at } : {}), agents: [], recent }, null, 2));
       wc.reload();
       const opened = await until(async () => { const id = await here(wc).catch(() => null); return ids.includes(id) && (!at || id === at) ? id : null; }, 'the project open on a workspace');
-      await until(async () => { const nav = await api(wc, 'nav()'); return nav.recent[0] && nav.recent[0].workspaceId === opened; }, 'being in it recorded as using it');
-      await pause(300);
+      await pause(500);
       return opened;
     };
+    const mine = async () => (await api(wc, 'nav()')).recent.filter((entry) => entry.projectId === pid).map((entry) => nameOf(entry.workspaceId));
+    const weeks = (n) => iso(n * 7 * 24 * 60);
+    const [, b, c, d, e] = ids;
 
-    /* ------------------------------------------------ five used in the last hour, none typed in here */
-    await open(ids.map((id, i) => ({ projectId: pid, workspaceId: id, at: iso(10 + i), wrote: null })), a);
+    /* ------------------------------------------------ three worked in weeks ago; one only gone to a minute ago */
+    await open([
+      { projectId: pid, workspaceId: d, at: iso(1), wrote: null }, // gone to (as kept from 2026-11-13 to 22): not one of ⌘J's
+      { projectId: pid, workspaceId: a, at: weeks(3), wrote: weeks(3) },
+      { projectId: pid, workspaceId: b, at: weeks(4), wrote: weeks(4) },
+      { projectId: pid, workspaceId: c, at: weeks(5), wrote: weeks(5) },
+    ], d);
+    assert.deepEqual(await mine(), ['Alpha', 'Beta', 'Gamma'], 'the three worked in last, weeks ago; the one only gone to is not among them');
     const round = [];
-    for (let press = 0; press < 5; press += 1) round.push(await next(wc));
-    assert.deepEqual(round.map(nameOf), ['Beta', 'Gamma', 'Delta', 'Epsilon', 'Alpha'], '⌘J goes through every workspace used in the last hour, and round');
-    let nav = await api(wc, 'nav()');
-    assert.deepEqual(nav.recent.filter((entry) => entry.projectId === pid).map((entry) => nameOf(entry.workspaceId)), names, 'turns keep the order');
+    for (let press = 0; press < 4; press += 1) round.push(await next(wc));
+    assert.deepEqual(round.map(nameOf), ['Alpha', 'Beta', 'Gamma', 'Alpha'], '⌘J goes through the three worked in, and round; never to the one only gone to');
+    assert.deepEqual(await mine(), ['Alpha', 'Beta', 'Gamma'], 'turns change nothing');
+    console.log('PASS the last three worked in stay for weeks; ⌘J goes round them');
 
-    // Gone to by a click (a row of the sidebar that is not where you are): the front, and the next press is where you
-    // came from, then on round.
+    // Gone to by a click (a row of the sidebar): still not one of them, and ⌘J goes to the first of the three.
     const rows = await js(wc, '[...document.querySelectorAll("[data-sb-project-row]")].filter((el)=>el.getBoundingClientRect().width).map((el)=>el.dataset.sbProjectRow)');
-    const to = rows.find((id) => ids.includes(id) && id !== a && id !== ids[1]);
-    assert.ok(to, `a row to click among ${JSON.stringify(rows.map(nameOf))}`);
-    await click(wc, await spot(wc, `[data-sb-project-row="${to}"]`));
-    await until(async () => (await here(wc)) === to, 'the clicked workspace open');
-    await until(async () => (await api(wc, 'nav()')).recent[0].workspaceId === to, 'and at the front');
-    await pause(300);
-    const after = [];
-    for (let press = 0; press < 5; press += 1) after.push(await next(wc));
-    assert.deepEqual(after.map(nameOf), [...names.filter((name) => name !== nameOf(to)), nameOf(to)], 'clicked to it from Alpha: back to Alpha, then the others, and round');
+    assert.ok(rows.includes(e), `Epsilon's row among ${JSON.stringify(rows.map(nameOf))}`);
+    await click(wc, await spot(wc, `[data-sb-project-row="${e}"]`));
+    await until(async () => (await here(wc)) === e, 'the clicked workspace open');
+    await pause(600);
+    assert.deepEqual(await mine(), ['Alpha', 'Beta', 'Gamma'], 'clicked on: not among ⌘J\'s');
+    assert.equal(nameOf(await next(wc)), 'Alpha', 'from one only clicked on, ⌘J goes to the one worked in last');
+    console.log('PASS a workspace only clicked on is not one of ⌘J\'s');
 
-    /* ------------------------------------------------ the state ⌘J had stopped on */
-    const opened = await open([
+    // Renamed: something was done with it. It is the first of them; the oldest of the three leaves.
+    await api(wc, `renameWorkspace(${JSON.stringify(pid)}, ${JSON.stringify(e)}, 'Epsilon renamed')`);
+    await until(async () => (await mine())[0] === 'Epsilon', 'the renamed workspace is the first of ⌘J\'s');
+    assert.deepEqual(await mine(), ['Epsilon', 'Alpha', 'Beta']);
+    console.log('PASS renaming one makes it one of ⌘J\'s');
+
+    /* ------------------------------------------------ fewer than three worked in: filled to three */
+    await open([{ projectId: pid, workspaceId: a, at: weeks(6), wrote: weeks(6) }], a);
+    assert.deepEqual(await mine(), ['Alpha'], 'one worked in');
+    const filled = [];
+    for (let press = 0; press < 3; press += 1) filled.push(await next(wc));
+    assert.ok(filled[0] && filled[1] && filled[0] !== filled[1] && ![filled[0], filled[1]].includes(a), `⌘J has two more places to go to (${filled.map(nameOf)})`);
+    assert.equal(filled[2], a, 'and round to the one worked in');
+    assert.ok(filled.slice(0, 2).includes(e), `the one changed last on disk (renamed) is one of the two (${filled.map(nameOf)})`);
+    assert.deepEqual(await mine(), ['Alpha'], 'going round wrote nothing');
+    console.log('PASS with one worked in, ⌘J still has three places: the others by when they last changed');
+
+    /* ------------------------------------------------ another project's take none of this one's three */
+    await open([
       ...theirs.map((id, i) => ({ projectId: elsewhere.project.id, workspaceId: id, at: iso(1 + i) })),
       ...ids.map((id, i) => ({ projectId: pid, workspaceId: id, at: iso(200 + 100 * i) })),
     ]);
-    const three = [opened, ...ids.filter((id) => id !== opened).slice(0, 2)]; // where it is, and the two used last before
-    const stale = [];
-    for (let press = 0; press < 4; press += 1) stale.push(await next(wc));
-    assert.deepEqual(stale.map(nameOf), [three[1], three[2], three[0], three[1]].map(nameOf), 'none used in the last hour: this project\'s last three take turns, whatever was used elsewhere since');
-    nav = await api(wc, 'nav()');
-    assert.deepEqual(nav.recent.filter((entry) => entry.projectId === pid).map((entry) => nameOf(entry.workspaceId)), three.map(nameOf));
-    assert.equal(nav.recent.filter((entry) => entry.projectId === elsewhere.project.id).length, 3, 'and the other project keeps its own three');
+    assert.deepEqual(await mine(), ['Alpha', 'Beta', 'Gamma'], 'none used in the last hour: this project\'s last three, whatever was used elsewhere since');
+    assert.equal((await api(wc, 'nav()')).recent.filter((entry) => entry.projectId === elsewhere.project.id).length, 3, 'and the other project keeps its own three');
     console.log('next workspace smoke: ok');
     app.exit(0);
   } catch (error) {

@@ -13,6 +13,8 @@ const db = require('./store/db.cjs');
 const projects = require('./store/projects.cjs');
 const library = require('./store/library.cjs');
 const search = require('./store/search.cjs');
+const { looseNote } = require('./store/daily.cjs');
+const LOOSE = ''; // the "project" a note of no project's saves are counted under (docHome)
 const annotationSettings = require('./store/annotation-settings.cjs');
 const guideSections = require('./store/guide-sections.cjs');
 const folderFiles = require('./store/folder-files.cjs');
@@ -50,6 +52,17 @@ function str(value, what, max = MAX_NAME) {
 
 function optStr(value, what, max = MAX_NAME) {
   return value == null ? null : str(value, what, max);
+}
+
+// The name a save gives a row: a page's own title, as long as the page made it (2026-11-21, Hudson: "get rid of this limit
+// when saving pages"; past 200 characters the save was refused). Never refused for its length; only what no title is
+// (past the library's NAME_MOST, store/db.cjs) is left off its end, so a page cannot write megabytes into the library.
+const NAME_SANITY = db.NAME_MOST;
+function givenName(options) {
+  const value = options && typeof options === 'object' ? options.name : null;
+  if (value == null) return null;
+  if (typeof value !== 'string') throw new TypeError('name must be a string');
+  return value.slice(0, NAME_SANITY);
 }
 
 // A document an agent is asked from: a note, a workspace, or (MATH-27, 2026-10-06) a highlight on a pdf in the Stage,
@@ -197,7 +210,7 @@ function createStore({ homeDir, rootDir = null, fixturesDir, inspectPdf: readPdf
 
   function describe() {
     const current = mode();
-    return { ...home.readConfig(layout.root), testMode: current === 'test', testModeAvailable: available, mode: current, home: layout.root, testRoot: layout.testRoot, dataRoot: current === 'test' ? layout.testRoot : layout.root };
+    return { ...home.readConfig(layout.root), testMode: current === 'test', testModeAvailable: available, dataCopy: process.env.ENGELBART_DATA_COPY === '1', mode: current, home: layout.root, testRoot: layout.testRoot, dataRoot: current === 'test' ? layout.testRoot : layout.root };
   }
 
   function requireTestMode() {
@@ -317,8 +330,25 @@ function registerEngelbartIpc({ appearance = null, curius = null, ipcMain, trust
     const id = `${projectId} ${key}`;
     const revision = (revisions.get(id) || 0) + 1;
     revisions.set(id, revision);
-    announce('doc:changed', { projectId, key, text, revision }, { except: win });
+    announce('doc:changed', { projectId, key, text, revision, ...(projectId === LOOSE ? { loose: true } : {}) }, { except: win });
     return revision;
+  };
+  // Whose turns and revisions a document's saves count in: its project's, or, for a note that is no project's (a daily
+  // note, store/daily.cjs), one count shared by every window, whichever project each has it open in (`loose` tells a
+  // window the change is its document's though the project is not its own).
+  const docHome = async (ctx, projectId, at) => (at.kind === 'note' && await looseNote(ctx, at.id) ? LOOSE : projectId);
+  // A document changed by the main process itself (2026-11-17, quick capture's entry in a daily note or a project's
+  // document): in the document's turn, from what it says on disk then, and told to every window as another window's save
+  // is. `change(text)` answers the new text. → { text, revision, changed }
+  const changeDoc = async (pid, ref, change) => {
+    const at = docRef(ref), key = docKeyOf(at), ctx = await store.context();
+    const projectId = pid == null ? null : str(pid, 'project id', 64), home = await docHome(ctx, projectId, at);
+    return inTurn(home, key, async () => {
+      const before = await projects.readDoc(ctx, projectId, at), text = change(before);
+      if (typeof text !== 'string' || text === before) return { text: before, revision: revisions.get(`${home} ${key}`) || 0, changed: false };
+      await projects.writeDoc(ctx, projectId, at, text);
+      return { text, revision: revised(null, home, key, text), changed: true };
+    });
   };
   // E2B previews (src/main/sandbox): library additions and workspace links that can start one run one at a time, and a
   // change of data mode waits for them, then stops every sandbox, before the old library closes.
@@ -508,7 +538,8 @@ function registerEngelbartIpc({ appearance = null, curius = null, ipcMain, trust
   });
   handle('record-edit', withCtx((ctx, pid, wid) => { projects.recordEdit(ctx, str(pid, 'project id', 64), str(wid, 'workspace id', 64)); navChanged(); return true; }));
   // Going to a workspace is using it (2026-11-13); `turn`: ⌘J went there, and it keeps its place among the recent ones.
-  handle('record-use', withCtx((ctx, pid, wid, how) => { projects.recordUse(ctx, str(pid, 'project id', 64), str(wid, 'workspace id', 64), { turn: !!how && how.turn === true }); navChanged(); return true; }));
+  // (going to a workspace: since 2026-11-22 it is not among ⌘J's for that, projects.cjs recordUse; the app no longer says so)
+  handle('record-use', withCtx((ctx, pid, wid) => { projects.recordUse(ctx, str(pid, 'project id', 64), str(wid, 'workspace id', 64)); return true; }));
   handle('seen-agents', withCtx((ctx, pid, wid) => { const seen = projects.seenAgents(ctx, str(pid, 'project id', 64), str(wid, 'workspace id', 64)); if (seen) navChanged(); return seen; }));
   handle('list-projects', withCtx((ctx) => projects.listProjects(ctx)));
   saving('create-project', withCtx((ctx, input) => projects.createProject(ctx, projectInput(input))), { project: (_args, out) => out && out.id });
@@ -765,7 +796,10 @@ function registerEngelbartIpc({ appearance = null, curius = null, ipcMain, trust
   }), { project: first });
   // A daily journal (2026-11-13): the project is marked (or no longer is), and today's project is made in it when it has none.
   saving('set-journal', withCtx((ctx, pid, wid, on) => projects.setJournal(ctx, str(pid, 'project id', 64), str(wid, 'workspace id', 64), on === true)), { project: first });
-  saving('rename-workspace', withCtx((ctx, pid, wid, name) => projects.renameWorkspace(ctx, str(pid, 'project id', 64), str(wid, 'workspace id', 64), str(name, 'name'))), { project: first });
+  // (renamed: something was done with it, so it is one of ⌘J's, 2026-11-22)
+  saving('rename-workspace', withCtx((ctx, pid, wid, name) => { const out = projects.renameWorkspace(ctx, str(pid, 'project id', 64), str(wid, 'workspace id', 64), str(name, 'name')); try { projects.recordEdit(ctx, pid, wid); navChanged(); } catch { /* the rename stands */ } return out; }), { project: first });
+  // A project dragged onto another in the sidebar, or to the top (2026-11-24): moved there with what is nested in it.
+  saving('move-workspace', withCtx(async (ctx, pid, wid, parentId) => { const out = await projects.moveWorkspace(ctx, str(pid, 'project id', 64), str(wid, 'workspace id', 64), parentId == null ? null : str(parentId, 'parent id', 64)); navChanged(); return out; }), { project: first });
   // Delete in the switcher: the workspace, and all nested in it, into the sidebar's trash for a week; Restore there.
   saving('trash-workspace', withCtx((ctx, pid, wid) => { const out = projects.trashWorkspace(ctx, str(pid, 'project id', 64), str(wid, 'workspace id', 64)); navChanged(); return out; }), { project: first });
   saving('restore-workspace', withCtx((ctx, pid, wid) => { const out = projects.restoreWorkspace(ctx, str(pid, 'project id', 64), str(wid, 'workspace id', 64)); navChanged(); return out; }), { project: first });
@@ -821,10 +855,11 @@ function registerEngelbartIpc({ appearance = null, curius = null, ipcMain, trust
   handle('read-doc', withCtx((ctx, pid, ref) => projects.readDoc(ctx, str(pid, 'project id', 64), docRef(ref))));
   handleFor('write-doc', async (win, pid, ref, text) => {
     const projectId = str(pid, 'project id', 64), at = docRef(ref), key = docKeyOf(at);
-    return inTurn(projectId, key, async () => {
+    const home = await docHome(await store.context(), projectId, at);
+    return inTurn(home, key, async () => {
       const out = await projects.writeDoc(await store.context(), projectId, at, text);
       // A save that changes nothing is announced to no one; it answers with the revision the document is at.
-      const revision = out.lastEdited ? revised(win, projectId, key, text) : revisions.get(`${projectId} ${key}`) || 0;
+      const revision = out.lastEdited ? revised(win, home, key, text) : revisions.get(`${home} ${key}`) || 0;
       return { ...out, revision };
     });
   });
@@ -1128,7 +1163,7 @@ function registerEngelbartIpc({ appearance = null, curius = null, ipcMain, trust
   };
   saving('add-library-item', (input, options) => {
     const value = str(input, 'link or path', 4096);
-    const name = optStr(options && typeof options === 'object' ? options.name : null, 'name', 200);
+    const name = givenName(options);
     return queued(async () => {
       const ctx = await store.context();
       return added(ctx, await library.addItem(ctx, value, { describe, identifyRepo, inspectPdf, name }), value);
@@ -1205,7 +1240,7 @@ function registerEngelbartIpc({ appearance = null, curius = null, ipcMain, trust
   // A pdf read from the web, saved as a copy with its address (library.addPdfCopy; the Stage's Save sends its bytes).
   saving('add-library-pdf', withCtx(async (ctx, input, bytes, options) => {
     if (!(bytes instanceof Uint8Array)) throw new TypeError('pdf bytes are missing');
-    const row = await library.addPdfCopy(ctx, str(input, 'address', 8192), bytes, { inspectPdf, name: optStr(options && typeof options === 'object' ? options.name : null, 'name', 200) });
+    const row = await library.addPdfCopy(ctx, str(input, 'address', 8192), bytes, { inspectPdf, name: givenName(options) });
     pdfAdded();
     return row;
   }), { library: true });
@@ -1215,7 +1250,7 @@ function registerEngelbartIpc({ appearance = null, curius = null, ipcMain, trust
     if (!savePageFor) throw new Error('Pages cannot be saved here');
     const tab = str(tabId, 'tab id', 128);
     const address = str(input, 'address', 8192);
-    const name = optStr(options && typeof options === 'object' ? options.name : null, 'name', 200);
+    const name = givenName(options);
     return library.addPageCopy(await store.context(), address, (dir) => savePageFor(win, tab, dir), { name });
   }, { library: true, window: true });
   handle('lookup-library-item', withCtx((ctx, input) => library.lookupItem(ctx, str(input, 'link or path', 4096))));
@@ -1234,7 +1269,7 @@ function registerEngelbartIpc({ appearance = null, curius = null, ipcMain, trust
       const note = await projects.renameNote(ctx, row.project_id, row.id, str(name, 'name'));
       return ctx.libraryDb.get(note.id);
     }
-    return ctx.libraryDb.rename(row.id, str(name, 'name'));
+    return ctx.libraryDb.rename(row.id, str(name, 'name', NAME_SANITY)); // as long as a saved page's title may be
   }), { project: (_args, out) => out && out.project_id, library: true });
   handle('read-library-file', withCtx((ctx, id) => library.readLibraryFile(ctx, str(id, 'library id', 64))));
   handle('read-annotations', withCtx((ctx, id) => library.readAnnotations(ctx, str(id, 'library id', 64))));
@@ -1273,10 +1308,22 @@ function registerEngelbartIpc({ appearance = null, curius = null, ipcMain, trust
   handle('set-sections-hidden', withCtx((ctx, value, hidden) => { const where = sourceOf(value); return settingsChanged(where, annotationSettings.setSectionsHidden(ctx, where, hidden === true)); }));
   handle('set-curius-off', withCtx((ctx, value, off) => { const where = sourceOf(value); return settingsChanged(where, annotationSettings.setCuriusOff(ctx, where, off === true)); }));
   // Curius (main/curius/curius.cjs): its status never carries the sign-in.
-  const NO_CURIUS = { connected: false, name: '', userLink: '', choose: false, pending: false, syncing: false, error: '', sent: 0 };
+  const NO_CURIUS = { connected: false, name: '', userLink: '', choose: false, pending: false, syncing: false, error: '', sent: 0, write: true, read: true, everyone: false };
   handle('curius-status', async () => (curius ? curius.status() : NO_CURIUS));
   handle('curius-connect', async () => (curius ? curius.connect() : NO_CURIUS));
   handle('curius-disconnect', async () => (curius ? curius.disconnect() : NO_CURIUS));
+  // The two switches (2026-11-22): { write?, read? } → the status. And what Curius has on a page, for the Stage: who
+  // saved it and how many highlights are on it ({ linkId, people: [{ name, userLink, me }], highlights } or null).
+  handle('curius-options', async (value) => {
+    if (!curius) return NO_CURIUS;
+    const input = value && typeof value === 'object' ? value : {};
+    return curius.setOptions(Object.fromEntries(['write', 'read', 'everyone'].filter((key) => typeof input[key] === 'boolean').map((key) => [key, input[key]])));
+  });
+  handle('curius-page', async (url) => {
+    if (!curius || typeof curius.network !== 'function') return null;
+    const net = await curius.network(str(url, 'address', 8192));
+    return net ? { linkId: net.linkId, people: net.people.slice(0, 50).map((p) => ({ name: p.name, first: p.first, picture: p.picture, userLink: p.userLink, me: p.me })), highlights: net.highlights.length } : null;
+  });
   handle('curius-past', async (which) => (curius ? curius.choosePast(which === 'all' ? 'all' : 'none') : NO_CURIUS)); // the popup's answer
   // A source's suggested sections from every @discover guide the person has, this project's first (2026-11-11,
   // store/guide-sections.cjs): [{ label, find, to }].
@@ -1315,6 +1362,25 @@ function registerEngelbartIpc({ appearance = null, curius = null, ipcMain, trust
     if (!value.startsWith(store.layout.root + path.sep) && value !== store.layout.root) throw new Error('Only paths inside ~/.engelbart can be revealed');
     return revealItem(value);
   });
+  // A link or a file saved by the main process itself (quick capture's ⌘S, 2026-11-17): added as a dropped link or a
+  // typed path is, or, when the library has it already, the row it has. → { row, existed }
+  const addLink = (input) => queued(async () => {
+    const ctx = await store.context(), value = str(input, 'link or path', 8192);
+    try {
+      const row = /^https?:\/\//i.test(value)
+        ? await added(ctx, await library.addFromUrl(ctx, value, { fetch: fetchUrl, describe, identifyRepo, inspectPdf }), value)
+        : await added(ctx, await library.addItem(ctx, value, { describe, identifyRepo, inspectPdf }), value);
+      announce('engelbart:library-changed', {});
+      return { row, existed: false };
+    } catch (error) {
+      if (error && error.code === 'EXISTS' && error.row) return { row: error.row, existed: true };
+      throw error;
+    }
+  });
+  // What a page says of itself (its title and description), for a link typed into the capture bar.
+  const describeLink = async (url) => { try { return await describe({ url }); } catch { return null; } };
+  // What the main process itself may do (quick capture, src/main/capture): change a document, save a link.
+  return { changeDoc, addLink, describeLink };
 }
 
 module.exports = { createStore, registerEngelbartIpc, docRef, docKeyOf, highlightInput, stageInput, turnsInput };

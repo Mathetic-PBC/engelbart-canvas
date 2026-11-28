@@ -31,8 +31,14 @@ function metaContent(html, key) {
 
 /** `<title>` and the description a page gives of itself, from its html. */
 function readHtmlMeta(html) {
-  const text = String(html || '').slice(0, MAX_HTML_CHARS);
-  const title = text.match(/<title\b[^>]*>([\s\S]*?)<\/title>/i);
+  const whole = String(html || ''), text = whole.slice(0, MAX_HTML_CHARS);
+  let title = text.match(/<title\b[^>]*>([\s\S]*?)<\/title>/i);
+  // A title past MAX_HTML_CHARS (2026-11-21: YouTube's is some 850,000 characters in, after its scripts, which is why a
+  // pasted YouTube link was named "youtube.com/watch"): the first <title> of the rest, looked for by its tag alone.
+  if (!title && whole.length > MAX_HTML_CHARS) {
+    const at = whole.toLowerCase().indexOf('<title', MAX_HTML_CHARS - 6);
+    if (at >= 0) title = whole.slice(at, at + 4000).match(/<title\b[^>]*>([\s\S]*?)<\/title>/i);
+  }
   return { title: decode(title ? title[1] : '') || metaContent(text, 'og:title'), description: metaContent(text, 'description') || metaContent(text, 'og:description') };
 }
 

@@ -586,7 +586,7 @@ export default function App() {
               if (id) await openProject(id, { workspaceId: known ? last.workspaceId : null, stage: row });
             } catch (candidate) { fail(candidate); }
           }}
-          onOpenNote={(row) => openProject(row.project_id, { tab: { id: row.id, title: row.name } }).catch(fail)}
+          onOpenNote={(row) => { const id = row.project_id || (projects[0] && projects[0].id); if (id) openProject(id, { tab: { id: row.id, title: row.name } }).catch(fail); }}
           onLibraryChanged={() => loadHome().catch(fail)}
           onRename={async (id, name) => { try { await api.renameProject(id, name); await loadHome(); } catch (candidate) { fail(candidate); } }}
           onDelete={deleteProject}
@@ -649,7 +649,7 @@ export default function App() {
         <ConnectChip sessions={connectSessions} onOpen={openSession} />
         {/* The Agents button (./ui/AgentsButton.jsx) is stashed (2026-10-15, David): off the top bar for now. */}
         {AGENTS_BUTTON_SHOWN && <AgentsButton available={agentsAvailable(config)} onOpen={() => { void api.openAgentMap().catch(() => {}); }} />}
-        {config.testModeAvailable && <TestToggle testMode={config.testMode} busy={busy} onToggle={toggleTest} />}
+        {config.testModeAvailable && <TestToggle testMode={config.testMode} busy={busy} onToggle={toggleTest} copy={!!config.dataCopy} />}
       </WindowControls>
       {offerUp && (
         <GuidedSetupOffer onStart={() => { api.guidedOfferSeen('started').catch(() => {}); startGuided(); }} onDismiss={() => { setGuidedOffer(false); api.guidedOfferSeen('dismissed').catch(() => {}); }} />

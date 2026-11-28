@@ -62,7 +62,7 @@ test('numbered rows, 1. and 1), are lists that keep their number and mark (MATH-
 test('@Task is plain text since it went (2026-09-29): a checkbox is typed as - [ ]', async () => {
   const { parseLine, canonicalLine } = await load();
   assert.deepEqual(parseLine('@Task write the paper'), { type: 'p', text: '@Task write the paper' });
-  assert.deepEqual(parseLine('  @task nested'), { type: 'p', text: '  @task nested' });
+  assert.deepEqual(parseLine('  @task nested'), { type: 'p', text: '@task nested', depth: 1 }, 'set in a step (2026-11-21), still plain text');
   assert.equal(canonicalLine('@Task x'), '@Task x');
 });
 
@@ -95,7 +95,11 @@ test('a marker typed into a row that already draws one re-types the row', async 
 test('parseLine classifies headings, bart, quote, image and paragraphs', async () => {
   const { parseLine } = await load();
   assert.deepEqual(parseLine('## Title'), { type: 'h', level: 2, text: 'Title' });
-  assert.deepEqual(parseLine('#### not a heading'), { type: 'p', text: '#### not a heading' });
+  // four and five #s are headings too (2026-11-22, Hudson: "Support 4 and 5 hashtags for Markdown formatting as well"); six are not
+  assert.deepEqual(parseLine('#### Fourth'), { type: 'h', level: 4, text: 'Fourth' });
+  assert.deepEqual(parseLine('##### Fifth'), { type: 'h', level: 5, text: 'Fifth' });
+  assert.deepEqual(parseLine('###### not a heading'), { type: 'p', text: '###### not a heading' });
+  assert.deepEqual(parseLine('####no space'), { type: 'p', text: '####no space' });
   assert.deepEqual(parseLine('@chat hi there'), { type: 'bart', text: 'hi there' }, '@chat asks the agent called bart (2026-10-12)');
   assert.deepEqual(parseLine('@bart hi there'), { type: 'bart', text: 'hi there', agent: 'router' }, '@bart is the router');
   assert.deepEqual(parseLine('@bart'), { type: 'bart', text: '', agent: 'router' });
@@ -800,4 +804,42 @@ test('threads: a Build\'s card directly under its question is that turn\'s answe
   assert.deepEqual(threads(['@bart --build x', 'bart~> a1']).map((x) => [x.to, x.turns[0].pending, x.turns[0].build]), [[1, 'a1', undefined]]);
   const old = threads(['@bart --build x', 'build> abc0123456', '@chat next?', 'bart> ok']);
   assert.deepEqual(old.map((x) => [x.from, x.to, x.titleLine, x.turns.length]), [[0, 1, -1, 1], [2, 3, -1, 1]]);
+});
+
+test('a paragraph set in (2026-11-21, Tab): two spaces a step, its text what follows them, written back as read', async () => {
+  const { parseLine, parseLines, lineText, sameLine, insetLine, isInset, tokensOf, rawOffset, canonicalLine, selectionMarkdown, selectionHtml } = await load();
+  assert.deepEqual(parseLine('plain'), { type: 'p', text: 'plain' }, 'a line not set in is read as it was');
+  assert.deepEqual(parseLine(' one space'), { type: 'p', text: ' one space' }, 'one space is text');
+  assert.deepEqual(parseLine('  in'), { type: 'p', text: 'in', depth: 1 });
+  assert.deepEqual(parseLine('   in'), { type: 'p', text: ' in', depth: 1 }, 'a third space is text');
+  assert.deepEqual(parseLine('    in'), { type: 'p', text: 'in', depth: 2 });
+  assert.deepEqual(parseLine('  '), { type: 'p', text: '', depth: 1 }, 'an empty line set in');
+  assert.deepEqual(parseLine(`${' '.repeat(20)}deep`), { type: 'p', text: '    deep', depth: 8 }, 'eight steps at most; the rest is text');
+  // every other kind of line is read first
+  assert.equal(parseLine('  - row').type, 'list');
+  assert.equal(parseLine('  - [ ] task').type, 'todo');
+  assert.deepEqual(parseLine('  # not a heading'), { type: 'p', text: '# not a heading', depth: 1 });
+  assert.deepEqual(parseLine('  @chat not asked'), { type: 'p', text: '@chat not asked', depth: 1 });
+  assert.equal(parseLines(['```', '  code', '```'])[1].type, 'code', 'code keeps its spaces as code');
+  assert.equal(parseLines(['```', '  code', '```'])[1].text, '  code');
+  // the caret's text and the line it is written back as
+  for (const line of ['  in', '   in', '    two steps', '  ', `${' '.repeat(20)}deep`, 'plain', ' one']) {
+    const p = parseLine(line);
+    assert.equal(sameLine(p, lineText(p, line)), line, `round trip: ${JSON.stringify(line)}`);
+    assert.equal(canonicalLine(line), line);
+  }
+  const p = parseLine('    a **b** c');
+  assert.equal(isInset(p), true); assert.equal(isInset(parseLine('x')), false); assert.equal(isInset(parseLine('  - x')), false);
+  assert.equal(lineText(p, '    a **b** c'), 'a **b** c');
+  assert.equal(sameLine(p, 'changed'), '    changed');
+  assert.deepEqual(tokensOf(p, '    a **b** c'), ['a ', '**b**', ' c'], 'the active line holds the text, not the steps');
+  assert.equal(rawOffset(p, 0, '    a **b** c'), 0, 'a click at the first shown character is the start of the text');
+  assert.equal(rawOffset(p, 1, '    a **b** c'), 1);
+  assert.equal(insetLine(0, 'x'), 'x'); assert.equal(insetLine(3, 'x'), '      x'); assert.equal(insetLine(12, 'x'), `${' '.repeat(16)}x`);
+  // copied across lines from its start, it keeps its steps; cut into, it does not
+  const doc = ['first', '  set in', 'last'];
+  assert.equal(selectionMarkdown(doc, { line: 0, offset: 0 }, { line: 2, offset: 4 }), 'first\n  set in\nlast');
+  assert.equal(selectionMarkdown(doc, { line: 1, offset: 4 }, { line: 2, offset: 4 }), 'in\nlast');
+  assert.equal(selectionMarkdown(doc, { line: 1, offset: 0 }, { line: 1, offset: 3 }), 'set');
+  assert.equal(selectionHtml('first\n  set in'), 'first<br>&nbsp;&nbsp;&nbsp;&nbsp;set in');
 });

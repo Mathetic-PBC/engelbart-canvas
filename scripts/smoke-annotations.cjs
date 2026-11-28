@@ -116,7 +116,7 @@ app.whenReady().then(async () => {
     await press(wc, '[data-annotation-sections]');
     await until(async () => (await api(`annotationSettings(${JSON.stringify({ url: fileUrl })})`)).sectionsHidden === false, 'the sections shown again');
     // Curius (2026-11-11): wired, not connected in a fresh home (nothing is sent anywhere); a page's switch is kept
-    assert.deepEqual(await api('curiusStatus()'), { connected: false, name: '', userLink: '', choose: false, pending: false, syncing: false, error: '', sent: 0 }, 'Curius answers, not connected');
+    assert.deepEqual(await api('curiusStatus()'), { connected: false, name: '', userLink: '', choose: false, pending: false, syncing: false, error: '', sent: 0, write: true, read: true, everyone: false }, 'Curius answers, not connected');
     assert.equal((await api(`setCuriusOff(${JSON.stringify({ url: 'https://example.com/another' })}, true)`)).curiusOff, true, 'Curius off for a page');
     assert.equal((await api(`annotationSettings(${JSON.stringify({ url: 'https://example.com/another' })})`)).curiusOff, true, 'kept');
     console.log('PASS the switch hides the page\'s suggested sections and shows them again');

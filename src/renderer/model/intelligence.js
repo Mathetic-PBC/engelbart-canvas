@@ -46,6 +46,8 @@ export function defaultStep(models, agent, provider, level = 'standard') {
   if (agent === 'bart') return models.providers[provider].ladder[0];
   if (agent === 'brainstorm') return models.brainstorm.providers[provider];
   if (agent === 'discover') return models.discover.providers[provider][level];
+  // quick capture's reader (2026-11-18): one step per provider, as @brainstorm's
+  if (agent === 'capture') return models.capture.providers[provider];
   return models.build.providers[provider].default;
 }
 

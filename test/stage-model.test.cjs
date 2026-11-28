@@ -31,8 +31,8 @@ test('tabKey and addressKey: one page however it is spelled; the library row win
   assert.equal(tabKey({ url: 'about:blank', file: { path: '/Users/h/a.md' } }), 'l:file:///Users/h/a.md');
 });
 
-test('placeTab: what is open comes forward; a blank tab in front is used; at 15 the tab in front is replaced', async () => {
-  const { placeTab, MAX_TABS } = await load('stage');
+test('placeTab: what is open comes forward; a blank tab in front is used; else a new tab, however many there are', async () => {
+  const stage = await load('stage'), { placeTab } = stage;
   const tabs = [{ url: 'https://a.org' }, { url: 'about:blank' }, { item: 'p1' }];
   assert.deepEqual(placeTab(tabs, 0, 'i:p1'), { focus: 2 });
   assert.deepEqual(placeTab(tabs, 1, 'l:b.org'), { replace: 1 });
@@ -41,17 +41,18 @@ test('placeTab: what is open comes forward; a blank tab in front is used; at 15 
   const key = tabs[0] && (await load('stage')).tabKey(tabs[0]);
   assert.deepEqual(placeTab(tabs, 1, 'i:p9', { also: key }), { focus: 0 });
   assert.deepEqual(placeTab(tabs, 0, 'i:p1', { newTab: true }), { append: true });
-  const full = Array.from({ length: MAX_TABS }, (_, i) => ({ url: `https://s${i}.org` }));
-  assert.deepEqual(placeTab(full, 4, 'l:new.org'), { replace: 4 });
-  assert.equal(MAX_TABS, 15);
+  // no most (2026-11-20, "Get rid of the tab limit"): past the 15 there were, another tab
+  const full = Array.from({ length: 40 }, (_, i) => ({ url: `https://s${i}.org` }));
+  assert.deepEqual(placeTab(full, 4, 'l:new.org'), { append: true });
+  assert.equal(stage.MAX_TABS, undefined);
   // a blank-looking tab that holds a pdf or a file is not free
   assert.deepEqual(placeTab([{ url: 'about:blank', pdf: { url: '' } }], 0, 'l:b.org'), { append: true });
   // nor is one something was just sent to (files picked together land in tabs of their own)
   assert.deepEqual(placeTab([{ url: 'about:blank', claimed: true }], 0, 'l:b.org'), { append: true });
 });
 
-test('placeTab with newTab (a ⌘-click): a tab of its own though one shows it; still the blank tab in front; still 15 at most', async () => {
-  const { placeTab, linkPlan, MAX_TABS } = await load('stage');
+test('placeTab with newTab (a ⌘-click): a tab of its own though one shows it; still the blank tab in front', async () => {
+  const { placeTab, linkPlan } = await load('stage');
   const key = linkPlan('https://github.com/mqo00/rope', library).key;
   const rope = { url: 'https://github.com/mqo00/rope' };
   assert.deepEqual(placeTab([rope], 0, key), { focus: 0 }, 'a plain click: the tab that has it comes forward');
@@ -59,8 +60,8 @@ test('placeTab with newTab (a ⌘-click): a tab of its own though one shows it; 
   assert.deepEqual(placeTab([{ item: 'p1' }], 0, 'i:p1', { newTab: true }), { append: true }, 'a library row too');
   assert.deepEqual(placeTab([rope, { url: 'about:blank' }], 1, key, { newTab: true }), { replace: 1 }, 'the blank tab in front takes it');
   assert.deepEqual(placeTab([{ url: 'about:blank', claimed: true }], 0, key, { newTab: true }), { append: true }, 'not one something is on its way into');
-  const full = Array.from({ length: MAX_TABS }, (_, i) => (i === 2 ? rope : { url: `https://s${i}.org` }));
-  assert.deepEqual(placeTab(full, 4, key, { newTab: true }), { replace: 4 }, 'at 15 the tab in front is replaced, as a plain click on a new link does');
+  const full = Array.from({ length: 40 }, (_, i) => (i === 2 ? rope : { url: `https://s${i}.org` }));
+  assert.deepEqual(placeTab(full, 4, key, { newTab: true }), { append: true }, 'among forty, a tab of its own still');
   assert.deepEqual(placeTab(full, 4, key), { focus: 2 }, 'a plain click still brings the open one forward');
   assert.deepEqual(placeTab([rope], 0, key, {}), { focus: 0 }, 'without newTab, as before');
   assert.deepEqual(placeTab([rope], 0, key, { newTab: false }), { focus: 0 }, 'newTab: false is the same as none');
@@ -488,7 +489,7 @@ test('stageSnapshot: blank tabs, popups, files loading or failed and sandbox nam
 });
 
 test('restoreTabs: kept tabs come back unopened in order; a row gone from the library is left; what was opened meanwhile stays in front, once', async () => {
-  const { restoreTabs, tabKey, MAX_TABS } = await load('stage');
+  const { restoreTabs, tabKey } = await load('stage');
   let n = 0;
   const make = (entry) => ({ ...blank(`r${(n += 1)}`), restore: { ...entry } });
   const saved = { active: 2, tabs: [{ item: 'p1', title: 'ColBERT' }, { item: 'gone', title: 'Deleted' }, { address: 'https://example.org/second', title: 'Second page' }, { address: '/Users/h/notes.md', title: 'notes.md' }] };
@@ -525,12 +526,12 @@ test('restoreTabs: kept tabs come back unopened in order; a row gone from the li
   plan = restoreTabs([{ ...blank('o3'), claimed: true, url: 'http://www.example.org/second/' }], saved, library, make);
   assert.equal(plan.tabs.length, 3);
 
-  // At most MAX_TABS: kept ones past it are left, never one opened.
-  const many = { active: 0, tabs: Array.from({ length: MAX_TABS }, (_, i) => ({ address: `https://s${i}.org`, title: `s${i}` })) };
+  // However many were kept, all come back, and what was opened meanwhile after them.
+  const many = { active: 0, tabs: Array.from({ length: 40 }, (_, i) => ({ address: `https://s${i}.org`, title: `s${i}` })) };
   plan = restoreTabs([link], many, library, make);
-  assert.equal(plan.tabs.length, MAX_TABS);
-  assert.equal(plan.tabs[MAX_TABS - 1], link);
-  assert.equal(plan.tabs[MAX_TABS - 2].restore.title, `s${MAX_TABS - 2}`);
+  assert.equal(plan.tabs.length, 41);
+  assert.equal(plan.tabs[40], link);
+  assert.equal(plan.tabs[39].restore.title, 's39');
 });
 
 test('placeTab: a tab given back and not opened yet comes forward rather than a second one; it is not a blank tab to take', async () => {
@@ -599,4 +600,36 @@ test('closedEntry: what ⌘⇧T brings a closed tab back by (2026-11-15), a tab 
   assert.equal(closedEntry({ id: 't3', url: 'about:blank' }), null);
   assert.equal(closedEntry(null), null);
   assert.ok(CLOSED_MAX >= 10);
+});
+
+test('savesPageCopy: a plain page from the web is kept as a copy; a YouTube page is saved as its address (2026-11-21)', async () => {
+  const { savesPageCopy } = await load('stage');
+  const plain = { type: 'website', tags: [] };
+  assert.equal(savesPageCopy({ input: 'https://example.org/post', webPage: true, tabId: 't1' }, plain), true);
+  assert.equal(savesPageCopy({ input: 'https://www.youtube.com/watch?v=B6rKUf9DWRI', webPage: true, tabId: 't1' }, plain), false);
+  assert.equal(savesPageCopy({ input: 'https://youtu.be/B6rKUf9DWRI', webPage: true, tabId: 't1' }, plain), false);
+  assert.equal(savesPageCopy({ input: 'https://github.com/o/r', webPage: true, tabId: 't1' }, { type: 'website', tags: ['git'] }), false);
+});
+
+test('a saved page opens at its address; its copy is for when the address cannot be reached (2026-11-21)', async () => {
+  const { opensAtAddress, keepsCopy } = await load('stage');
+  const copy = { id: 'a', type: 'html', path: '/data/assets/pages/a/index.html', url: 'https://cosmosinstitute.substack.com/p/x' };
+  assert.equal(opensAtAddress(copy), true, 'a page saved as a copy opens where it came from');
+  assert.equal(keepsCopy(copy), true);
+  assert.equal(opensAtAddress({ id: 'b', type: 'website', path: null, url: 'https://example.org/' }), true);
+  assert.equal(keepsCopy({ id: 'b', type: 'website', path: null, url: 'https://example.org/' }), false);
+  assert.equal(opensAtAddress({ id: 'c', type: 'html', path: '/Users/me/site/index.html', url: null }), false, 'a page of one\'s own on disk is its file');
+  assert.equal(keepsCopy({ id: 'c', type: 'html', path: '/Users/me/site/index.html', url: null }), false);
+  assert.equal(opensAtAddress({ id: 'd', type: 'image', path: '/data/assets/images/d.png', url: 'https://example.org/d.png' }), false, 'a picture shows its copy (MATH-19)');
+  const mockup = { id: 'e', type: 'html', path: '/data/assets/pages/e/index.html', url: 'file:///Users/me/Desktop/mockup.html' };
+  assert.equal(opensAtAddress(mockup), false, 'a file of one\'s own kept with a file: address shows what was kept');
+  assert.equal(keepsCopy(mockup), false);
+  assert.equal(opensAtAddress(null), false); assert.equal(keepsCopy(null), false);
+  const { copyRowAt } = await load('stage');
+  const library = [copy, { id: 'c', type: 'html', path: '/Users/me/site/index.html', url: null }, { id: 'b', type: 'website', path: null, url: 'https://example.org/' }];
+  assert.equal(copyRowAt(library, '/data/assets/pages/a/index.html'), copy, 'a tab kept on the copy\'s file is the saved page');
+  assert.equal(copyRowAt(library, 'file:///data/assets/pages/a/index.html'), copy);
+  assert.equal(copyRowAt(library, '/Users/me/site/index.html'), null, 'a file of one\'s own stays a file');
+  assert.equal(copyRowAt(library, 'https://cosmosinstitute.substack.com/p/x'), null, 'an address is not a copy\'s file');
+  assert.equal(copyRowAt(library, ''), null);
 });

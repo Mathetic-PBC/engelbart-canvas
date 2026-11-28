@@ -1,0 +1,233 @@
+/* The capture bar (2026-11-17), from design/quick-capture-mockup. The page is a transparent window over a panel of
+   the system's own glass (src/main/capture/window.cjs): the bar draws nothing behind its contents, and what stands
+   around it (the picker, a preview, the pill) is the app's own card, as the design has it. Light and dark follow the
+   app's appearance (Settings › Appearance pins it; the glass follows the same), by the variables below, so the build's
+   own pairing of colours is not wanted here (scripts/theme-colors.cjs: theme-keep-file). */
+:root{
+  --font-sans:-apple-system,BlinkMacSystemFont,'SF Pro Text','SF Pro Display',system-ui,sans-serif;
+  --ease:cubic-bezier(.25,.1,.25,1);
+  --spring:cubic-bezier(.2,.9,.25,1.05);
+  --ink:#171717;--body:#262626;--mut:#4d4d4d;--fnt:#6f6f6f;--fnt2:#8f8f8f;
+  --acc:#0070f3;--acc-hov:#0761d1;--acc-soft:rgba(0,112,243,.12);--red:#e70022;--green:#14894a;
+  --wash:rgba(0,0,0,.05);--wash2:rgba(0,0,0,.08);--sel:rgba(0,112,243,.13);--rule:rgba(0,0,0,.07);
+  --cap-bg:linear-gradient(#fff,#f4f4f5);--cap-bd:rgba(0,0,0,.14);--cap-sh:0 1px 0 rgba(0,0,0,.12);
+  --pan:rgba(255,255,255,.97);--pan-bd:#e6e6e6;--pan-hov:#f3f3f3;--pan-on:#ececec;--pan-line:#eaeaea;--pi:#5c5c5c;
+  --edge:rgba(255,255,255,.7);
+}
+@media (prefers-color-scheme: dark){
+  :root{
+    --ink:#f2f2f2;--body:#e6e6e6;--mut:#b4b4b4;--fnt:#9a9a9a;--fnt2:#7d7d7d;
+    --acc:#3291ff;--acc-hov:#0070f3;--acc-soft:rgba(50,145,255,.2);--red:#ff4d5e;--green:#3ecf7a;
+    --wash:rgba(255,255,255,.06);--wash2:rgba(255,255,255,.1);--sel:rgba(50,145,255,.24);--rule:rgba(255,255,255,.08);
+    --cap-bg:linear-gradient(#3a3a3e,#2e2e32);--cap-bd:rgba(255,255,255,.12);--cap-sh:0 1px 0 rgba(0,0,0,.6);
+    --pan:rgba(38,38,42,.97);--pan-bd:rgba(255,255,255,.1);--pan-hov:rgba(255,255,255,.06);--pan-on:rgba(255,255,255,.11);--pan-line:rgba(255,255,255,.12);--pi:#b4b4b4;
+    --edge:rgba(255,255,255,.14);
+  }
+}
+*{box-sizing:border-box}
+html,body{margin:0;height:100%;overflow:hidden;background:transparent;font:14px/1.4 var(--font-sans);color:var(--ink);-webkit-font-smoothing:antialiased;user-select:none;cursor:default}
+button,input,textarea{font:inherit;color:inherit}
+button{border:0;background:transparent;padding:0;cursor:default}
+button:focus-visible{outline:none;box-shadow:0 0 0 3px var(--acc-soft)}
+svg{display:block;flex:none}
+[hidden]{display:none!important}
+input::placeholder,textarea::placeholder{color:var(--fnt2)}
+@keyframes drop{from{opacity:0;transform:translateY(-4px)}to{opacity:1;transform:none}}
+@keyframes pop{0%{transform:scale(.6);opacity:0}60%{transform:scale(1.08);opacity:1}100%{transform:scale(1)}}
+@keyframes shimmer{from{background-position:-200px 0}to{background-position:200px 0}}
+@media(prefers-reduced-motion:reduce){*{animation-duration:1ms!important;transition-duration:1ms!important}}
+
+/* Where main put the bar inside this window (the `layout` it sends when the bar opens). */
+.stack{position:absolute;left:var(--left,24px);top:var(--top,14px);width:var(--bar-width,560px)}
+
+/* The bar: only its contents; the glass under it has the window's own corners and shadow. */
+.bar{position:relative;border-radius:13px;overflow:hidden;box-shadow:inset 0 1px 0 var(--edge)}
+/* One row at 48px: a one-line textarea (24px line + 4px above and below) between 8px of padding. As it grows, the
+   logo keeps to the first line and the destination and send buttons keep to the bottom right. */
+.row{display:flex;align-items:flex-start;gap:10px;min-height:48px;padding:8px 8px 8px 16px}
+.mark{height:32px;display:flex;align-items:center;flex:none;color:var(--ink)}
+.q{flex:1;min-width:0;height:32px;max-height:152px;padding:4px 0;margin:0;border:0;background:transparent;outline:none;resize:none;overflow-y:hidden;
+  font-size:16px;line-height:24px;letter-spacing:-.1px;color:var(--ink);white-space:pre-wrap;overflow-wrap:anywhere;user-select:text;cursor:text}
+.dest{flex:none;align-self:flex-end;height:26px;margin-bottom:3px;padding:0 5px 0 8px;border-radius:7px;display:flex;align-items:center;gap:3px;font-size:12.5px;color:var(--mut);white-space:nowrap}
+.dest:hover,.dest[aria-expanded=true]{background:var(--wash);color:var(--ink)}
+#dest-label{max-width:160px;overflow:hidden;text-overflow:ellipsis}
+.send{flex:none;align-self:flex-end;width:32px;height:32px;border-radius:9px;background:var(--acc);color:#fff;display:flex;align-items:center;justify-content:center;box-shadow:inset 0 1px 0 rgba(255,255,255,.25),0 2px 6px rgba(0,112,243,.35);transition:transform .1s,background .15s,opacity .15s}
+.send:hover{background:var(--acc-hov)}
+.send:active{transform:scale(.94)}
+.send:disabled{opacity:.38;box-shadow:none}
+
+/* The pictures held with what is typed (2026-11-23): under the field, level with its text; each has an × of its own. */
+.atts{display:flex;flex-wrap:wrap;align-items:center;gap:8px;padding:0 12px 10px 54px}
+.atts[hidden]{display:none}
+.att{position:relative;flex:none;height:48px;border-radius:7px;background:var(--wash);box-shadow:0 0 0 1px var(--pan-bd)}
+.att img{display:block;height:48px;max-width:150px;border-radius:7px;object-fit:cover}
+.att-x{position:absolute;right:-6px;top:-6px;width:16px;height:16px;border-radius:8px;display:flex;align-items:center;justify-content:center;
+  color:var(--mut);background:var(--pan);border:1px solid var(--pan-bd);box-shadow:0 1px 3px rgba(0,0,0,.16)}
+.att-x:hover{color:var(--ink);background:var(--pan-hov)}
+.att-note{font-size:12.5px;line-height:17px;color:var(--mut)}
+.bar.is-saved .atts{display:none}
+
+/* results (Ask) */
+.res-head{display:flex;align-items:center;padding:4px 18px 4px;font-size:11.5px;font-weight:500;color:var(--fnt)}
+.res-head .r{margin-left:auto}
+.hits{padding:2px 8px 6px}
+.hit{display:flex;align-items:center;gap:12px;width:100%;min-height:54px;padding:8px 10px;border-radius:12px;text-align:left}
+.hit[aria-selected=true]{background:var(--sel)}
+.hit:hover:not([aria-selected=true]){background:var(--wash)}
+.hit .ic{width:22px;height:22px;display:flex;align-items:center;justify-content:center;flex:none;color:var(--mut)}
+.hit .tx{flex:1;min-width:0}
+.hit .ti{font-size:14px;font-weight:500;color:var(--ink);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.hit .sn{font-size:12.5px;color:var(--fnt);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin-top:1px}
+.hit .sn em{font-style:normal;color:var(--body);background:var(--acc-soft);border-radius:3px;padding:0 2px}
+.hit .ty{font-size:11px;color:var(--fnt2);margin-left:6px;font-weight:400}
+.hit .op{flex:none;font-size:12px;color:var(--fnt);opacity:0;white-space:nowrap}
+.hit[aria-selected=true] .op{opacity:1;color:var(--acc)}
+.askbart{display:flex;align-items:center;gap:12px;margin:0 8px 8px;padding:10px 10px;border-radius:12px;width:calc(100% - 16px);text-align:left;font-size:13.5px;color:var(--body)}
+.askbart:first-child{margin-top:4px}
+.askbart:hover{background:var(--wash)}
+.askbart[aria-selected=true]{background:var(--sel)}
+.askbart .ic{width:22px;height:22px;border-radius:50%;display:flex;align-items:center;justify-content:center;background:var(--acc);color:#fff;flex:none}
+.askbart .what{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.askbart .bot{display:inline-block;margin-right:8px;padding:1px 8px;border-radius:999px;background:var(--acc-soft);color:var(--acc);font-size:12.5px;font-weight:500;line-height:1.5}
+.askbart b{font-weight:500;color:var(--ink)}
+
+/* While main reads what was sent (a question, or a thing to keep), and a question's answer under the bar. */
+@keyframes spin{to{transform:rotate(360deg)}}
+.spin{width:14px;height:14px;border-radius:50%;border:2px solid rgba(255,255,255,.4);border-top-color:#fff;animation:spin .7s linear infinite}
+.bar.is-reading .q{color:var(--mut)}
+.bar.is-reading .dest{visibility:hidden}
+.bar.is-reading .send:disabled{opacity:1}
+.ans{padding:0 16px;animation:drop .16s var(--ease)}
+.ans-body{max-height:320px;overflow-y:auto;overscroll-behavior:contain;padding:2px 0 4px;font-size:14px;line-height:1.55;color:var(--body);user-select:text;cursor:text;overflow-wrap:anywhere}
+.ans-body>:first-child{margin-top:0}
+.ans-body h4{margin:12px 0 4px;font-size:13.5px;font-weight:600;color:var(--ink)}
+.ans-body p{margin:6px 0}
+.ans-body ul{margin:4px 0;padding-left:20px}
+.ans-body li{margin:3px 0}
+.ans-body blockquote{margin:6px 0;padding-left:10px;border-left:2px solid var(--pan-line);color:var(--fnt)}
+.ans-body code{font:12.5px ui-monospace,SFMono-Regular,Menlo,monospace;background:var(--wash);border-radius:4px;padding:0 3px}
+.ans-body pre{margin:8px 0;padding:8px 10px;border-radius:8px;background:var(--wash);font:12.5px/1.5 ui-monospace,SFMono-Regular,Menlo,monospace;white-space:pre-wrap}
+.ans-body b{font-weight:600;color:var(--ink)}
+.ans-body .pk-q{color:var(--acc);font-weight:500}
+/* An answer's citations, as a document draws Chat's (model/cite.js CITE_CSS), in the bar's own colours. */
+.ans-body a{cursor:pointer;user-select:none;-webkit-user-select:none}
+.ans-body a.alink{color:var(--acc);text-decoration:underline;text-underline-offset:2px;text-decoration-color:var(--acc-soft)}
+.ans-body a.alink:hover{text-decoration-color:var(--acc)}
+.ans-body a[data-cite],.ans-body a[data-cite-source]{display:inline-block;box-sizing:border-box;min-width:16px;height:16px;padding:0 4px;margin:0 1px 0 2px;border-radius:8px;vertical-align:1px;text-decoration:none;background:var(--wash2);border:1px solid transparent}
+.ans-body a[data-cite]::after,.ans-body a[data-cite-source]::after{content:attr(data-n);display:block;margin-top:-1px;font:500 10px/16px var(--font-sans);font-variant-numeric:tabular-nums;color:var(--mut);text-align:center}
+.ans-body a[data-cite]:hover,.ans-body a[data-cite-source]:hover{background:var(--sel)}
+.ans-body a[data-cite][data-counter]{background:transparent;border-color:var(--fnt2)}
+.ans-src{margin:12px 0 2px;font-size:12.5px}
+.ans-src>div:first-child{color:var(--fnt2)!important}
+.ans-src [data-cite-row]{display:flex;align-items:center;gap:3px;padding:2px 0}
+.ans-src a[data-cite-source]{flex:none;margin:0}
+.ans-src a[data-cite-name]{margin-left:5px;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--mut);text-decoration:none}
+.ans-src a[data-cite-name]:hover{color:var(--ink);text-decoration:underline;text-underline-offset:2px}
+[data-cite-tip]{background:var(--pan)!important;border-color:var(--pan-bd)!important;box-shadow:0 8px 24px rgba(0,0,0,.22)!important;user-select:none}
+[data-cite-tip] div{color:var(--body)!important;border-color:var(--pan-line)!important}
+[data-cite-tip] div:last-child,[data-cite-tip] div:last-child span{color:var(--fnt)!important}
+[data-cite-tip] span[style*="font-weight"]{color:var(--mut)!important}
+.ans-wait{color:transparent;font-size:13.5px;background:linear-gradient(90deg,var(--fnt2) 0,var(--ink) 50%,var(--fnt2) 100%);background-size:200px 100%;-webkit-background-clip:text;background-clip:text;animation:shimmer 1.4s linear infinite;display:inline-block}
+.ans-wait.still{color:var(--fnt);background:none;animation:none}
+.ans-foot{display:flex;align-items:center;gap:8px;min-height:38px;font-size:12px;color:var(--fnt)}
+.ans-foot .m{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.lnk{height:26px;margin-right:-8px;padding:0 8px;border-radius:7px;font-size:12.5px;color:var(--acc);white-space:nowrap}
+.lnk.quiet{color:var(--mut)}
+#ans-acts{flex:none;display:flex;align-items:center;gap:10px}
+.lnk:hover{background:var(--wash)}
+
+/* link card */
+.link{display:flex;gap:14px;margin:4px 14px 14px;padding:10px;border-radius:14px;background:var(--wash);border:1px solid var(--rule);animation:drop .2s var(--ease)}
+.link .th{width:112px;height:72px;border-radius:9px;flex:none;display:flex;align-items:center;justify-content:center;background:var(--wash2);color:var(--fnt2);font:600 26px/1 var(--font-sans)}
+.link .th.loading{background:linear-gradient(90deg,var(--wash) 0,var(--wash2) 50%,var(--wash) 100%);background-size:400px 100%;animation:shimmer 1.1s linear infinite}
+.link .tx{flex:1;min-width:0;display:flex;flex-direction:column;justify-content:center}
+.link .ti{font-size:14px;font-weight:600;color:var(--ink);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.link .de{font-size:12.5px;color:var(--fnt);margin-top:2px;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.link .do{display:flex;align-items:center;gap:6px;font-size:12px;color:var(--fnt);margin-top:6px}
+.pill{display:inline-flex;align-items:center;height:20px;padding:0 7px;border-radius:6px;font-size:11px;font-weight:500;background:var(--acc-soft);color:var(--acc)}
+.pill.gray{background:var(--wash2);color:var(--mut)}
+
+/* saved */
+.saved{display:none;align-items:center;gap:10px;height:48px;padding:0 10px 0 14px;font-size:14.5px;color:var(--ink)}
+.bar.is-saved .row,.bar.is-saved .more{display:none}
+.bar.is-saved .saved{display:flex}
+.saved .ck{width:24px;height:24px;border-radius:12px;background:var(--green);color:#fff;display:flex;align-items:center;justify-content:center;flex:none;animation:pop .35s var(--spring)}
+.saved .ck.bad{background:var(--red)}
+.saved>span{white-space:nowrap}
+#saved-text{flex:none;max-width:60%;overflow:hidden;text-overflow:ellipsis}
+.saved .sub{color:var(--fnt);font-size:13px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0;flex:1;margin-left:-4px}
+.saved .sub:not(:empty)::before{content:'· '}
+.saved .open{margin-left:auto;flex:none;height:28px;padding:0 8px;border-radius:7px;font-size:13px;color:var(--acc)}
+.saved .open:hover{background:var(--wash)}
+
+/* keycaps */
+.caps{display:inline-flex;align-items:center;gap:4px}
+.cap{min-width:24px;height:24px;padding:0 7px;border-radius:6px;display:inline-flex;align-items:center;justify-content:center;
+  font:500 12.5px/1 var(--font-sans);color:var(--body);background:var(--cap-bg);border:1px solid var(--cap-bd);box-shadow:var(--cap-sh)}
+.cap.sm{min-width:18px;height:18px;padding:0 5px;border-radius:5px;font-size:11px}
+
+/* The project tree as the sidebar's Projects panel draws it (styles.css .sb-prow, .sb-chev): 30px rows, the chosen one
+   filled, the project icon on top-level rows only, a chevron at the right that turns over when the row is folded. */
+.prow{flex:none;display:flex;align-items:center;gap:8px;min-height:30px;padding:0 8px;border-radius:6px;transition:background .12s}
+.prow:hover{background:var(--pan-hov)}
+.prow[data-active]{background:var(--pan-on)}
+.prow .pick{flex:1;min-width:0;display:flex;align-items:center;gap:8px;height:30px;text-align:left;font-size:13.5px;color:var(--mut)}
+.prow.top .pick{font-size:14px;color:var(--ink)}
+.prow[data-active] .pick{font-weight:500;color:var(--ink)}
+.prow .pi{flex:none;width:18px;height:18px;display:flex;align-items:center;justify-content:center;color:var(--pi)}
+.prow .nm{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.prow .s{margin-left:auto;flex:none;font-size:12px;color:var(--fnt2)}
+.prow.rest .nm{color:var(--fnt2)}
+.prow .slot{flex:none;width:18px;display:flex;justify-content:center}
+.chev{width:18px;height:18px;border-radius:4px;display:flex;align-items:center;justify-content:center;color:#9b9b9b}
+.chev:hover{background:var(--pan-on);color:var(--mut)}
+.chev svg{transition:transform .16s var(--ease)}
+.chev[data-open="0"] svg{transform:rotate(180deg)}
+.chev.on-hover{opacity:0}
+.prow:hover .chev.on-hover,.prow:focus-within .chev.on-hover{opacity:1}
+.kids{display:flex;flex-direction:column}
+
+/* destination menu: Today, then the sidebar's Projects panel. Top and right are set from the Today button when it opens. */
+.menu{position:absolute;top:50px;right:46px;width:320px;max-height:420px;display:flex;flex-direction:column;border-radius:10px;z-index:20;
+  background:var(--pan);border:1px solid var(--pan-bd);box-shadow:0 12px 28px rgba(0,0,0,.18),0 2px 6px rgba(0,0,0,.08);animation:drop .14s var(--ease)}
+.m-today{flex:none;padding:6px 6px 0}
+.m-head{flex:none;display:flex;align-items:center;gap:8px;padding:10px 14px 6px}
+.m-head .t{font-size:13px;font-weight:600;color:var(--ink)}
+.m-head .n{font-size:12px;color:var(--fnt2)}
+.m-find{flex:none;display:flex;align-items:center;gap:8px;margin:4px 10px 6px;padding:0 10px;border:1px solid var(--pan-line);border-radius:7px;color:var(--fnt2)}
+.m-find input{flex:1;min-width:0;padding:6px 0;border:0;background:transparent;outline:none;font-size:13.5px;color:var(--ink);user-select:text;cursor:text}
+.m-scroll{flex:1;min-height:0;overflow-y:auto;overscroll-behavior:contain;display:flex;flex-direction:column;padding:4px 6px 8px}
+.m-empty{padding:8px;font-size:13px;color:var(--fnt2)}
+
+/* a note hit's preview: beside the bar, level with its row, held open while the pointer is on the row or in it */
+.peek{position:absolute;z-index:19;width:340px;max-height:300px;overflow-y:auto;overscroll-behavior:contain;padding:12px 14px 14px;border-radius:12px;
+  background:var(--pan);border:1px solid var(--pan-bd);box-shadow:0 12px 28px rgba(0,0,0,.18),0 2px 6px rgba(0,0,0,.08);animation:drop .14s var(--ease);
+  font-size:13px;line-height:1.5;color:var(--body);user-select:text}
+.peek .pk-t{font-size:13.5px;font-weight:600;color:var(--ink);margin-bottom:6px}
+.peek h4{margin:12px 0 4px;font-size:12.5px;font-weight:600;color:var(--ink)}
+.peek h4:first-of-type{margin-top:4px}
+.peek p{margin:4px 0}
+.peek ul{margin:0;padding-left:18px}
+.peek li{margin:3px 0}
+.peek blockquote{margin:4px 0;padding-left:10px;border-left:2px solid var(--pan-line);color:var(--fnt)}
+.peek code{font:12px ui-monospace,SFMono-Regular,Menlo,monospace;background:var(--wash);border-radius:4px;padding:0 3px}
+.peek em{font-style:normal;background:var(--acc-soft);border-radius:3px;padding:0 2px}
+.peek .pk-q{color:var(--acc);font-weight:500}
+.peek .pk-none{color:var(--fnt2)}
+
+/* under the bar: what ⌘S would save from the app in front */
+.under{display:flex;gap:8px;margin-top:10px}
+.stack.saving .under{display:none}
+.act{display:inline-flex;align-items:center;gap:8px;height:30px;padding:0 13px 0 7px;border-radius:15px;font-size:12.5px;color:var(--body);white-space:nowrap;
+  background:var(--pan);border:1px solid var(--pan-bd);box-shadow:0 6px 16px -6px rgba(0,0,0,.28),0 1px 3px rgba(0,0,0,.08)}
+.act.plain{padding-left:13px}
+.act.icon{gap:6px;padding-left:10px;color:var(--body)}
+.act.icon svg{color:var(--mut)}
+
+/* The bar's ×, on its top-left corner as a notification's is (2026-11-22): the bar no longer closes on a press elsewhere. */
+.shut{position:absolute;left:-8px;top:-8px;z-index:25;width:20px;height:20px;border-radius:10px;display:flex;align-items:center;justify-content:center;
+  color:var(--mut);background:var(--pan);border:1px solid var(--pan-bd);box-shadow:0 2px 6px rgba(0,0,0,.16)}
+.shut:hover{color:var(--ink);background:var(--pan-hov)}
+.shut:active{transform:scale(.94)}
+.act .x{color:var(--fnt);margin-left:-3px}
+.act:active{transform:scale(.98)}

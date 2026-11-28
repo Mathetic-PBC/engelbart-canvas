@@ -56,6 +56,8 @@ there should be a max of 15 tabs open at once
 
 [At 15, ⌘T does nothing and + dims ("15 tabs is the most — close one first"); anything opened then takes the place of the tab in front; several files from the computer open only up to 15.]
 
+[2026-11-20, "Get rid of the tab limit": no most. + and ⌘T always make a tab, what is opened gets a tab of its own, and every tab is kept across ⌘R and quitting; past 36px a tab the strip scrolls.]
+
 ### 44
 mty cursor should auto be clicked on address bar when i hit new tab
 

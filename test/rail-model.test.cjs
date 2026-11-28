@@ -170,9 +170,10 @@ test('the sidebar\'s search: a row found only by the main process\'s search come
   assert.deepEqual(found.map((r) => r.key), ['w1', 'p1', 'n1'], 'the name match first, then the rest in the search\'s order (relevance, not the library\'s)');
   assert.deepEqual(found.map((r) => r.tag), ['link', 'here', 'md · note'], 'a row found by its text looks like any other');
   assert.deepEqual(found.map((r) => Object.keys(r).sort()), found.map(() => ['key', 'kind', 'name', 'row', 'tag']), 'no snippet');
-  assert.deepEqual(searchRows({ query: 'PASSAGE Retrieval', library, inRail, bodies: hitMaps(answer('passage retrieval', ['p1'])) }).map((r) => r.key), ['p1'], 'in any case');
-  assert.deepEqual(searchRows({ query: 'passage retrieval', library, inRail }).map((r) => r.key), [], 'no answer: only names, places, kinds and summaries');
-  assert.deepEqual(searchRows({ query: 'passage retrieval', library, inRail, bodies: hitMaps(answer('colbert', ['p1'])) }).map((r) => r.key), [], 'an answer for another query is not used');
+  // Since 2026-11-22 a name holding some of the words ("Contextual Retrieval") is listed too, before what holds them only in its text.
+  assert.deepEqual(searchRows({ query: 'PASSAGE Retrieval', library, inRail, bodies: hitMaps(answer('passage retrieval', ['p1'])) }).map((r) => r.key), ['w1', 'p1'], 'in any case');
+  assert.deepEqual(searchRows({ query: 'passage retrieval', library, inRail }).map((r) => r.key), ['w1'], 'no answer: only names, places, kinds and summaries');
+  assert.deepEqual(searchRows({ query: 'passage retrieval', library, inRail, bodies: hitMaps(answer('colbert', ['p1'])) }).map((r) => r.key), ['w1'], 'an answer for another query is not used');
   for (const query of ['retrieval', 'colbert', 'import', '', 'xyz']) {
     const before = searchRows({ query, library, inRail }).map((r) => r.key);
     assert.deepEqual(searchRows({ query, library, inRail, bodies: null }).map((r) => r.key), before, query);
@@ -200,7 +201,7 @@ test('the @ menu: library rows and workspaces found only by what they say come a
   assert.deepEqual(menu[1], { kind: 'workspace', key: 'ws:c', id: 'c', name: 'Writing', above: ['Reading'] }, 'a workspace found by its document looks like any other');
   assert.deepEqual(mentionRows({ query: 'Late Interaction', library, page: null, pageRow: null, workspaces, hereId: 'd' }).map((r) => r.key), ['ws:a'], 'no answer: names only');
   assert.deepEqual(mentionRows({ query: 'LATE INTERACTION', library, page: null, pageRow: null, workspaces, hereId: 'd', bodies }).map((r) => r.key), ['ws:a', 'ws:c', 'p1'], 'case does not matter');
-  assert.deepEqual(mentionRows({ query: 'retrieval', library, page: null, pageRow: null, workspaces, bodies: hitMaps(answer('retrieval', ['w1'], ['c'])) }).map((r) => r.key), ['ws:c', 'w1'], 'a workspace by its document; the page by its name');
+  assert.deepEqual(mentionRows({ query: 'retrieval', library, page: null, pageRow: null, workspaces, bodies: hitMaps(answer('retrieval', ['w1'], ['c'])) }).map((r) => r.key), ['w1', 'ws:c'], 'the page by its name, then a workspace by its document (2026-11-22: names first)');
   // Hudson's case: a paper another project holds, named by its file, found by a typo'd author (2026-11-11).
   const arxiv = row('ax', '2603.19504v1', 'pdf', ['paper'], { url: 'https://arxiv.org/abs/2603.19504' });
   assert.deepEqual(mentionRows({ query: 'irene hau', library: [...library, arxiv], page: null, pageRow: null, here: new Set(['p1']), bodies: hitMaps(answer('irene hau', ['ax'])) }).map((r) => r.key), ['ax']);
@@ -353,7 +354,8 @@ test('the @ menu offers the whole library, what this workspace holds first, then
   assert.deepEqual(items(mentionRows({ query: 'zeb', library: lib })), ['a', 'b', 'c'], 'without `here`, the library\'s order');
   const bodies = { query: 'zeb', items: new Map([['d', { order: 0 }]]), workspaces: new Map() };
   assert.deepEqual(items(mentionRows({ query: 'zeb', library: lib, here, bodies })), ['c', 'a', 'b', 'd'], 'found only by what it says: after every name, even here');
-  assert.deepEqual(items(mentionRows({ query: 'zebra outside', library: lib, here })), ['b'], 'words with a space between them');
+  assert.deepEqual(items(mentionRows({ query: 'zebra outside', library: lib, here })), ['b'], 'words with a space between them; a name with only some of them is not offered when one has them all (2026-11-22)');
+  assert.deepEqual(items(mentionRows({ query: 'zebra inside', library: lib, here })), ['c', 'a', 'b'], 'when none has them all, the names with some, here first (2026-11-22)');
 });
 
 test('the @ menu stays open past a space while the search finds the words in what is known about a thing or in its notes, never for running text alone (2026-11-11)', async () => {

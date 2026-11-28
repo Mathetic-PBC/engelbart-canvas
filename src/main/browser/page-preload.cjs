@@ -59,7 +59,7 @@
 // - A note sits beside its passage (notePlace): in the free margin right of the text column that holds it, else the left
 //   one, else under the passage's last line (on the ground's own colour there, so the text it lies over does not show
 //   through); notes never overlap (spaceNotes). Moved by hand (`pos`, from its passage's first line) or resized (`w`),
-//   it stays so: both kept on the mark.
+//   it stays so: both kept on the mark. Moved, it keeps the width it was drawn at; the handle held stays under the pointer.
 // - Pointed at, a note shows a faint container, a move handle at its lower left and a resize handle at its lower right,
 //   each a 22px target in a container of its own. A press on its words that moves past PRESS_MOVE moves it; a click edits it.
 // - A note that starts with @bart asks on Enter (Shift+Enter is a new line), through main as the card asked
@@ -104,6 +104,12 @@ const CHANNELS = Object.freeze({
   // doing, for every mark), sections ([{ label, find, to }] or null).
   look: 'engelbart-page:look', font: 'engelbart-page:font', keep: 'engelbart-page:keep', patch: 'engelbart-page:patch', ask: 'engelbart-page:ask',
   remove: 'engelbart-page:remove', open: 'engelbart-page:open', mark: 'engelbart-page:mark', running: 'engelbart-page:running', sections: 'engelbart-page:sections',
+  // Curius (2026-11-22): what others highlighted on this page (invoked → [{ id, quote, who, comment, me }], theirsInput);
+  // main → page with nothing: ask again (reading was switched on or off, or the page's own switch was).
+  theirs: 'engelbart-page:theirs',
+  // a person of Curius's pressed in the page (invoked: { act: 'profile' | 'twitter' | 'save', userLink, twitter, name } →
+  // { ok } | { exists }): their profile or Twitter in a tab, or their profile saved to the library
+  theirsAct: 'engelbart-page:theirs-act',
 });
 const HIGHLIGHT = 'engelbart-web-mark'; // a mark from before styles: the ::highlight() name main's insertCSS styles as it always did
 // A mark with a style: `engelbart-web-<colour>-<kind>-<ground>`, `-focus` after it while it is in focus (main's MARK_CSS
@@ -112,9 +118,52 @@ const PAINT = 'engelbart-web';
 const SECTION = 'engelbart-web-section'; // a guide's section, styled by main's insertCSS as a pdf's (PaperView pdf-section)
 const SECTIONS = 'engelbart-web-sections'; // every section a guide suggested (2026-11-11), lighter, under the one asked for
 const MAX_SECTIONS = 100;
+// What Curius has on the page from other people (2026-11-22, Hudson: "pull from Curius and overlay how it is in Chrome
+// ... It should kind of just look like how Chrome looks, but using whatever highlight style I last used on that
+// website"): each of their highlights tinted as the page's own new marks are (the style picked last for this source).
+// Who made one shows only with the pointer on it: round faces (a person's picture when Curius gives one, else their
+// initial on the pale colour Curius gives their name), and a face pointed at says who it is (runInPage, below). THEIRS
+// names them in the page's highlight registry too, with no paint of its own: which passages are Curius's can be read
+// there.
+const THEIRS = 'engelbart-curius';
+/** The hue Curius gives a name (its extension's own sum over the first name's letters), for a person's pale colour. */
+function curiusHue(name) {
+  let sum = 0;
+  for (const ch of String(name || '')) sum = ch.charCodeAt(0) + ((sum << 5) - sum);
+  return ((sum % 360) + 360) % 360;
+}
+const MAX_THEIRS = 500;
+/** Main's list as the page takes it: [{ id, quote: { exact, prefix, suffix }, who, first, picture, userLink, twitter, comment, me }], each whole or left out. */
+function theirsInput(list) {
+  const out = [], text = (value, max) => (typeof value === 'string' ? value.slice(0, max) : '');
+  for (const one of Array.isArray(list) ? list.slice(0, MAX_THEIRS) : []) {
+    if (!one || typeof one.id !== 'string' || !one.quote || typeof one.quote.exact !== 'string' || !one.quote.exact.trim()) continue;
+    const picture = text(one.picture, 2000), userLink = text(one.userLink, 80), twitter = text(one.twitter, 40);
+    out.push({ id: one.id.slice(0, 80), quote: { exact: one.quote.exact.slice(0, 20000), prefix: text(one.quote.prefix, 400), suffix: text(one.quote.suffix, 400) }, who: text(one.who, 120), first: text(one.first, 60), picture: /^https:\/\//i.test(picture) ? picture : '', userLink: /^[\w.-]+$/.test(userLink) ? userLink : '', twitter: /^[A-Za-z0-9_]{1,15}$/.test(twitter) ? twitter : '', comment: text(one.comment, 4000), me: one.me === true });
+  }
+  return out;
+}
+/**
+ * Where a highlight of Curius's is in the page's text ({ start, end }, or null). Its words as one passage (anchor); a
+ * highlight over several paragraphs has line breaks where the page's text has none, so failing that its first and last
+ * lines are found and it runs from the one to the other (its extension looks for a highlight by its lines too).
+ */
+function anchorTheirs(text, quote) {
+  const whole = anchor(text, quote);
+  if (whole) return whole;
+  const lines = String((quote && quote.exact) || '').split(/[\r\n]+/).map((line) => spaced(line).trim()).filter((line) => line.length >= 8);
+  if (lines.length < 2) return null;
+  const first = anchor(text, { exact: lines[0], prefix: quote.prefix, suffix: '' });
+  if (!first) return null;
+  const last = lines[lines.length - 1], at = text.indexOf(last, first.end);
+  // (never further than the highlight is long, and half again: a last line found far below is another passage)
+  if (at < 0 || at + last.length - first.start > spaced(quote.exact).length * 1.5 + 80) return null;
+  return { start: first.start, end: at + last.length };
+}
 // Notes (2026-11-11), in CSS pixels of the document.
 const NOTE_W = 240; // a note's width when it has none of its own
 const NOTE_MIN = 120; // the narrowest a note is resized to, and is under its passage
+const NOTE_H_MIN = 16, NOTE_H_MAX = 4000; // a note's own height, sized by its corner (its words' height is the least it shows)
 const NOTE_THIN = 72; // the narrowest a note makes itself to stay in a margin, off the page's words (Hudson, 2026-11-11: "it can auto get thinner to avoid overlap too")
 const NOTE_MAX = 640;
 const NOTE_GAP = 20; // between the text column and a note in its margin
@@ -571,7 +620,9 @@ function notePlace({ first, last, column, page, w = null, pos = null }) {
   // moved by hand: where it was put, but never out past the page's sides (a narrower window, a reflow), which would also
   // give the page a sideways scroll it does not have
   if (pos && Number.isFinite(pos.x) && Number.isFinite(pos.y)) {
-    const width = Math.min(want, Math.max(NOTE_MIN, page - 2 * NOTE_EDGE));
+    // its own width down to NOTE_THIN: one moved out of a thin margin is as wide as it was there (2026-11-20)
+    const own = Number.isFinite(w) ? clampTo(w, NOTE_THIN, NOTE_MAX) : want;
+    const width = Math.min(own, Math.max(NOTE_MIN, page - 2 * NOTE_EDGE));
     return { side: 'moved', x: clampTo(first.left + pos.x, NOTE_EDGE, Math.max(NOTE_EDGE, page - NOTE_EDGE - width)), y: first.top + pos.y, w: width };
   }
   const right = page - NOTE_EDGE - (column.right + NOTE_GAP);
@@ -624,6 +675,10 @@ function pageKey(k, at) {
   if (!k || !at || at.field || k.composing || k.meta || k.ctrl || k.alt) return null;
   const key = String(k.key || '');
   const printable = [...key].length === 1 && key.trim() !== '';
+  // → and ← go to the next and the previous of the person's highlights and notes (2026-11-22, Hudson: "I should be able
+  // to easily navigate using my left and right arrows to next annotations ... that I've made or notes that I've made"),
+  // on a page that has any (`at.marks`) and with no selection being made; a page with none keeps its arrows.
+  if (at.marks && !at.selection && !k.shift && (key === 'ArrowRight' || key === 'ArrowLeft')) return key === 'ArrowRight' ? 'next' : 'prev';
   if (at.selection) {
     if (key === 'Enter') return 'keep';
     if (key === 'Escape') return 'drop';
@@ -641,6 +696,21 @@ function pageKey(k, at) {
     return printable ? 'spot' : null;
   }
   return null;
+}
+/**
+ * The mark an arrow goes to: `list` [{ id, top, left }] (document px), `focus` the one in focus (or null), `dir` 1 or -1,
+ * `top` the top of what is in view. In reading order (down the page, then across): from the one in focus, the one after
+ * or before it; with none in focus, the first at or below the top of the view (→) or the last above it (←). → its id,
+ * or null at either end (no going round).
+ */
+function stepMark(list, focus, dir, top = 0) {
+  const order = (list || []).filter((m) => m && typeof m.id === 'string' && Number.isFinite(m.top)).sort((a, b) => a.top - b.top || (a.left || 0) - (b.left || 0));
+  if (!order.length) return null;
+  const at = order.findIndex((m) => m.id === focus);
+  if (at >= 0) { const next = order[at + (dir > 0 ? 1 : -1)]; return next ? next.id : null; }
+  if (dir > 0) { const next = order.find((m) => m.top >= top); return next ? next.id : null; }
+  const before = order.filter((m) => m.top < top);
+  return before.length ? before[before.length - 1].id : null;
 }
 /**
  * Where a note with no passage is (Hudson, 2026-11-11: "add the click anywhere and type if there isnt text to webpages
@@ -782,6 +852,7 @@ function shows(rect, box, viewport, probe, { part = false } = {}) {
 function runInPage() {
   const { ipcRenderer } = require('electron');
   const painted = new Map(); // mark id → Range
+  const theirs = new Map(); // Curius's highlights on this page: id → { range, who, first, picture, userLink, twitter, comment, me, ground }
   const quotes = new Map(); // mark id → its quote, for the page's text around it when its note asks @bart
   // mark id → what the page draws of a highlight (2026-11-11): { style (null: one from before styles), note, asks
   // ([{ id, title }]), pos, w, ground (its passage's, 'light' | 'dark') }
@@ -803,6 +874,13 @@ function runInPage() {
       if (!groups.has(name)) groups.set(name, []);
       groups.get(name).push(range);
     }
+    // Curius's, in the style this page's new marks get (never in focus: they are not the person's to remove)
+    for (const one of theirs.values()) {
+      const name = paintName(ink.current, one.ground, false);
+      if (!groups.has(name)) groups.set(name, []);
+      groups.get(name).push(one.range);
+    }
+    if (theirs.size) h.set(THEIRS, new Highlight(...[...theirs.values()].map((one) => one.range))); else h.delete(THEIRS);
     for (const name of names) if (!groups.has(name)) h.delete(name);
     names.clear();
     for (const [name, ranges] of groups) {
@@ -1356,6 +1434,7 @@ function runInPage() {
       asks: Array.isArray(m.asks) ? m.asks.filter((a) => a && typeof a.id === 'string').map((a) => ({ id: a.id, title: String(a.title || '') })) : [],
       pos: m.pos && Number.isFinite(m.pos.x) && Number.isFinite(m.pos.y) ? { x: m.pos.x, y: m.pos.y } : null,
       w: Number.isFinite(m.w) ? m.w : null,
+      h: Number.isFinite(m.h) ? m.h : null, // its own height (2026-11-22): the least it is, when it was sized by its corner
       ground: was ? was.ground : 'light',
     });
   }
@@ -1388,6 +1467,7 @@ function runInPage() {
   function reground() {
     const dark = darkCanvas();
     for (const [id, range] of painted) { const m = info.get(id); if (m) m.ground = groundAt(elementOf(range.startContainer), dark).ground; }
+    for (const one of theirs.values()) one.ground = groundAt(elementOf(one.range.startContainer), dark).ground;
     paint();
     schedule();
   }
@@ -1685,6 +1765,7 @@ function runInPage() {
       held.el.style.display = '';
       held.el.style.left = `${Math.round(p.x - at.x)}px`;
       held.el.style.width = `${Math.round(p.w)}px`;
+      held.el.style.minHeight = Number.isFinite(m.h) ? `${Math.round(m.h)}px` : '';
     }
     fitField();
     for (const one of plan) one.h = one.held.el.offsetHeight;
@@ -1989,9 +2070,29 @@ function runInPage() {
       return;
     }
     if (event.type !== 'keydown') return;
-    const action = pageKey({ key: event.key, meta: event.metaKey, ctrl: event.ctrlKey, alt: event.altKey, composing: event.isComposing },
-      { selection: settledSelection(), focused: !!focusId && painted.has(focusId), spot: !!spot, field: editing || isField(document.activeElement) });
+    const action = pageKey({ key: event.key, meta: event.metaKey, ctrl: event.ctrlKey, alt: event.altKey, shift: event.shiftKey, composing: event.isComposing },
+      { selection: settledSelection(), focused: !!focusId && painted.has(focusId), spot: !!spot, field: editing || isField(document.activeElement), marks: painted.size > 0 });
     if (!action) return;
+    if (action === 'next' || action === 'prev') {
+      // the person's highlights and notes, each where its passage (or, with none, its place) is; the one gone to is in
+      // focus as a click on it puts it, and brought into view with room over it
+      const list = [];
+      for (const [id, range] of painted) {
+        const at = spots.get(id);
+        if (at) { list.push({ id, top: at.y, left: at.x }); continue; }
+        let box = null;
+        try { box = range.getClientRects()[0] || null; } catch { box = null; }
+        if (box) list.push({ id, top: box.top + window.scrollY, left: box.left + window.scrollX });
+      }
+      const to = stepMark(list, focusId, action === 'next' ? 1 : -1, window.scrollY);
+      if (!to) return; // none that way: the key is the page's
+      stop(event);
+      const where = list.find((m) => m.id === to);
+      focusHighlight(to);
+      const view = window.innerHeight || document.documentElement.clientHeight;
+      if (where.top < window.scrollY + 60 || where.top > window.scrollY + view - 120) window.scrollTo({ top: Math.max(0, where.top - Math.round(view / 3)), behavior: 'smooth' });
+      return;
+    }
     if (action === 'spot' || action === 'unspot') {
       stop(event);
       const at = spot;
@@ -2062,24 +2163,48 @@ function runInPage() {
     // off the note's own words (its edge, its foot, the room after a line's end): a click there opens its exchange
     let onWords = false;
     try { const range = document.createRange(); range.selectNodeContents(held.words); onWords = !!el.closest('.check') || [...range.getClientRects()].some((r) => event.clientX >= r.left - 2 && event.clientX <= r.right + 2 && event.clientY >= r.top && event.clientY <= r.bottom); } catch { onWords = !!el.closest('.words'); }
-    ink.press = { id, kind, onWords, lib: chip ? chip.dataset.lib : null, check: check ? Number(check.dataset.line) : null, from: { x: event.clientX, y: event.clientY }, start: offsetOf(held), w: held.place ? held.place.w : NOTE_W, fold: fold ? { ask: fold.dataset.ask || null, run: fold.dataset.run || null } : null };
-    if (kind === 'size') info.get(id).pos = ink.press.start; // resized, it stays where it is and grows to the right
+    // (how far under the pointer the note's lower edge is: sized, the edge is kept that far under it)
+    const under = held.el.getBoundingClientRect().bottom - event.clientY;
+    ink.press = { id, kind, onWords, under, lib: chip ? chip.dataset.lib : null, check: check ? Number(check.dataset.line) : null, from: inDoc(event), start: offsetOf(held), w: held.place ? held.place.w : NOTE_W, left: held.place ? held.place.x : null, fold: fold ? { ask: fold.dataset.ask || null, run: fold.dataset.run || null } : null };
     if (kind !== 'press') held.el.classList.add(kind === 'move' ? 'moving' : 'sizing');
   }
+  // A handle stays under the pointer that holds it (2026-11-20, Hudson: "when I'm dragging the annotation … where my
+  // cursor is should be where the corner is"). A note in a thin margin is drawn narrower than its own width, and one
+  // moved or sized went to that width at the first step: 84px became 240, its words took a third of the lines, and the
+  // handle under it was 300px from the pointer. A note dragged is now as wide as it is drawn (kept on its mark with
+  // where it was put, as a pdf's is), a sizing starts from that width and goes under NOTE_MIN only as far as it was,
+  // and stops at the page's side (past it the note's left edge went the other way). The pointer is read in the
+  // document, so a page scrolled under a drag leaves the handle where it is held.
+  // 2026-11-22 (Hudson: "the 2-directional arrow that I use to drag, goes off of the corner ... It should just stay
+  // attached to the corner"): a note's height was its words' alone, so sized, its lower edge went up as they wrapped into
+  // fewer lines and stayed put when the pointer went down, and the corner left the pointer. The corner now sizes both
+  // ways: the note's own height (`h`, kept on its mark with its width) is where the pointer holds its lower edge. It is
+  // never less than its words need: narrowed until they need more room than that, the note grows past the pointer.
+  const inDoc = (event) => ({ x: event.clientX + window.scrollX, y: event.clientY + window.scrollY });
+  const ownWidth = (m, p) => { if (!Number.isFinite(m.w)) { m.w = Math.round(p.w); p.kept = true; } };
   function onMove(event) {
     const p = ink.press;
     if (!p) return;
     event.stopImmediatePropagation();
     event.preventDefault();
-    const dx = event.clientX - p.from.x, dy = event.clientY - p.from.y, m = info.get(p.id), held = ink.els.get(p.id);
+    const at = inDoc(event), dx = at.x - p.from.x, dy = at.y - p.from.y, m = info.get(p.id), held = ink.els.get(p.id);
     if (!m || !held) return;
     if (p.kind === 'press') {
       if (Math.abs(dx) <= PRESS_MOVE && Math.abs(dy) <= PRESS_MOVE) return;
       p.kind = 'move'; // a press on the words that moves is a move
       held.el.classList.add('moving');
     }
+    p.dragged = true;
+    ownWidth(m, p);
     if (p.kind === 'move') m.pos = { x: Math.round(p.start.x + dx), y: Math.round(p.start.y + dy) };
-    else m.w = Math.round(clampTo(p.w + dx, NOTE_MIN, NOTE_MAX));
+    else {
+      m.pos = p.start; // sized, it stays where it is and grows to the right
+      const room = p.left == null ? NOTE_MAX : document.documentElement.clientWidth - NOTE_EDGE - p.left;
+      m.w = Math.round(clampTo(p.w + dx, Math.min(NOTE_MIN, p.w), Math.max(p.w, Math.min(NOTE_MAX, room))));
+      // its lower edge under the pointer, measured from where the note's top is now: a note at the page's end makes the
+      // page longer or shorter as it is sized, and the page moves under the pointer
+      m.h = Math.round(clampTo(event.clientY + p.under - held.el.getBoundingClientRect().top, NOTE_H_MIN, NOTE_H_MAX));
+    }
     placeSoon();
   }
   function onUp(event) {
@@ -2105,7 +2230,8 @@ function runInPage() {
       else editNote(p.id);
       return;
     }
-    ipcRenderer.send(CHANNELS.patch, p.kind === 'move' ? { id: p.id, pos: m.pos } : { id: p.id, w: m.w, pos: m.pos });
+    // a handle pressed and let go where it was changes nothing
+    if (p.dragged) ipcRenderer.send(CHANNELS.patch, p.kind === 'move' && !p.kept ? { id: p.id, pos: m.pos } : { id: p.id, w: m.w, pos: m.pos, ...(p.kind === 'size' && Number.isFinite(m.h) ? { h: m.h } : {}) });
     placeNotes();
   }
   for (const name of ['keydown', 'keyup', 'keypress']) window.addEventListener(name, onKey, true);
@@ -2166,6 +2292,136 @@ function runInPage() {
   // leaving the page: what was typed is kept
   window.addEventListener('pagehide', () => { endEdit(); for (const id of [...ink.timers.keys()]) flushNote(id); });
 
+  /* ------------------------------------------------------------------ Curius: what others marked (2026-11-22) */
+  // Only the highlights are on the page (Hudson, with a page two dozen people had marked, a name beside every one: "This is
+  // so overwhelming. I should probably just show highlights and then if I hover over the highlight, it shows the ... icons.
+  // Then I can hover over the icon and then I can see the name"). The pointer on a highlight shows, under that line, the
+  // faces of the people who made it (every highlight of Curius's under the pointer, each person once); the pointer on a
+  // face shows who it is and what they wrote there, with their Curius profile, their Twitter when Curius gives it, and
+  // Save, which puts their profile in the library ("hover over people and see their profile on Curious and go to their
+  // Twitter or save their profile to my library"). It stays while the pointer is on the highlight or on it.
+  let theirsWaiting = [], theirsLook = 0, theirsGone = 0;
+  const pop = { el: null, key: '', at: null }; // the faces shown now: for which highlights, and where (viewport px)
+  /** Each found; → the ones not found. Tinted by paint, with the page's own marks. */
+  function placeTheirs(list) {
+    if (!list.length) return [];
+    const map = textMap(textNodes()), missed = [], dark = darkCanvas();
+    for (const one of list) {
+      const at = anchorTheirs(map.text, one.quote), range = at && domRange(rangeOf(map, at.start, at.end));
+      if (range) theirs.set(one.id, { ...one, range, ground: groundAt(elementOf(range.startContainer), dark).ground });
+      else missed.push(one);
+    }
+    paint();
+    return missed;
+  }
+  function hideTheirs() { clearTimeout(theirsGone); theirsGone = 0; if (pop.el) pop.el.style.display = 'none'; pop.key = ''; pop.at = null; }
+  function setTheirs(list) {
+    theirs.clear(); hideTheirs(); paint();
+    theirsWaiting = placeTheirs(theirsInput(list));
+  }
+  function faceOf(one, dark, size = 22) {
+    const first = one.me ? 'You' : (one.first || one.who || 'Someone'), hue = curiusHue(one.first || one.who);
+    const face = document.createElement('span');
+    face.style.cssText = `flex:none;width:${size}px;height:${size}px;border-radius:50%;overflow:hidden;display:flex;align-items:center;justify-content:center;background:hsl(${hue},55%,${dark ? 30 : 87}%);color:hsl(${hue},55%,${dark ? 88 : 28}%);font:600 ${Math.round(size * 0.5)}px/1 var(--font-sans);cursor:default;pointer-events:auto`;
+    const initial = () => { face.textContent = (first.trim()[0] || '?').toUpperCase(); };
+    if (one.picture) {
+      const img = document.createElement('img');
+      img.alt = ''; img.referrerPolicy = 'no-referrer'; img.style.cssText = 'width:100%;height:100%;object-fit:cover;display:block';
+      img.addEventListener('error', () => { img.remove(); initial(); }, { once: true }); // a page that lets no picture in: the initial
+      img.src = one.picture;
+      face.append(img);
+    } else initial();
+    return face;
+  }
+  // The faces of the people whose highlights are `ids`, under the line at `line` (a client rect); a face pointed at opens
+  // who it is under the row.
+  function showTheirs(ids, line, x) {
+    if (!ensureInk()) return;
+    if (!pop.el) { pop.el = document.createElement('div'); pop.el.setAttribute('data-curius-people', '1'); ink.layer.append(pop.el); }
+    const el = pop.el, dark = ids.some((id) => (theirs.get(id) || {}).ground === 'dark');
+    const people = new Map(); // a person once, with everything they wrote on these highlights
+    for (const id of ids) {
+      const one = theirs.get(id);
+      if (!one) continue;
+      const key = one.me ? 'me' : (one.userLink || one.who || id);
+      if (!people.has(key)) people.set(key, { ...one, comments: [] });
+      if (one.comment) people.get(key).comments.push(one.comment);
+    }
+    el.textContent = '';
+    const row = document.createElement('div');
+    row.style.cssText = 'display:flex;align-items:center;gap:4px;flex-wrap:wrap';
+    const about = document.createElement('div');
+    about.style.cssText = 'display:none';
+    const tell = (person) => {
+      about.textContent = '';
+      about.style.cssText = `display:block;margin-top:6px;max-width:260px`;
+      const name = make('div', null, person.me ? 'You' : (person.who || person.first || 'Someone'));
+      name.style.cssText = 'font-weight:600';
+      about.append(name);
+      for (const said of person.comments) { const line2 = make('div', null, said); line2.style.cssText = `margin-top:3px;white-space:pre-wrap;overflow-wrap:anywhere;color:${dark ? '#d4d4d4' : '#4d4d4d'}`; about.append(line2); }
+      if (person.userLink && !person.me) {
+        const acts = document.createElement('div');
+        acts.style.cssText = 'display:flex;gap:10px;margin-top:6px';
+        const act = (label, what) => {
+          const b = make('span', null, label);
+          b.setAttribute('data-curius-act', what);
+          b.style.cssText = `cursor:pointer;pointer-events:auto;color:${dark ? '#8ab4ff' : '#0070f3'}`;
+          b.addEventListener('mousedown', (event) => { event.preventDefault(); event.stopPropagation(); });
+          b.addEventListener('click', (event) => {
+            event.preventDefault(); event.stopPropagation();
+            Promise.resolve(ipcRenderer.invoke(CHANNELS.theirsAct, { act: what, userLink: person.userLink, twitter: person.twitter || '', name: person.who || '' })).then((done) => { if (what === 'save') b.textContent = done && done.ok ? 'Saved' : done && done.exists ? 'In library' : 'Not saved'; }, () => { if (what === 'save') b.textContent = 'Not saved'; });
+          });
+          acts.append(b);
+        };
+        act('Curius', 'profile');
+        if (person.twitter) act('Twitter', 'twitter');
+        act('Save', 'save');
+        about.append(acts);
+      }
+    };
+    const list = [...people.values()];
+    for (const person of list.slice(0, 12)) {
+      const face = faceOf(person, dark);
+      face.addEventListener('mouseenter', () => tell(person));
+      row.append(face);
+    }
+    if (list.length > 12) { const more = make('span', null, `+${list.length - 12}`); more.style.cssText = `color:${dark ? '#a3a3a3' : '#8f8f8f'};margin-left:2px`; row.append(more); }
+    el.append(row, about);
+    const room = document.documentElement.clientWidth;
+    const left = Math.max(8, Math.min(x - 16, room - 280)), top = line.top + line.height + 4;
+    el.style.cssText = `display:block;position:absolute;left:${Math.round(left + window.scrollX)}px;top:${Math.round(top + window.scrollY)}px;box-sizing:border-box;padding:5px 6px;border-radius:10px;background:${dark ? '#262626' : '#fff'};color:${dark ? '#f2f2f2' : '#171717'};box-shadow:0 0 0 1px ${dark ? 'rgba(255,255,255,.14)' : 'rgba(0,0,0,.08)'},0 6px 18px rgba(0,0,0,.14);font:12.5px/1.4 var(--font-sans);text-align:left;pointer-events:auto;z-index:4`;
+    pop.at = { left, top };
+  }
+  const overPop = (x, y) => {
+    if (!pop.key || !pop.el || !pop.at) return false;
+    const w = pop.el.offsetWidth || 0, h = pop.el.offsetHeight || 0;
+    return x >= pop.at.left - 6 && x <= pop.at.left + w + 6 && y >= pop.at.top - 10 && y <= pop.at.top + h + 6; // (and the little way from the line to it)
+  };
+  window.addEventListener('mousemove', (event) => {
+    if (!theirs.size || theirsLook) return;
+    const x = event.clientX, y = event.clientY;
+    // (a timer, not a frame: a page that is not being drawn gets no frames, and the pointer would never be looked at again)
+    theirsLook = setTimeout(() => {
+      theirsLook = 0;
+      if (overPop(x, y)) { clearTimeout(theirsGone); theirsGone = 0; return; }
+      const ids = []; let line = null;
+      for (const [id, one] of theirs) {
+        let rects = [];
+        try { rects = [...one.range.getClientRects()]; } catch { rects = []; }
+        const hit = rects.map(boxOf).find((b) => b && b.width > 0 && x >= b.left && x <= b.left + b.width && y >= b.top && y <= b.top + b.height);
+        if (hit) { ids.push(id); if (!line || hit.top + hit.height > line.top + line.height) line = hit; }
+      }
+      if (!ids.length) { if (pop.key && !theirsGone) theirsGone = setTimeout(hideTheirs, 260); return; } // a moment to reach the faces
+      clearTimeout(theirsGone); theirsGone = 0;
+      const key = ids.join('|');
+      if (key !== pop.key) { showTheirs(ids, line, x); pop.key = key; }
+    }, 40);
+  }, true);
+  document.addEventListener('scroll', () => { if (pop.key) hideTheirs(); }, true);
+  window.addEventListener('blur', () => { if (pop.key) hideTheirs(); });
+  const pullTheirs = () => ipcRenderer.invoke(CHANNELS.theirs).then(setTheirs, () => {});
+  ipcRenderer.on(CHANNELS.theirs, () => { void pullTheirs(); });
+
   // the page's marks, and how notes look here (2026-11-11: main's `look`, asked alongside)
   const load = () => Promise.all([ipcRenderer.invoke(CHANNELS.marks), ipcRenderer.invoke(CHANNELS.look).catch(() => null)]).then(([marks, look]) => {
     takeLook(look);
@@ -2177,11 +2433,12 @@ function runInPage() {
     focusChanged();
     drawNotes();
     watchScheme();
+    void pullTheirs(); // after the person's own marks: Curius's go under them
   }, () => {});
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', load, { once: true }); else void load();
   // text a page writes after its document has loaded: what was not found is looked for once more
-  window.addEventListener('load', () => { setTimeout(() => { if (waiting.length) { waiting = place(waiting); drawNotes(); } for (const held of boxes.values()) if (!held.el) held.how = 'none'; schedule(); }, 0); }, { once: true });
+  window.addEventListener('load', () => { setTimeout(() => { if (waiting.length) { waiting = place(waiting); drawNotes(); } if (theirsWaiting.length) theirsWaiting = placeTheirs(theirsWaiting); for (const held of boxes.values()) if (!held.el) held.how = 'none'; schedule(); }, 0); }, { once: true });
 }
 
 if (typeof window !== 'undefined' && typeof document !== 'undefined' && typeof require === 'function') runInPage();
-else if (typeof module === 'object' && module && module.exports) module.exports = { CHANNELS, HIGHLIGHT, PAINT, SECTION, SECTIONS, MAX_SECTIONS, SECTION_MAX, SECTION_WAIT, findWords, matchWords, sectionEnd, CONTEXT, MAX_EXACT, MAX_AFFIX, PAGE_TEXT, BOX_TEXT, EDGE, HANDLES, HANDLE_HIT, MIN_BOX, CURSORS, EDGE_CURSOR, LIVE_RESIZE, VISIBILITY, CLICK_SLOP, inRects, highlightAt, holdingHighlight, textMap, rangeOf, snapWords, quoteOf, textAround, anchor, alike, chooseAnchor, fractionsOf, placeIn, sameElement, refind, boxAt, handleAt, cursorFor, resizeRect, shows, NOTE_W, NOTE_MIN, NOTE_MAX, NOTE_GAP, NOTE_EDGE, NOTE_SPACE, UNDER_GAP, NOTE_THIN, COLUMN_SHARE, COLUMN_SLACK, PRESS_MOVE, HANDLE, FONT_NAME, lineBoxes, colorOf, groundOfRgb, groundBehind, columnIndex, notePlace, spaceNotes, pageKey, noteParts, askOf, mdTokens, toggleCheck, mentionQuery, mentionToken, spotInput, noteQuestion, paintName };
+else if (typeof module === 'object' && module && module.exports) module.exports = { CHANNELS, HIGHLIGHT, PAINT, THEIRS, theirsInput, anchorTheirs, curiusHue, stepMark, SECTION, SECTIONS, MAX_SECTIONS, SECTION_MAX, SECTION_WAIT, findWords, matchWords, sectionEnd, CONTEXT, MAX_EXACT, MAX_AFFIX, PAGE_TEXT, BOX_TEXT, EDGE, HANDLES, HANDLE_HIT, MIN_BOX, CURSORS, EDGE_CURSOR, LIVE_RESIZE, VISIBILITY, CLICK_SLOP, inRects, highlightAt, holdingHighlight, textMap, rangeOf, snapWords, quoteOf, textAround, anchor, alike, chooseAnchor, fractionsOf, placeIn, sameElement, refind, boxAt, handleAt, cursorFor, resizeRect, shows, NOTE_W, NOTE_MIN, NOTE_MAX, NOTE_GAP, NOTE_EDGE, NOTE_SPACE, UNDER_GAP, NOTE_THIN, COLUMN_SHARE, COLUMN_SLACK, PRESS_MOVE, HANDLE, FONT_NAME, lineBoxes, colorOf, groundOfRgb, groundBehind, columnIndex, notePlace, spaceNotes, pageKey, noteParts, askOf, mdTokens, toggleCheck, mentionQuery, mentionToken, spotInput, noteQuestion, paintName };

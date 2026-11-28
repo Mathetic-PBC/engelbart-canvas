@@ -112,10 +112,22 @@ app.whenReady().then(async () => {
     await until(() => js(wc, `!!document.querySelector('[data-sb-children="${journal}"] [data-sb-project-row]')`).catch(() => false), 'the sidebar again, the journal open');
     await pause(500);
     const ids = new Map((await kids()).map((node) => [node.id, node.name]));
-    const drawn = (await js(wc, `[...document.querySelectorAll('[data-sb-children="${journal}"] [data-sb-project-row]')].map((row) => row.dataset.sbProjectRow)`)).map((id) => ids.get(id));
-    assert.ok(drawn.length >= 2 && drawn.length < byDay.length, `some of the days are drawn, the rest behind More: ${JSON.stringify(drawn)}`);
-    assert.deepEqual(drawn, byDay.slice(0, drawn.length), 'the sidebar draws the latest days, today on top');
-    assert.equal(await js(wc, `!!document.querySelector('[data-sb-more="${journal}"]')`), true, 'the older ones are behind More');
+    // The section is as long as the sidebar has room for (2026-11-17, project notes): in this window every day has a
+    // line, the latest on top; in the shortest window the app allows, the latest keep theirs and the older are behind More.
+    const days = async () => (await js(wc, `[...document.querySelectorAll('[data-sb-children="${journal}"] [data-sb-project-row]')].map((row) => row.dataset.sbProjectRow)`)).map((id) => ids.get(id));
+    const roomy = await days();
+    assert.deepEqual(roomy, byDay.slice(0, roomy.length), `the sidebar draws the latest days, today on top: ${JSON.stringify(roomy)}`);
+    assert.equal(await js(wc, `!!document.querySelector('[data-sb-more="${journal}"]')`), roomy.length < byDay.length, 'a More only when a day has no line');
+    // eight days and the two projects above them are the ten lines the section never goes under: four older days more
+    const older = ['12-31-2019', '12-30-2019', '12-29-2019', '12-28-2019'];
+    for (const name of older) { const one = await api(wc, `createWorkspace(${JSON.stringify(pid)}, {name:${JSON.stringify(name)}, parentId:${JSON.stringify(journal)}})`); ids.set(one.id, name); }
+    byDay.push(...older);
+    win.setSize(1440, 560);
+    wc.reload();
+    await until(() => js(wc, `!!document.querySelector('[data-sb-children="${journal}"] [data-sb-project-row]')`).catch(() => false), 'the sidebar again, in a short window');
+    const drawn = await until(async () => { const list = await days(); return list.length < byDay.length && await js(wc, `!!document.querySelector('[data-sb-more="${journal}"]')`) ? list : null; }, 'the older days behind More in a short window');
+    assert.ok(drawn.length >= 1, `some of the days are drawn: ${JSON.stringify(drawn)}`);
+    assert.deepEqual(drawn, byDay.slice(0, drawn.length), 'the latest days keep their lines, today on top');
     console.log(`PASS a journal's days are listed from the latest back, in the tree and in the sidebar (${drawn.join(', ')}; ${byDay.length - drawn.length} behind More)`);
     console.log('daily journal smoke: ok');
     app.exit(0);

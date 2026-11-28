@@ -15,7 +15,8 @@ export { isAddress, sameAddress, webLabel, webName } from './web-name.js'; // a 
 // is kept as typed and Enter writes the next one.
 export const TODO_RE = /^( *)- \[([ xX]?)\](?: (.*))?$/;
 export const LIST_RE = /^( *)(?:[-*]|(\d{1,9})([.)])) (.*)$/;
-export const HEAD_RE = /^(#{1,3}) (.*)$/;
+// One to five #s (2026-11-22, Hudson: "Support 4 and 5 hashtags for Markdown formatting as well"; it was three).
+export const HEAD_RE = /^(#{1,5}) (.*)$/;
 export const IMG_RE = /^!\[([^\]]*)\]\((img:[\w-]+|https?:[^)\s]+|data:image[^)\s]+)\)$/;
 // `@Bart` is what the @ menu writes (2026-09-22); `@bart` is what is typed. `@brainstorm` (2026-09-30) is the same kind of
 // line, asked of another agent: its answers are cards (src/main/bart/card.cjs) and it may be asked with nothing after it.
@@ -352,6 +353,12 @@ export const AGENT_TOKEN = /^@(bart|chat|brainstorm|orient|discover|create)$/i;
 export const flattenPaste = (text) => String(text ?? '').replace(/\s*[\r\n]\s*/g, ' ').trim();
 
 const depthOf = (indent) => Math.min(8, Math.floor(indent.length / 2));
+// A paragraph whose first line is set in from the left (2026-11-21, Hudson: "add support for indentation like hitting
+// tab"; 2026-11-22: the first line only, as Google Docs does): two spaces a step in front of its text, as a list row's depth is written, eight steps at most. Its text is what follows them (a
+// third space is text), so the caret never stands in the indent and the line is written back as it was read
+// (insetLine). One space in front is text, as it was. Every other kind of line is read before this one: `  - x` is a
+// bullet a step in, and `  # x` or `  @chat x` is a paragraph a step in, not a heading or a question.
+const INSET_RE = /^(?: {2}){1,8}/;
 
 export const parseLine = (l) => {
   let m;
@@ -366,6 +373,7 @@ export const parseLine = (l) => {
   if ((m = l.match(TODO_RE))) return { type: 'todo', depth: depthOf(m[1]), done: !!m[2] && m[2] !== ' ', text: m[3] || '' };
   if ((m = l.match(LIST_RE))) return m[2] ? { type: 'list', depth: depthOf(m[1]), text: m[4], num: Number(m[2]), delim: m[3] } : { type: 'list', depth: depthOf(m[1]), text: m[4] };
   if ((m = l.match(HEAD_RE))) return { type: 'h', level: m[1].length, text: m[2] };
+  if ((m = l.match(INSET_RE))) return { type: 'p', text: l.slice(m[0].length), depth: m[0].length / 2 };
   return { type: 'p', text: l };
 };
 
@@ -463,12 +471,16 @@ export const replyLine = (text, folded) => `bart${folded ? '+' : ''}> ${text}`;
 
 /** Rows of a list: a checkbox or a bullet. They nest, Enter continues them, an empty one steps out. */
 export const isMarked = (type) => type === 'todo' || type === 'list';
+/** A paragraph set in from the left (parseLine): `p.depth` steps, its text without them. */
+export const isInset = (p) => !!p && p.type === 'p' && p.depth > 0;
+/** A paragraph `depth` steps in (none: the text itself). */
+export const insetLine = (depth, text) => `${'  '.repeat(Math.max(0, Math.min(8, depth || 0)))}${text}`;
 /** Lines whose prefix is drawn, not typed: the caret's line shows `p.text`, never the `- `, `- [ ] ` or `bart> ` in front of it. */
 export const isDrawn = (type) => isMarked(type) || type === 'reply';
 /** The text the caret moves through on a line: a drawn line's own text, any other line's whole source. */
-export const lineText = (p, line) => (isDrawn(p.type) ? p.text : line);
+export const lineText = (p, line) => (isDrawn(p.type) || isInset(p) ? p.text : line);
 /** That line again with different text, keeping its kind. */
-export const sameLine = (p, text) => (p.type === 'todo' ? todoLine(p.depth, p.done, text) : p.type === 'list' ? listLine(p.depth, text, p.num, p.delim) : p.type === 'reply' ? replyLine(text, p.folded) : text);
+export const sameLine = (p, text) => (p.type === 'todo' ? todoLine(p.depth, p.done, text) : p.type === 'list' ? listLine(p.depth, text, p.num, p.delim) : p.type === 'reply' ? replyLine(text, p.folded) : isInset(p) ? insetLine(p.depth, text) : text);
 /** How a line the person just typed is stored: `- []` and `* x` become the line they make (`1) x` stays as typed). */
 export const canonicalLine = (l) => { const p = parseLine(l); return isMarked(p.type) ? sameLine(p, p.text) : l; };
 
@@ -518,7 +530,7 @@ export function tokShown(tok, opts) {
 
 /** The source tokens of a line as edited on the active line (prefixes for headings/quotes are their own token). */
 export function tokensOf(p, line) {
-  const src = p.type === 'h' || p.type === 'quote' || isDrawn(p.type) ? p.text : line;
+  const src = p.type === 'h' || p.type === 'quote' || isDrawn(p.type) || isInset(p) ? p.text : line;
   const toks = src.split(INLINE).filter(Boolean);
   if (p.type === 'h') return [line.slice(0, p.level + 1), ...toks];
   if (p.type === 'quote') return [line.slice(0, line.length - p.text.length), ...toks];
@@ -536,7 +548,7 @@ export function rawOffset(p, fOff, line, opts) {
   let base = p.type === 'h' ? p.level + 1 : p.type === 'quote' ? 2 : 0;
   if (typeof line === 'string') {
     if (p.type === 'quote') base = line.length - p.text.length;
-    else if (p.type !== 'h' && !isDrawn(p.type)) { text = line; base = 0; }
+    else if (p.type !== 'h' && !isDrawn(p.type) && !isInset(p)) { text = line; base = 0; }
   }
   let accF = 0, accR = 0;
   for (const tok of text.split(INLINE)) {
@@ -1029,7 +1041,7 @@ export function selectionMarkdown(lines, start, end) {
     if (i === end.line && b <= lead && b < text.length) { out.push(''); continue; }
     if (a <= lead) a = 0;
     const part = code ? text.slice(a, b) : sliceInline(text, a, b, false);
-    out.push(a === 0 && isMarked(p.type) ? line.slice(0, line.length - p.text.length) + part : part);
+    out.push(a === 0 && (isMarked(p.type) || isInset(p)) ? line.slice(0, line.length - p.text.length) + part : part);
   }
   return out.join('\n');
 }
@@ -1071,7 +1083,7 @@ export function selectionHtml(markdown) {
     if (p.type === 'todo') return `${pad(p.depth)}${p.done ? '☑' : '☐'} ${plainHtml(p.text)}`;
     if (p.type === 'list') return `${pad(p.depth)}${listMark(p)} ${plainHtml(p.text)}`;
     if (p.type === 'img') return /^https?:/.test(p.src) ? `<a href="${esc(p.src)}">${esc(p.text || p.src)}</a>` : null;
-    return plainHtml(line);
+    return isInset(p) ? `${pad(p.depth)}${plainHtml(p.text)}` : plainHtml(line);
   }).filter((html) => html != null).join('<br>');
 }
 

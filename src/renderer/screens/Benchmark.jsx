@@ -45,7 +45,7 @@ export function answerHtml(text) {
     if (p.type === 'fence') return p.open ? `<div style="margin-top:6px;color:#8f8f8f;font:12px/1.6 var(--font-sans, system-ui)">${esc(fenceShown(p) || ' ')}</div>` : '<div style="height:6px"></div>';
     if (p.type === 'code') return `<div style="background:#fff;border:1px solid #eaeaea;border-width:0 1px;padding:0 10px;font:13px/1.6 var(--font-mono, ui-monospace, monospace);color:#171717;white-space:pre-wrap">${highlight(line, p.lang) || '<br>'}</div>`;
     const q = parseLine(line);
-    if (q.type === 'h') return `<div style="font:600 ${[17, 16, 15][q.level - 1]}px/1.5 var(--font-sans, system-ui);color:#171717;padding-top:6px">${inlineHtml(q.text)}</div>`;
+    if (q.type === 'h') return `<div style="font:600 ${[17, 16, 15, 15, 15][q.level - 1]}px/1.5 var(--font-sans, system-ui);color:#171717;padding-top:6px">${inlineHtml(q.text)}</div>`;
     if (isMarked(q.type)) return `<div style="display:flex;gap:8px;padding:2px 0 2px ${q.depth * 18}px"><span style="flex:none;color:#8f8f8f">${esc(listMark(q))}</span><span style="flex:1;min-width:0">${inlineHtml(q.text)}</span></div>`;
     if (!line.trim()) return '<div style="height:8px"></div>';
     return `<div>${inlineHtml(line)}</div>`;

@@ -59,6 +59,21 @@ test('addresses: the scheme is hidden only when typing the rest leads back to th
   assert.equal(stripScheme('file:///Users/h/a%20b.html#top'), '/Users/h/a b.html#top'); // a page on disk reads as its path
 });
 
+test('addresses: a copy from the field takes the scheme the field hides', async () => {
+  const { copiedAddress, stripScheme } = await address();
+  const full = 'https://www.apple.com/mac?x=1', shown = stripScheme(full);
+  assert.equal(shown, 'www.apple.com/mac?x=1');
+  assert.equal(copiedAddress(shown, full, 0, shown.length), full);
+  assert.equal(copiedAddress('www.apple.com', 'https://www.apple.com/', 0, 13), 'https://www.apple.com/', 'all of it: the address itself');
+  assert.equal(copiedAddress(shown, full, 0, 13), 'https://www.apple.com', 'from the start: the scheme and what was selected');
+  assert.equal(copiedAddress(shown, full, 4, 13), null, 'from the middle: as selected');
+  assert.equal(copiedAddress(shown, full, 0, 0), null);
+  assert.equal(copiedAddress('localhost:3000', 'http://localhost:3000/', 0, 14), 'http://localhost:3000/');
+  assert.equal(copiedAddress('http://example.com/', 'http://example.com/', 0, 19), null, 'a scheme that is shown is copied as it is');
+  assert.equal(copiedAddress('/Users/h/a.html', 'file:///Users/h/a.html', 0, 15), null, 'a path is a path');
+  assert.equal(copiedAddress('something typed', full, 0, 9), null, 'not what the field showed for the page');
+});
+
 test('main accepts http and https only', () => {
   assert.equal(parseBrowserUrl('http://0.0.0.0:3000/a').href, 'http://localhost:3000/a');
   assert.equal(parseBrowserUrl('https://www.apple.com').href, 'https://www.apple.com/');

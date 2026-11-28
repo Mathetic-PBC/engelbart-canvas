@@ -9,6 +9,8 @@
 import React from 'react';
 import { createPortal } from 'react-dom';
 import { api, errorMessage } from '../api.js';
+import { shortcutText, useShortcuts } from '../model/shortcuts.js';
+import { comboText, DIGITS } from '../../shared/shortcuts.cjs';
 import { KIND, KindGlyph as Glyph } from '../ui/Icons.jsx';
 import { isUntitled } from '../model/names.js';
 import { libraryPanelRows, looksAddable, parseSources, searchRows } from '../model/rail.js';
@@ -363,7 +365,7 @@ export function AgentsPanel({ anchor, entries, crumbOf, onGo, onDismiss, onNext,
           </Scroll>
         )}
       <button type="button" className="hov-wash" data-agents-next="1" onClick={() => { onClose(); onNext(); }} style={{ flex: 'none', display: 'flex', alignItems: 'center', gap: 20, width: '100%', minHeight: 38, boxSizing: 'border-box', padding: '8px 14px', border: 0, background: 'transparent', cursor: 'pointer', textAlign: 'left', ...text(13.5) }}>
-        <span>Next agent needing attention</span><span className="sb-shortcut" style={{ marginLeft: 'auto' }}>⌘J</span>
+        <span>Next agent needing attention</span><span className="sb-shortcut" style={{ marginLeft: 'auto' }}>{shortcutText('next')}</span>
       </button>
     </Floating>
   );
@@ -569,7 +571,18 @@ const CHEVRON = (size = 13) => <I.ChevronDown size={size} stroke={2.4} />;
  * (`folded`, a Set; `onFold(id)`). `guideLevel`: the level whose children get the guide line; `contextRoot`: the project the
  * card is about, in bold. `q`: what the panel's search holds; a row shows when it or something in it matches.
  */
-export function ProjectTree({ ids, depth = 0, tree, counts, hereId, folded = null, onFold = null, expandAll = false, guideLevel = null, contextRoot = null, q = '', onGo, onMenu = null, onOpenVersion = null }) {
+/** A note among a panel's projects (2026-11-17): the note's icon, its name; a press opens it. */
+export function TreeNote({ note, onOpen }) {
+  return (
+    <div role="button" tabIndex={-1} className="sb-prow" data-tree-note={note.id} title={note.name} onClick={() => onOpen(note)} style={{ flex: 'none', display: 'flex', alignItems: 'center', gap: 8, minHeight: 30, boxSizing: 'border-box', padding: '0 8px', borderRadius: 6, cursor: 'pointer' }}>
+      <span style={{ flex: 'none', width: 16, display: 'flex', justifyContent: 'center', color: '#5c5c5c' }}><I.NoteIcon size={14} /></span>
+      <span style={{ flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', ...text(13.5, '#4d4d4d') }}>{note.name}</span>
+    </div>
+  );
+}
+
+// `notesBy` (Map project id → its notes) with `onOpenNote`: each project's notes are under it, after its projects.
+export function ProjectTree({ ids, depth = 0, tree, counts, hereId, folded = null, onFold = null, expandAll = false, guideLevel = null, contextRoot = null, q = '', onGo, onMenu = null, onOpenVersion = null, notesBy = null, onOpenNote = null }) {
   // A project's archived versions (one per Clear) are under it, after its projects (2026-10-16: "The archived projects
   // should show … as sub projects, not in their separate section"), where onOpenVersion is given.
   const archivesOf = (n) => (onOpenVersion ? versionsOf(n) : []);
@@ -579,7 +592,8 @@ export function ProjectTree({ ids, depth = 0, tree, counts, hereId, folded = nul
     const at = tree.get(id), n = at.node;
     const kids = (n.children || []).map((child) => child.id);
     const versions = archivesOf(n).filter((version) => !q || n.name.toLowerCase().includes(q) || versionMatches(version));
-    const under = kids.length + versions.length;
+    const held = onOpenNote && notesBy ? (notesBy.get(id) || []).filter((note) => !q || String(note.name || '').toLowerCase().includes(q)) : [];
+    const under = kids.length + versions.length + held.length;
     const isFolded = !expandAll && !q && !!folded && folded.has(id);
     const here = id === hereId;
     const inHere = hereId && tree.has(hereId) && tree.get(hereId).path.includes(id);
@@ -605,7 +619,8 @@ export function ProjectTree({ ids, depth = 0, tree, counts, hereId, folded = nul
         </div>
         {under > 0 && !isFolded && (
           <div className="sb-fly-kids" data-parent={id} data-guide={at.level === guideLevel ? '1' : '0'} style={{ paddingLeft: depth ? 18 : 22 }}>
-            <ProjectTree ids={kids} depth={depth + 1} tree={tree} counts={counts} hereId={hereId} folded={folded} onFold={onFold} expandAll={expandAll} guideLevel={guideLevel} contextRoot={contextRoot} q={q} onGo={onGo} onMenu={onMenu} onOpenVersion={onOpenVersion} />
+            <ProjectTree ids={kids} depth={depth + 1} tree={tree} counts={counts} hereId={hereId} folded={folded} onFold={onFold} expandAll={expandAll} guideLevel={guideLevel} contextRoot={contextRoot} q={q} onGo={onGo} onMenu={onMenu} onOpenVersion={onOpenVersion} notesBy={notesBy} onOpenNote={onOpenNote} />
+            {held.map((note) => <TreeNote key={note.id} note={note} onOpen={onOpenNote} />)}
             {versions.map((version) => (
               <div key={version.file} role="button" tabIndex={-1} className="sb-prow" data-sb-version={version.file} title={version.clearedAt ? `Cleared ${sinceWords(version.clearedAt)}` : undefined} onClick={() => onOpenVersion(version)} style={{ flex: 'none', display: 'flex', alignItems: 'center', gap: 8, minHeight: 30, boxSizing: 'border-box', padding: '0 8px', borderRadius: 6, cursor: 'pointer' }}>
                 <span style={{ flex: 'none', width: 16, display: 'flex', justifyContent: 'center', color: '#8f8f8f' }}><I.ArchiveIcon size={14} /></span>
@@ -650,13 +665,14 @@ export function ProjectsPanel({ anchor, roots, tree, counts, hereId, onGo, onNew
 }
 
 /** A level's More: every sibling there and what is in each, open, each foldable; nothing above them. */
-export function SiblingsPanel({ anchor, parentId, roots, tree, counts, hereId, onGo, onMenu, onOpenVersion = null, onClose, ignore }) {
+export function SiblingsPanel({ anchor, parentId, roots, tree, counts, hereId, onGo, onMenu, onOpenVersion = null, notesBy = null, onOpenNote = null, onClose, ignore }) {
   const [folded, flip] = useFolded([]);
   const ids = parentId ? (tree.get(parentId).node.children || []).map((child) => child.id) : roots.map((node) => node.id);
   return (
     <Floating anchor={anchor} width={320} cap={560} label="More projects" onClose={onClose} ignore={ignore} data-sb-panel="siblings">
       <Scroll style={{ padding: '6px 6px 8px' }}>
-        <ProjectTree ids={ids} depth={1} tree={tree} counts={counts} hereId={hereId} folded={folded} onFold={flip} onGo={(id) => { onClose(); onGo(id); }} onMenu={onMenu} onOpenVersion={onOpenVersion ? (version) => { onClose(); onOpenVersion(version); } : null} />
+        <ProjectTree ids={ids} depth={1} tree={tree} counts={counts} hereId={hereId} folded={folded} onFold={flip} onGo={(id) => { onClose(); onGo(id); }} onMenu={onMenu} onOpenVersion={onOpenVersion ? (version) => { onClose(); onOpenVersion(version); } : null} notesBy={notesBy} onOpenNote={onOpenNote} />
+        {parentId && onOpenNote && notesBy && (notesBy.get(parentId) || []).map((note) => <TreeNote key={note.id} note={note} onOpen={onOpenNote} />)}
       </Scroll>
     </Floating>
   );
@@ -667,7 +683,7 @@ export function SiblingsPanel({ anchor, parentId, roots, tree, counts, hereId, o
  * project that has children I can see its children"): the project, then everything in it, open, with no chevrons; a
  * guide line only beside the deepest group, and none when there are only children.
  */
-export function ProjectFlyout({ flyout, tree, counts, hereId, onGo, onHold, onLeave }) {
+export function ProjectFlyout({ flyout, tree, counts, hereId, notesBy = null, onOpenNote = null, onGo, onHold, onLeave }) {
   const layer = useLayer({ stack: false });
   const [ref, placed] = usePlaced(flyout.anchor, { side: 'right', gap: 6, cap: 440 });
   const at = tree.get(flyout.id);
@@ -677,7 +693,7 @@ export function ProjectFlyout({ flyout, tree, counts, hereId, onGo, onHold, onLe
   walk(at.node, at.level);
   return createPortal(
     <div ref={ref} data-overlay="1" data-hover="1" data-sb-flyout={flyout.id} data-sb-layer={layer} onMouseEnter={onHold} onMouseLeave={onLeave} style={{ ...placed, zIndex: 82, width: 270, boxSizing: 'border-box', padding: 5, display: 'flex', flexDirection: 'column', background: '#fff', border: '1px solid #e6e6e6', borderRadius: 10, boxShadow: SHADOW, animation: `rise 140ms ${EASE}`, overflowY: 'auto' }}>
-      <ProjectTree ids={[flyout.id]} tree={tree} counts={counts} hereId={hereId} expandAll guideLevel={deepest} contextRoot={flyout.id} onGo={onGo} />
+      <ProjectTree ids={[flyout.id]} tree={tree} counts={counts} hereId={hereId} expandAll guideLevel={deepest} contextRoot={flyout.id} onGo={onGo} notesBy={notesBy} onOpenNote={onOpenNote} />
     </div>,
     document.body,
   );
@@ -954,7 +970,7 @@ export function ProjectMenu({ anchor, project, counts = new Map(), onSwitch, onN
         <div style={{ height: 1, margin: '4px 6px', background: '#efefef' }} />
         <button type="button" className="hov-wash" data-sb-shortcuts="1" onMouseEnter={shutSub} onClick={() => { onClose(); onShortcuts(); }} style={item}>
           <span style={{ flex: 1 }}>Keyboard shortcuts</span>
-          <span className="sb-shortcut">⌃1–9 · ⌘J</span>
+          <span className="sb-shortcut">{shortcutText('projects')} · {shortcutText('next')}</span>
         </button>
       </Floating>
       {sub && (
@@ -982,6 +998,8 @@ export function ProjectMenu({ anchor, project, counts = new Map(), onSwitch, onN
 /** Keyboard shortcuts (the project menu's last row): ⌘J, Ctrl+1–9 for this top-level project's level-2 projects, ⌘\. */
 export function ShortcutsDialog({ roots, railHidden = false, onNext, onGo, onToggleRail, onClose }) {
   const ids = shortcutProjects(roots);
+  // The modifiers of Go to a project as they are set now (Settings › Keyboard shortcuts): "⌃" unless changed.
+  const digitsText = comboText(useShortcuts().binds.projects).replace(DIGITS, '');
   const row = { display: 'flex', alignItems: 'center', gap: 20, width: '100%', minHeight: 38, boxSizing: 'border-box', padding: '8px 14px', border: 0, borderRadius: 6, background: 'transparent', cursor: 'pointer', textAlign: 'left', ...text(13.5) };
   return (
     <Centered onClose={onClose} label="Keyboard shortcuts" width={480} data-sb-shortcuts-dialog="1">
@@ -993,13 +1011,13 @@ export function ShortcutsDialog({ roots, railHidden = false, onNext, onGo, onTog
         </div>
         {/* 2026-10-14, Hudson: no subtext and no horizontal dividing lines here ("they are useless"); the groups are set
             apart by space alone. */}
-        <button type="button" className="hov-wash" onClick={() => { onClose(); onNext(); }} style={row}><span>Next agent needing attention</span><span className="sb-shortcut" style={{ marginLeft: 'auto' }}>⌘J</span></button>
+        <button type="button" className="hov-wash" onClick={() => { onClose(); onNext(); }} style={row}><span>Next agent needing attention</span><span className="sb-shortcut" style={{ marginLeft: 'auto' }}>{shortcutText('next')}</span></button>
         {ids.length > 0 && (
           <>
             <div style={{ padding: '14px 14px 4px', ...text(12, '#8f8f8f', 500) }}>Projects</div>
             {ids.map((id, i) => {
               const node = roots.find((candidate) => candidate.id === id);
-              return <button key={id} type="button" className="hov-wash" data-shortcut-project={id} onClick={() => { onClose(); onGo(id); }} style={row}><span style={{ minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{node ? node.name : ''}</span><span className="sb-shortcut" style={{ marginLeft: 'auto' }}>Ctrl+{i + 1}</span></button>;
+              return <button key={id} type="button" className="hov-wash" data-shortcut-project={id} onClick={() => { onClose(); onGo(id); }} style={row}><span style={{ minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{node ? node.name : ''}</span><span className="sb-shortcut" style={{ marginLeft: 'auto' }}>{digitsText}{i + 1}</span></button>;
             })}
           </>
         )}

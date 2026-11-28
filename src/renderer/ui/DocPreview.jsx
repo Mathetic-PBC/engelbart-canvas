@@ -42,7 +42,7 @@ export default function DocPreview({ text, maxLines, tail, size = 10.5 }) {
           );
         }
         const answer = p.type === 'draft' || p.type === 'reply' || p.type === 'quote';
-        return <div key={index} style={answer ? { paddingLeft: '0.7em', borderLeft: '2px solid #eaeaea', color: '#4d4d4d' } : undefined} dangerouslySetInnerHTML={html} />;
+        return <div key={index} style={answer ? { paddingLeft: '0.7em', borderLeft: '2px solid #eaeaea', color: '#4d4d4d' } : p.type === 'p' && p.depth > 0 ? { textIndent: `${p.depth * 0.9}em` } : undefined} dangerouslySetInnerHTML={html} />;
       })}
     </div>
   );

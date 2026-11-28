@@ -1,10 +1,15 @@
 import React from 'react';
 import { api, errorMessage } from '../api.js';
+import { shortcutsNow } from '../model/shortcuts.js';
+import { matches as matchesShortcut } from '../../shared/shortcuts.cjs';
 import Rail from '../workspace/Rail.jsx';
 import DocTabs from '../workspace/DocTabs.jsx';
 import NotePicker from '../workspace/NotePicker.jsx';
 import { BART_ITEM, CHAT_ITEM, BRAINSTORM_ITEM, DISCOVER_ITEM, CREATE_ITEM, askStarted, askProgressed, madeToOpen } from '../workspace/DocEditor.jsx';
 import DocPane from '../workspace/DocPane.jsx';
+import DocEditor from '../workspace/DocEditor.jsx';
+import BartWindow from '../workspace/BartWindow.jsx';
+import { threadAt, threadLines, placeWindow } from '../model/bart-window.js';
 import GettingStarted from '../workspace/GettingStarted.jsx';
 import { EMPTY_HINT, discoverPapers, stepsHere } from '../model/getting-started.js';
 import RightPane, { RIGHT_MODES } from '../workspace/RightPane.jsx';
@@ -19,7 +24,7 @@ import { useAskedSearch } from '../workspace/useContentSearch.js';
 import { useFolderFiles } from '../workspace/useFolderFiles.js';
 import { useZoteroStatus, useZoteroFinding, useZoteroWaiting } from '../workspace/useZoteroStatus.js';
 import { zoteroChipAction } from '../model/zotero.js';
-import { flatWorkspaces, nextPlace } from '../model/nav.js';
+import { atLeast, flatWorkspaces, nextPlace } from '../model/nav.js';
 import { READY_STATES, agentEntries, byOpened, firstMade, indexTree, keptAgents, markAgent, noteOpened, repoEntries, rollUp, shortcutProjects, summarize, visited } from '../model/sidebar.js';
 import { connectInbox, dockLine } from '../model/connect.js';
 import RecentPages from '../workspace/RecentPages.jsx';
@@ -31,7 +36,7 @@ import { fallbackAgent } from '../model/route.js';
 // An ask's id, as the editor makes them (DocEditor newAskId): a research box this window puts in (askBart) takes one.
 const newAskId = () => `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
 import { findAskLine, findBuildLine } from '../model/askLine.js';
-import { openBeside, closePane } from '../model/panes.js';
+import { openBeside, closePane, panesFor, withPanes } from '../model/panes.js';
 import { citedDoc, passageLine } from '../model/cite-open.js';
 import { createSideTracker, docClose, docHasKeys } from '../model/key-side.js';
 import DocFind from '../workspace/DocFind.jsx';
@@ -130,12 +135,16 @@ const AGENT_MARKS_KEY = 'engelbart.agentMarks';
 const OPENED_KEY = 'engelbart.openedAt';
 const readStored = (key) => { try { const held = JSON.parse(window.localStorage.getItem(key) || '{}'); return held && typeof held === 'object' && !Array.isArray(held) ? held : {}; } catch { return {}; } };
 const writeStored = (key, value) => { try { window.localStorage.setItem(key, JSON.stringify(value)); } catch { /* not remembered */ } };
+const BART_WINDOW_KEY = 'engelbart.bartWindow'; // where a Bart conversation's window was put last, and how large ({ x, y, w, h })
+const BESIDE_KEY = 'engelbart.besidePanes'; // top-level project id → { "<workspace>\n<tab>": the panes open beside it } (model/panes.js)
+const readBesides = (projectId) => { const held = readStored(BESIDE_KEY)[projectId]; return held && typeof held === 'object' && !Array.isArray(held) ? held : {}; };
 const readVisits = (projectId) => { try { const all = JSON.parse(window.localStorage.getItem(VISITS_KEY) || '{}'); return Array.isArray(all[projectId]) ? all[projectId] : []; } catch { return []; } };
 const AGENT_RANK = { failed: 4, needs: 3, unseen: 2 };
 const FOOT_BUTTON = { padding: '3px 6px', border: 0, borderRadius: 5, background: '#fff', cursor: 'pointer', font: '400 15px/1.4 var(--font-sans)', color: '#8f8f8f', transition: 'color 120ms' };
 const VIEW_SAVE_DELAY = 400;
 const PANE_MIN = 240; // px: a column too narrow for two of these side by side scrolls sideways instead (MATH-23)
 const NO_PANES = [];
+const noChange = () => {}; // a Bart conversation's window is read, not written in (BartWindow.jsx)
 const noView = () => null; // a document beside the one in front keeps no scroll position: it opens at its top
 const BESIDE_FIND = { right: 52 }; // ⌘F's card over the pane beside stops short of its × (DocPane)
 const POST_ITS_HIDDEN = 'engelbart.postIts.hidden';
@@ -199,6 +208,8 @@ export default function Workspace({ tree, library, initialWorkspaceId, initialTa
   const project = tree.project;
   const index = React.useMemo(() => indexWorkspaces(tree.workspaces), [tree.workspaces]);
   const notesById = React.useMemo(() => new Map(library.filter(isNote).map((row) => [row.id, row])), [library]);
+  const notesByIdRef = React.useRef(notesById); // as it is now, for a reveal that waits on the library
+  notesByIdRef.current = notesById;
   const views = React.useRef(initialViews || {}); // workspace id → { active, tabs, positions }
   const [wantedId, setTopicId] = React.useState(initialWorkspaceId || null);
   const topicId = wantedId && index.has(wantedId) ? wantedId : (firstMade(tree.workspaces) ? firstMade(tree.workspaces).id : null);
@@ -311,11 +322,21 @@ export default function Workspace({ tree, library, initialWorkspaceId, initialTa
   const rightBox = React.useRef(null);
 
   const topic = topics.find((candidate) => candidate.id === topicId) || null;
-  // The document open beside the one in front (model/panes.js): closed whenever the workspace or the tab in front changes.
-  const [beside, setBeside] = React.useState(NO_PANES);
+  // The document open beside the one in front (model/panes.js). It stays with the workspace and the tab it was opened
+  // beside (2026-11-22, Hudson: "If I go to a new tab and then go back, it gets rid of the side by side. So that needs to
+  // save somewhere"; until then it closed whenever either changed): one list for each, kept in this machine's storage
+  // beside the clock's pages, so it is there after the tab is left and come back to, and when the app opens again. One
+  // whose note or workspace is gone is not shown.
+  const [besides, setBesides] = React.useState(() => readBesides(project.id));
   const besideFor = `${topicId || ''}\n${activeTab}`;
-  const [besideHeldFor, setBesideHeldFor] = React.useState(besideFor);
-  if (besideHeldFor !== besideFor) { setBesideHeldFor(besideFor); setBeside(NO_PANES); }
+  const besideForRef = React.useRef(besideFor);
+  besideForRef.current = besideFor;
+  const beside = React.useMemo(() => panesFor(besides, besideFor, (pane) => (pane.kind === 'workspace' ? index.has(pane.id) : notesById.has(pane.id))), [besides, besideFor, index, notesById]);
+  const setBeside = React.useCallback((next) => setBesides((all) => {
+    const key = besideForRef.current, now = panesFor(all, key);
+    return withPanes(all, key, typeof next === 'function' ? next(now) : next);
+  }), []);
+  React.useEffect(() => { const all = readStored(BESIDE_KEY); all[project.id] = besides; writeStored(BESIDE_KEY, all); }, [besides, project.id]);
   // Every pane's document. Pane 0 is the one in front: this workspace's (the Workspace tab), an archived version of it
   // (read-only), or a note's. Pane 1, beside it, is a note's, as that note's tab would be, or another workspace's.
   const paneDocs = React.useMemo(() => [docOf(activeTab, topic), ...beside.map((pane) => (pane.kind === 'workspace' ? workspaceDoc(pane.id) : docOf(pane.id, topic)))], [activeTab, topic && topic.id, beside]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -399,7 +420,8 @@ export default function Workspace({ tree, library, initialWorkspaceId, initialTa
     });
   }
   React.useEffect(() => api.onDocChanged((change) => {
-    if (change && change.projectId === project.id && typeof change.key === 'string') docSync.current.announced(change.key, change);
+    // `loose`: a note that is no project's (a daily note), whichever project's window saved it.
+    if (change && (change.projectId === project.id || change.loose) && typeof change.key === 'string') docSync.current.announced(change.key, change);
   }), [project.id]);
 
   const flush = React.useCallback((key) => {
@@ -1497,8 +1519,13 @@ export default function Workspace({ tree, library, initialWorkspaceId, initialTa
     if (!target || !target.place || target.place.projectId !== project.id) return;
     const { place, routedTo, buildId } = target, ref = place.ref;
     if (!ref) return; // a post-it's quick task: nowhere in a document
+    // A citation or a link clicked in the capture bar's answer (2026-11-22): opened as the same link in a document is.
+    if (ref.kind === 'link') { if (typeof ref.href === 'string' && ref.href) openLink(ref.href); return; }
     if (ref.kind === 'mark') {
       const row = ref.rowId ? library.find((held) => held.id === ref.rowId) : null;
+      // A row saved a moment ago (quick capture's ⌘S, then "Open in Engelbart") may not have reached this window's
+      // library yet: looked for again for three seconds, as a note made a moment ago is.
+      if (stageRef.current && !row && !ref.url && ref.rowId && (target.waited = (target.waited || 0) + 1) < 30) { setTimeout(() => revealRef.current(target), 100); return; }
       if (!stageRef.current || (!row && !ref.url)) { onError(new Error('This highlight\'s paper is no longer here')); return; }
       showRight('stage');
       if (row) stageRef.current.openRow(row, place.quote || '', ''); else stageRef.current.openInput(ref.url);
@@ -1506,8 +1533,13 @@ export default function Workspace({ tree, library, initialWorkspaceId, initialTa
     }
     let key;
     if (ref.kind === 'note') {
-      const note = notesById.get(ref.id);
-      if (!note) { onError(new Error('This note is no longer here')); return; }
+      const note = notesByIdRef.current.get(ref.id);
+      if (!note) {
+        // A note made a moment ago (quick capture's daily note) may not have reached this window's library yet.
+        target.waited = (target.waited || 0) + 1;
+        if (target.waited < 30) setTimeout(() => revealRef.current(target), 100); else onError(new Error('This note is no longer here'));
+        return;
+      }
       openTab(note.id, note.name);
       key = `note:${note.id}`;
     } else {
@@ -1524,15 +1556,43 @@ export default function Workspace({ tree, library, initialWorkspaceId, initialTa
       const lines = editor.lines();
       let at = place.text ? findAskLine(lines, { text: place.text, line: place.line, routedTo }) : -1;
       if (at < 0 && buildId) at = findBuildLine(lines, buildId);
+      // A line to be asked (quick capture's question) was written by main a moment ago: this window may still hold the
+      // document from before it.
+      if (at < 0 && target.ask && (tries += 1) < 60) { setTimeout(attempt, 100); return; }
       if (at < 0) { if (target.onMissing) target.onMissing(); else if (place.text) onError(new Error('This line is no longer here')); return; }
       let drawn = 0;
-      const show = () => { if (!editor.showLine(at, { flash: target.flash !== false }) && (drawn += 1) < 20) setTimeout(show, 100); };
+      const show = () => {
+        if (!editor.showLine(at, { flash: target.flash !== false }) && (drawn += 1) < 20) { setTimeout(show, 100); return; }
+        // Asked as Enter on the line asks it (DocEditor askInline), once.
+        if (target.ask && !target.asked) { target.asked = true; editor.askInline(at); }
+      };
       setTimeout(show, 50);
     };
     setTimeout(attempt, 0);
   };
   const revealRef = React.useRef(revealAsk);
   revealRef.current = revealAsk;
+  // What is being done here, for the capture bar opened over Engelbart (2026-11-22, Hudson: "it should know the state of
+  // what im doingh in eenegelbart like the project and stuff and what is open in stage and that should be saved as well.
+  // we wanna presrve combinations of context"): the project, the document in front, what the Stage shows and the text
+  // selected, with whether it is selected on the Stage or in a document. Main asks for it (capture/index.cjs ownFront).
+  const captureState = React.useRef(null);
+  captureState.current = () => {
+    const note = activeTab !== 'ws' ? notesByIdRef.current.get(activeTab) : null;
+    const doc = note ? { kind: 'note', id: note.id, name: note.name } : activeTab === 'ws' && topic ? { kind: 'workspace', id: topic.id, name: topic.name } : null;
+    let stage = null;
+    if (stageShown.current && stageRef.current && typeof stageRef.current.shown === 'function') { try { stage = stageRef.current.shown(); } catch { stage = null; } }
+    const picked = typeof window.getSelection === 'function' ? window.getSelection() : null;
+    const text = picked && !picked.isCollapsed ? String(picked).trim().slice(0, 5000) : '';
+    const at = text && picked.anchorNode ? (picked.anchorNode.nodeType === 1 ? picked.anchorNode : picked.anchorNode.parentElement) : null;
+    return { projectId: project.id, project: project.name, doc, stage, selection: text, selectionIn: text ? (at && at.closest && at.closest('[data-stage="1"]') ? 'stage' : 'doc') : '' };
+  };
+  React.useEffect(() => {
+    if (!active) return undefined;
+    const say = () => { try { return captureState.current(); } catch { return null; } };
+    window.__engelbartCaptureState = say;
+    return () => { if (window.__engelbartCaptureState === say) delete window.__engelbartCaptureState; };
+  }, [active]);
   // Taken from main when this window is told of one, and once when the project opens (a click that opened it).
   React.useEffect(() => {
     if (!api.takeAgentReveal) return undefined;
@@ -1557,22 +1617,19 @@ export default function Workspace({ tree, library, initialWorkspaceId, initialTa
     if (!active || !topic) return;
     if (nav.agents.some((agent) => agent.status === 'waiting' && agent.projectId === project.id && agent.workspaceId === topic.id)) api.seenAgents(project.id, topic.id).catch(() => {});
   }, [active, nav, topic && topic.id, project.id]); // eslint-disable-line react-hooks/exhaustive-deps
-  // Being in a workspace is using it (2026-11-13; until then only typing in one counted, and one read, annotated or worked
-  // in from a terminal was never among ⌘J's): told to the main process as it is gone to. `turned`: ⌘J went there, which
-  // keeps its place among the recent ones, so the next press goes on to the one after instead of back.
-  const turned = React.useRef(null);
-  React.useEffect(() => {
-    if (!active || !topic || typeof api.recordUse !== 'function') return;
-    const turn = turned.current === topic.id;
-    turned.current = null;
-    api.recordUse(project.id, topic.id, { turn }).catch(() => {});
-  }, [active, topic && topic.id, project.id]); // eslint-disable-line react-hooks/exhaustive-deps
+  // Going to a workspace is not using it (2026-11-22, Hudson: "I don't like how Command+J includes ones that I just click
+  // on. So I should actually have to edit it or rename it or do something with it"; from 2026-11-13 a visit was told to
+  // the main process as a use). What is done in one is recorded where it is done: typing (recordEdit, above), making,
+  // renaming and building in the main process. ⌘J's turns then go through the places worked in, in their order.
   // The next row and ⌘J go only to this project's workspaces (2026-10-01); state.json keeps the other projects' places, and
   // their own windows show them. Filtered before nextPlace, which picks one: a pick from another project would empty the row.
+  // Never fewer than three places while the project has three (2026-11-22: "There should always be at least three"): past
+  // the ones worked in, its others by when each last changed on disk (model/nav.js atLeast).
   const navHere = React.useMemo(() => ({
-    recent: nav.recent.filter((entry) => entry.projectId === project.id),
-    agents: nav.agents.filter((agent) => agent.projectId === project.id),
-  }), [nav, project.id]);
+    recent: atLeast(nav.recent.filter((entry) => entry.projectId === project.id), allWorkspaces, { projectId: project.id, projectName: project.name }),
+    // with the ones of no project: questions the capture bar left answering in today's note (model/sidebar.js agentEntries)
+    agents: nav.agents.filter((agent) => agent.projectId === project.id || !agent.projectId),
+  }), [nav, project.id, project.name, allWorkspaces]);
   const next = React.useMemo(() => {
     const place = nextPlace({ here: topic ? { projectId: project.id, workspaceId: topic.id } : null, recent: navHere.recent, agents: navHere.agents });
     const held = place && index.get(place.workspaceId);
@@ -1631,7 +1688,7 @@ export default function Workspace({ tree, library, initialWorkspaceId, initialTa
   React.useEffect(() => {
     if (!active) return undefined;
     const onKey = (event) => {
-      if (!event.metaKey || event.ctrlKey || event.altKey || event.shiftKey || String(event.key).toLowerCase() !== 'j') return;
+      if (!matchesShortcut(event, shortcutsNow().next)) return; // ⌘J unless changed (Settings › Keyboard shortcuts)
       event.preventDefault();
       event.stopPropagation();
       if (!event.repeat) goNext.current();
@@ -1670,6 +1727,15 @@ export default function Workspace({ tree, library, initialWorkspaceId, initialTa
   const renameWorkspace = async (id, name) => {
     try {
       await api.renameWorkspace(project.id, id, name);
+      await reload();
+    } catch (error) {
+      onError(error);
+    }
+  };
+  // A project dragged onto another in the sidebar, or onto the Projects heading (the top): moved there (2026-11-24).
+  const moveWorkspace = async (id, parentId) => {
+    try {
+      await api.moveWorkspace(project.id, id, parentId || null);
       await reload();
     } catch (error) {
       onError(error);
@@ -1741,7 +1807,7 @@ export default function Workspace({ tree, library, initialWorkspaceId, initialTa
   const projectCounts = React.useMemo(() => {
     const by = new Map();
     for (const agent of nav.agents) {
-      if (!agent || agent.projectId === project.id || (agent.status !== 'running' && agent.status !== 'waiting')) continue;
+      if (!agent || !agent.projectId || agent.projectId === project.id || (agent.status !== 'running' && agent.status !== 'waiting')) continue;
       if (!by.has(agent.projectId)) by.set(agent.projectId, []);
       by.get(agent.projectId).push({ id: `agent:${agent.id}`, state: agent.status === 'running' ? 'running' : 'unseen', at: agent.status === 'running' ? agent.started : (agent.finished || agent.started) });
     }
@@ -1808,7 +1874,6 @@ export default function Workspace({ tree, library, initialWorkspaceId, initialTa
       .sort((a, b) => AGENT_RANK[b.state] - AGENT_RANK[a.state] || time(a.at) - time(b.at));
     if (queue.length) { lastAgent.current = queue[0].id; goAgent(queue[0]); return; }
     lastAgent.current = null;
-    if (next && next.why === 'recent') turned.current = next.workspaceId;
     goTo(next);
   };
   const seenAll = () => {
@@ -1823,9 +1888,9 @@ export default function Workspace({ tree, library, initialWorkspaceId, initialTa
   React.useEffect(() => {
     if (!active) return undefined;
     const onKey = (event) => {
-      const digit = /^Digit([1-9])$/.exec(event.code || '') || /^([1-9])$/.exec(event.key || '');
-      if (!digit || !event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return;
-      const id = shortcutProjects(tree.workspaces)[Number(digit[1]) - 1];
+      const digit = matchesShortcut(event, shortcutsNow().projects); // ⌃1–9 unless changed (Settings › Keyboard shortcuts)
+      if (!digit) return;
+      const id = shortcutProjects(tree.workspaces)[digit - 1];
       if (!id) return;
       event.preventDefault();
       event.stopPropagation();
@@ -2371,6 +2436,41 @@ export default function Workspace({ tree, library, initialWorkspaceId, initialTa
   const paneCount = paneDocs.length;
   const paneStyle = (i) => (paneCount > 1 ? { flex: '1 1 0', minWidth: PANE_MIN, borderLeft: i ? '1px solid #eaeaea' : 0 } : { flex: '1 1 0' });
 
+  // A Bart conversation in a window of its own (2026-11-22, model/bart-window.js, workspace/BartWindow.jsx): the icon left
+  // of Delete on an answer's foot opens the whole conversation over the app, to be dragged anywhere and sized, and read
+  // while the document is written in. Each window names its document and how to find the conversation in it; its lines
+  // are read from the document as it is now, so an answer still being written goes on being written there. It closes
+  // with its ×, or when its conversation or its document is gone. Where it was put and how large is kept for the next.
+  const [bartWindows, setBartWindows] = React.useState([]); // [{ id, docKey, found: { anchor, nth }, at, box }], the one in front last
+  const openBartWindow = (docKey, q) => {
+    const text = docsRef.current[docKey];
+    if (typeof text !== 'string') return;
+    const found = threadAt(text, q);
+    if (!found) return;
+    setBartWindows((now) => {
+      const open = now.find((win) => win.docKey === docKey && win.found.anchor === found.anchor && win.found.nth === found.nth);
+      if (open) return [...now.filter((win) => win !== open), open]; // open already: it comes to the front
+      const kept = readStored(BART_WINDOW_KEY), view = { width: window.innerWidth, height: window.innerHeight };
+      const w = Number.isFinite(kept.w) ? kept.w : 460, h = Number.isFinite(kept.h) ? kept.h : 520, step = 28 * now.length;
+      const box = placeWindow({ x: (Number.isFinite(kept.x) ? kept.x : view.width - w - 32) + step, y: (Number.isFinite(kept.y) ? kept.y : 96) + step, w, h }, view);
+      return [...now, { id: `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`, docKey, found: { anchor: found.anchor, nth: found.nth }, at: -1, box }];
+    });
+  };
+  const moveBartWindow = (id, box) => { writeStored(BART_WINDOW_KEY, box); setBartWindows((now) => now.map((win) => (win.id === id ? { ...win, box } : win))); };
+  const frontBartWindow = (id) => setBartWindows((now) => (now.length && now[now.length - 1].id === id ? now : [...now.filter((win) => win.id !== id), ...now.filter((win) => win.id === id)]));
+  const closeBartWindow = (id) => setBartWindows((now) => now.filter((win) => win.id !== id));
+  // each window's conversation as its document has it now; one whose conversation is gone closes, and one whose first
+  // line was rewritten (its title, its question) is found by that line from then on
+  const bartShown = bartWindows.map((win) => ({ win, got: typeof docs[win.docKey] === 'string' ? threadLines(docs[win.docKey], win.found, win.at) : null }));
+  React.useEffect(() => {
+    if (!bartShown.some(({ win, got }) => !got || got.anchor !== win.found.anchor || got.at !== win.at)) return;
+    setBartWindows((now) => now.flatMap((win) => {
+      const text = docsRef.current[win.docKey], got = typeof text === 'string' ? threadLines(text, win.found, win.at) : null;
+      if (!got) return [];
+      return got.anchor !== win.found.anchor || got.at !== win.at ? [{ ...win, found: got.anchor !== win.found.anchor ? { anchor: got.anchor, nth: 0 } : win.found, at: got.at }] : [win];
+    }));
+  }); // eslint-disable-line react-hooks/exhaustive-deps
+
   // What every pane's editor is given; each pane adds its own document, its @bart and its notes beside.
   const editorProps = {
     mentionable,
@@ -2547,12 +2647,14 @@ export default function Workspace({ tree, library, initialWorkspaceId, initialTa
           projectCounts={projectCounts}
           roots={tree.workspaces}
           hereId={topic ? topic.id : null}
+          notes={tree.notes}
           recent={navHere.recent}
           visits={visits}
           entries={entries}
           onSelectWorkspace={selectTopic}
           onCreateWorkspace={createWorkspace}
           onRenameWorkspace={renameWorkspace}
+          onMoveWorkspace={moveWorkspace}
           onDeleteWorkspace={deleteTopic}
           onJournal={typeof api.setJournal === 'function' ? setJournal : null}
           onOpenVersion={(version) => { goToVersion(version.workspaceId, { file: version.file, title: version.title }).catch(onError); }}
@@ -2599,6 +2701,13 @@ export default function Workspace({ tree, library, initialWorkspaceId, initialTa
 
         <div data-page-card="1" style={{ flex: '1 1 0', minWidth: 0, minHeight: 0, display: 'flex', overflow: 'hidden', background: '#fff', borderRadius: railShown ? '12px 0 0 12px' : 0, boxShadow: railShown ? '0 0 0 1px rgba(0,0,0,.045)' : 'none' }}>
 
+        {/* Bart conversations opened in windows of their own (2026-11-22): over everything, the one pressed last in front. */}
+        {active && bartShown.map(({ win, got }, i) => got && (
+          <BartWindow key={win.id} id={win.id} title={got.title} box={win.box} front={i === bartShown.length - 1} onBox={(box) => moveBartWindow(win.id, box)} onFront={() => frontBartWindow(win.id)} onClose={() => closeBartWindow(win.id)}>
+            {/* (a line of the document's own before and after: the editor draws no document that starts or ends on a card) */}
+            <DocEditor {...editorProps} docKey={`bartwin:${win.id}`} text={`\n${got.text}\n`} readOnly onChange={noChange} viewOf={noView} />
+          </BartWindow>
+        ))}
         {/* The document, and the one opened beside it (MATH-23): side by side, each pane scrolling down on its own. */}
         <main ref={mainRef} data-doc-column="1" style={{ flex: '1 1 0', minWidth: DOC_MIN, minHeight: 0, display: full ? 'none' : 'flex', overflowX: 'auto', overflowY: 'hidden', position: 'relative', isolation: 'isolate' }}>
           {paneDocs.map((doc, i) => {
@@ -2634,6 +2743,7 @@ export default function Workspace({ tree, library, initialWorkspaceId, initialTa
                   onRouteGone: routeGone,
                   onBuild: doc.ref && (doc.ref.kind === 'workspace' || topic) && doc.ref.kind !== 'archive' ? (input) => buildFromEditor(doc.key, doc.ref, input) : undefined,
                   onOpenBeside: openDocBeside,
+                  onFloatThread: doc.key ? (q) => openBartWindow(doc.key, q) : undefined, // (an answer's foot: the conversation in a window)
                   besideLink: next && next.kind !== 'workspace' ? next.link : null,
                   besideWorkspace: next && next.kind === 'workspace' ? next.id : null,
                   // Where the document was scrolled to is kept for the document in front; one beside opens at its top.

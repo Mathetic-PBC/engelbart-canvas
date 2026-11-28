@@ -123,7 +123,7 @@
 import React from 'react';
 import * as pdfjsLib from 'pdfjs-dist';
 import rough from 'roughjs';
-import { mergeLineRects, bandRects, placeHighlight, boxSeed, selectionParts, scalePart, partMarks, passageOf, stackNotes, wordBounds, pdfText, pageWindow } from './marks.js';
+import { mergeLineRects, bandRects, placeHighlight, boxSeed, selectionParts, scalePart, partMarks, passageOf, stackNotes, wordBounds, pdfText, pageWindow, markOrder, stepMark } from './marks.js';
 import { nextFind, createTargetGate, sectionSpans, paintSection, clearFind, FIND, FIND_ACTIVE } from '../model/find.js';
 import { wheelZooms, wheelZoom, createPageCache } from '../model/paper-zoom.js';
 import { nearOrder, allOrder, tooFar, DRAW_AHEAD, columnGeometry, settleView, nextTick } from '../model/paper-draw.js';
@@ -205,7 +205,7 @@ const LAYER_CSS = `
 [data-pdf] .pdf-text br::selection{background:transparent}
 [data-pdf] [data-box]::before{content:"";position:absolute;inset:-3px -2px calc(-18px / (var(--ns,1) * var(--inv,1)));z-index:-1;border:calc(1px / (var(--ns,1) * var(--inv,1))) solid rgba(0,0,0,.16);border-radius:calc(6px / (var(--ns,1) * var(--inv,1)));background:rgba(255,255,255,.82);opacity:0;pointer-events:none;transition:opacity 120ms}
 [data-pdf] [data-box][data-ground="dark"]::before{border-color:rgba(255,255,255,.28);background:rgba(0,0,0,.42)}
-[data-pdf] [data-box]:hover::before,[data-pdf] [data-box]:focus-within::before,[data-pdf] [data-box][data-sizing]::before{opacity:1}
+[data-pdf] [data-box]:hover::before,[data-pdf] [data-box]:focus-within::before,[data-pdf] [data-box][data-sizing]::before,[data-pdf] [data-box][data-focused]::before{opacity:1}
 [data-pdf] [data-box]::after{content:"";position:absolute;left:-2px;right:-2px;top:100%;height:calc(18px / (var(--ns,1) * var(--inv,1)));pointer-events:none}
 [data-pdf] [data-box]:hover::after{pointer-events:auto}
 [data-pdf] [data-box] [data-handle]{position:absolute;top:100%;z-index:1;width:16px;height:16px;display:flex;align-items:center;justify-content:center;color:#8f8f8f;opacity:0;pointer-events:none;transition:opacity 120ms,color 120ms;transform:scale(calc(1 / (var(--ns,1) * var(--inv,1))))}
@@ -217,7 +217,6 @@ const LAYER_CSS = `
 [data-pdf] [data-box][data-ground="dark"] [data-handle]:hover{color:#f2f2f2}
 [data-pdf][data-dragging] [data-handle]{opacity:0!important}
 [data-pdf][data-sizing],[data-pdf][data-sizing] *{cursor:nwse-resize!important;user-select:none!important}
-[data-pdf][data-ground="dark"] [data-hl]{mix-blend-mode:screen}
 [data-pdf] [data-box] [data-thread]:hover [data-thread-title]:not(.eb-wave){text-decoration:underline;text-underline-offset:.15em}
 [data-thread-card] [data-thread-acts]{opacity:0;transition:opacity 120ms}
 [data-thread-card] [data-thread-ask]:hover [data-thread-acts],[data-thread-card] [data-thread-ask]:focus-within [data-thread-acts]{opacity:1}
@@ -518,7 +517,7 @@ export default class PaperView extends React.Component {
     // closes it, wherever the keyboard is.
     this.onKeyCapture = (e) => {
       if (this.state.thread) { if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); this.closeThread(); } return; }
-      if (this.copyKey(e) || this.pendingSelKey(e) || this.undoKey(e) || this.markKey(e)) e.stopPropagation();
+      if (this.copyKey(e) || this.pendingSelKey(e) || this.undoKey(e) || this.markKey(e) || this.arrowKey(e)) e.stopPropagation();
     };
     this.onWheel = (e) => this.pinch(e);
     this.onScroll = () => {
@@ -1093,13 +1092,20 @@ export default class PaperView extends React.Component {
     if (!s || s.ground) return;
     const rgb = groundColor(canvas), ground = groundOf(rgb || [255, 255, 255]);
     s.ground = ground;
+    // (each page by its own ground: a rule for the whole pane made every page's highlights lighten, and on a white page
+    // a highlight that lightens is not there)
     if (s.hl) s.hl.style.mixBlendMode = ground === 'dark' ? 'screen' : '';
     if (ground === 'dark' && rgb && !this.paneGround) {
       this.paneGround = rgb;
       const host = this.host.current;
       if (host) { host.style.background = `rgb(${rgb[0]},${rgb[1]},${rgb[2]})`; host.dataset.ground = 'dark'; }
     }
-    if (ground === 'dark' && s.marksW != null) this.renderMarks(n); // drawn already, as on white
+    // Drawn already on another ground than its own: drawn again. As on white before a dark page was read; and, once a
+    // dark page has made the pane dark, as on dark before a white page was read (2026-11-22, Hudson's scan of Augmenting
+    // Human Intellect, whose first pages are grey: every later page's notes were light ink on white paper, "white and
+    // then they turn to black" when clicked, and its highlights lightened the white and were not seen. That was no
+    // translation of the old ink; the ink is as it was written.)
+    if (s.marksW != null && s.marksGround !== ground) this.renderMarks(n);
   }
   // The ground a page's cards are drawn on: its own once it is drawn, else the pane's.
   groundOn(page) { const s = this.sheets[page]; return (s && s.ground) || (this.paneGround ? 'dark' : 'light'); }
@@ -1157,9 +1163,20 @@ export default class PaperView extends React.Component {
     try {
       const content = await this.texts.get(n);
       if (doc !== this.gen) return;
-      layer = new pdfjsLib.TextLayer({ textContentSource: content, container: s.tl, viewport: page.getViewport({ scale: g.scale }) });
+      // Made off the page, then put in it at once (2026-11-22, Hudson: "find a way to get rid of scrolling lag on PDFs, for
+      // example large PDFs like Augmenting the Human Intellect"). pdf.js sets its measuring canvas's font for each run of a
+      // scan's words (their sizes all differ) and measures it, and the canvas is in the document, so each of those brought
+      // the whole app's style up to date after the run before it was added to the page: probe-paper-scroll-app measured
+      // 7.8 s of a 20 s scroll in it, 100–770 ms a page, and the scroll stood still meanwhile. Added to a box no document
+      // holds, a run changes nothing to bring up to date. What TextLayer sets on its container is set on the page's layer.
+      const box = document.createElement('div');
+      layer = new pdfjsLib.TextLayer({ textContentSource: content, container: box, viewport: page.getViewport({ scale: g.scale }) });
+      const tl = s.tl.style, made = box.style;
+      tl.setProperty('--min-font-size', made.getPropertyValue('--min-font-size'));
+      tl.width = made.width; tl.height = made.height;
+      if (box.hasAttribute('data-main-rotation')) s.tl.setAttribute('data-main-rotation', box.getAttribute('data-main-rotation'));
       this.textLayer = layer;
-      await layer.render();
+      try { await layer.render(); } finally { if (box.firstChild) s.tl.append(...[...box.childNodes]); }
       if (doc !== this.gen) return;
       const end = document.createElement('div');
       end.className = 'endOfContent';
@@ -1939,6 +1956,7 @@ export default class PaperView extends React.Component {
     // A band a style (2026-11-11): the marks of one highlight colour and style are merged and drawn together, so two
     // overlapping in the same style draw no darker, and each style is drawn as its own kind (drawBand).
     const ground = this.groundOn(page), paints = new Map();
+    if (sheet) sheet.marksGround = ground; // what its marks are drawn for (readGround draws them again when its own is another)
     for (const m of list) {
       if (!(m.rects || []).length) continue;
       const style = styleOfMark(m, LEGACY_PDF), key = `${style.highlight}/${style.highlightStyle}`;
@@ -2149,7 +2167,9 @@ export default class PaperView extends React.Component {
     const box = document.createElement('div');
     box.dataset.box = 'card'; box.dataset.boxMark = m.id; box.dataset.noteFor = m.id;
     if (this.groundOn(page) === 'dark') box.dataset.ground = 'dark';
-    box.style.cssText = `${BOX_LOOK};left:0;top:0;${size};display:flex;flex-direction:column;transition:opacity 120ms`;
+    // its own height (`h`, note px, startSize), never less than its words need
+    const tall = Number(m.h) > 0 ? `;min-height:${Number(m.h)}px` : '';
+    box.style.cssText = `${BOX_LOOK};left:0;top:0;${size}${tall};display:flex;flex-direction:column;transition:opacity 120ms`;
     box.onmouseenter = () => this.paintFocus(m.id);
     box.onmouseleave = () => this.paintFocus(this.focusId);
     box.onmousedown = (ev) => ev.stopPropagation(); // not a press on the page: no new note, the pending selection stays
@@ -2534,15 +2554,20 @@ export default class PaperView extends React.Component {
 
   // Resizing a card (2026-11-11, Hudson: "expand the note by basically how i would resize an image in the main canvas"):
   // its lower-right handle dragged, the card is as wide as the pointer is from its left edge (note px, FREE_MIN to the
-  // pane's width), its words wrapping to that and its height following them. It then keeps that width (`w`, `wide`: its
-  // own, not its margin's) and the place it had (`pos`): a note beside its highlight leaves the spacing, as one moved does.
+  // pane's width), its words wrapping to that. It then keeps that width (`w`, `wide`: its own, not its margin's) and the
+  // place it had (`pos`): a note beside its highlight leaves the spacing, as one moved does.
+  // Both ways since 2026-11-22 (Hudson: "the 2-directional arrow that I use to drag, goes off of the corner, which is
+  // annoying. It should just stay attached to the corner"): its height was its words' alone, so a drag down did nothing
+  // and a wider card's foot jumped up as the words rewrapped. A card now has a height of its own (`h`, note px as `w` is,
+  // a min-height: never less than its words need), set as it is dragged so its foot stays as far over the pointer as it
+  // was at the press, measured from where its top is now, and kept on the mark when let go.
   startSize(ev, el, page) {
     const model = this.drawn[page], b = model && model.boxes.find((x) => x.el === el), host = this.host.current;
     if (!b || !host || this.drag || this.sizing) return false;
     if (el.dataset.boxMark) this.focusMark(el.dataset.boxMark);
     this.closeMention();
     const r = el.getBoundingClientRect(), ns = this.boxScale(page) || 1;
-    this.sizing = { b, page, left: r.left, ns, grab: ev.clientX - r.right, moved: false };
+    this.sizing = { b, page, left: r.left, ns, grab: ev.clientX - r.right, grabY: ev.clientY - r.bottom, moved: false };
     host.dataset.sizing = '1'; el.dataset.sizing = '1';
     window.addEventListener('mousemove', this.onSizeMove);
     window.addEventListener('mouseup', this.onSizeUp);
@@ -2558,6 +2583,8 @@ export default class PaperView extends React.Component {
       if (!b.fixed) { const g = this.geom(z.page); b.pos = posOf(b.left, b.top, g.G, g.pageW || 1); this.detach(this.drawn[z.page], b); }
     }
     b.m.wide = true; b.m.w = w; b.want = w;
+    const h = Math.max(0, Math.round((e.clientY - z.grabY - b.el.getBoundingClientRect().top) / z.ns));
+    b.m.h = h; b.el.style.minHeight = `${h}px`;
     this.arrange(z.page);
   }
   endSize() {
@@ -2570,6 +2597,7 @@ export default class PaperView extends React.Component {
     delete z.b.el.dataset.sizing;
     if (!z.moved) return;
     if (!z.b.m.pos && z.b.pos) z.b.m.pos = z.b.pos;
+    z.b.m.h = Math.round(z.b.el.offsetHeight); // as tall as it shows: its words, where they need more than the drag gave
     this.renderMarks(z.page);
     this.scheduleSave();
   }
@@ -2589,6 +2617,11 @@ export default class PaperView extends React.Component {
     const host = this.host.current; if (!host) return;
     this.painted = id || null;
     for (const el of host.querySelectorAll('[data-focus]')) el.remove();
+    // A note typed on the page in focus (←/→, arrowKey) has no bands to draw darker: its card shows its container, as
+    // while pointed at.
+    for (const el of host.querySelectorAll('[data-box][data-focused]')) if (el.dataset.boxMark !== this.focusId) delete el.dataset.focused;
+    const free = this.focusId && this.findMark(this.focusId), card = free && !(free.m.rects || []).length && this.find1(`[data-box-mark="${this.focusId}"]`);
+    if (card) card.dataset.focused = '1';
     if (!id) return;
     for (const [page, list] of Object.entries(this.marks || {})) {
       const m = (list || []).find((x) => x && x.id === id); if (!m || !m.rects || !m.rects.length) continue;
@@ -2615,6 +2648,50 @@ export default class PaperView extends React.Component {
     return null;
   }
   focusMark(id) { this.focusId = id || null; this.paintFocus(this.focusId); }
+
+  /* ---------------------------------------------------------------- ← → through the marks (2026-11-22) */
+  // Hudson: "I should be able to easily navigate using my left and right arrows to next annotations, basically, that I've
+  // made or notes that I've made". After a press in this pane, nothing having the keyboard and no modifier held, → goes to
+  // the person's next mark after the one in focus and ← to the one before (./marks.js markOrder, stepMark: by page, then
+  // down it); with none in focus, from the top of the view. It is scrolled to and put in focus as a press on it does
+  // (a highlight drawn darker, a note typed on the page shown in its container: paintFocus); at the first or last nothing
+  // happens. A pending selection is put away, as a click elsewhere does. A paper with none of the person's marks keeps
+  // the keys as they were: past 100% they scroll the page sideways.
+  arrowKey(e) {
+    if ((e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') || e.metaKey || e.ctrlKey || e.altKey || e.shiftKey || !this.downHere || !this.keyFree(e.target)) return false;
+    const order = markOrder(this.marks);
+    if (!order.length) return false;
+    e.preventDefault();
+    if (this.pendingSel) this.clearPending();
+    const focusId = this.focusId && order.some((o) => o.id === this.focusId) ? this.focusId : null;
+    const next = stepMark(order, { focusId, dir: e.key === 'ArrowRight' ? 1 : -1, from: focusId ? null : this.viewTop() });
+    if (next) this.goToMark(next);
+    return true;
+  }
+  // The top of the view: its page and how far down it, in page units (fractions of the page's width, as marks are kept).
+  viewTop() {
+    const host = this.host.current;
+    if (!host || !this.tops.length) return null;
+    const y = host.scrollTop / (this.css || 1), page = pageAt(this.tops, y), g = this.geo[page];
+    return { page, y: g && g.pageW ? (y - this.tops[page - 1]) / g.pageW : 0 };
+  }
+  // A mark of markOrder's in view and in focus: the view is moved only when the mark is not all in it already, its top
+  // then a third of the way down the pane (and, past 100%, its left edge in from the pane's), then its card, once laid
+  // out for where the view is now, kept in the pane (revealCard).
+  goToMark(o) {
+    const host = this.host.current, g = this.geo[o.page], found = this.findMark(o.id);
+    if (!host || !g || !found || !this.tops.length) return;
+    const css = this.css || 1, u = g.pageW, base = this.tops[o.page - 1];
+    const rects = (found.m.rects || []).filter((r) => r && Number.isFinite(Number(r.y)));
+    const bottom = rects.length ? Math.max(...rects.map((r) => Number(r.y) + Number(r.h || 0))) : o.y;
+    const top = (base + o.y * u) * css, foot = (base + bottom * u) * css, H = host.clientHeight, W = host.clientWidth;
+    if (top < host.scrollTop + REVEAL_PAD || foot > host.scrollTop + H - REVEAL_PAD) host.scrollTop = Math.max(0, top - H / 3);
+    const left = (g.G + o.x * u) * css;
+    if (left < host.scrollLeft + REVEAL_PAD || left > host.scrollLeft + W - REVEAL_PAD) host.scrollLeft = Math.max(0, left - 2 * REVEAL_PAD);
+    this.focusMark(o.id);
+    this.syncBar(); this.drawSoon();
+    if (typeof requestAnimationFrame === 'function') requestAnimationFrame(() => { if (this.focusId === o.id) this.revealCard(o.id, true); });
+  }
 
   /* ---------------------------------------------------------------- notes (MATH-21: mentions) */
   // Notes are shown as text, their mentions links, once there is somewhere for a link to go.

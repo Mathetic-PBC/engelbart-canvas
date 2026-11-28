@@ -295,6 +295,20 @@ export function indexTree(roots) {
 }
 
 /**
+ * Whether the project `id` can be dropped into `parentId` (null: the top of the section), as main will take it
+ * (store/projects.cjs moveWorkspace): '' when it can, else why not: 'there' (it is already in it), 'inside' (itself, or
+ * something nested in it), 'deep' (what is nested in it would go past the fourth level), 'gone'.
+ */
+export function dropInto(index, id, parentId = null) {
+  const at = index.get(id), to = parentId ? index.get(parentId) : null;
+  if (!at || (parentId && !to)) return 'gone';
+  if ((at.parent || null) === (parentId || null)) return 'there';
+  if (to && to.path.includes(id)) return 'inside';
+  const height = (node) => 1 + Math.max(0, ...(node.children || []).map(height));
+  return (to ? to.level : 1) + height(at.node) > MAX_DEPTH ? 'deep' : '';
+}
+
+/**
  * Where a project opens when nothing says where: the project of its tree made first, as it always was. The tree lists
  * the newest first since 2026-11-17 (store/projects.cjs workspaceTree), so this is no longer its first row. → a node, or null
  */
@@ -306,6 +320,8 @@ export function firstMade(workspaces) {
 
 const kidsOf = (index, id) => ((index.get(id) || {}).node || {}).children || [];
 const childIds = (index, id) => kidsOf(index, id).map((child) => child.id);
+// With `notesBy` (notesByProject), a project that holds only notes counts as holding something: it opens and folds too.
+const holdsAny = (index, notesBy, id) => kidsOf(index, id).length > 0 || !!(notesBy && (notesBy.get(id) || []).length);
 
 /** Whether `id` is `from` or lies under it. */
 export function within(index, id, from) {
@@ -314,20 +330,20 @@ export function within(index, id, from) {
 }
 
 /** What is open when `id` is gone to: the way down to it, and it too when it has projects in it. Everything else folds. */
-export function openPath(index, id) {
+export function openPath(index, id, notesBy = null) {
   const at = index.get(id);
   if (!at) return new Set();
   const open = new Set(at.path);
-  if (!kidsOf(index, id).length) open.delete(id);
+  if (!holdsAny(index, notesBy, id)) open.delete(id);
   return open;
 }
 
 /** A chevron's press: open folds what is under it; folded opens, folding its siblings and what is under them ("If I expand this, subproject 3 should auto-collapse"). */
-export function toggleOpen(index, expanded, id) {
+export function toggleOpen(index, expanded, id, notesBy = null) {
   const next = new Set(expanded);
   const at = index.get(id);
   if (!at) return next;
-  if (next.has(id) && kidsOf(index, id).length) {
+  if (next.has(id) && holdsAny(index, notesBy, id)) {
     for (const held of [...next]) if (within(index, held, id)) next.delete(held);
     return next;
   }
@@ -407,6 +423,109 @@ export function projectPlan({ index, order, expanded, rows: budget = PROJECT_ROW
   return { order, shown, hidden, visible: drawn, opened, guide, rows: lines() };
 }
 
+/* ------------------------------------------------------ notes in the tree */
+
+// 2026-11-17 (Hudson, "option B"): a note shows in Projects under the project it was made in, beside that project's own
+// projects, at any level. A level that holds both kinds draws each row's icon; a level of one kind draws none below
+// level 2, as before. The section is as long as the sidebar has room for (`rows`, from its height), not ten, and no
+// level has a cap of its own. projectPlan above is the 2026-10-13 mockup's rule, kept for the test that runs beside it.
+
+/**
+ * Each project's notes for the tree: Map project id → [note], the one made last first. `notes` is the tree's
+ * ({ id, name, workspaceId, created }); a note thrown away from its project (the project's `removed`) and one made in
+ * no project of this tree are left out.
+ */
+export function notesByProject(index, notes = []) {
+  const out = new Map();
+  for (const note of notes || []) {
+    const at = note && note.workspaceId ? index.get(note.workspaceId) : null;
+    if (!at || (at.node.removed || []).includes(note.id)) continue;
+    if (!out.has(at.node.id)) out.set(at.node.id, []);
+    out.get(at.node.id).push(note);
+  }
+  for (const list of out.values()) list.sort((a, b) => time(b.created) - time(a.created));
+  return out;
+}
+
+/** What a project holds, in the order drawn: its projects (the tree's order), then its notes. → [{ kind: 'project'|'note', id, note? }] */
+export function heldBy(index, notesBy, id) {
+  return [
+    ...childIds(index, id).map((kid) => ({ kind: 'project', id: kid })),
+    ...((notesBy && notesBy.get(id)) || []).map((note) => ({ kind: 'note', id: note.id, note })),
+  ];
+}
+
+const heldKey = (entry) => `${entry.kind}:${entry.id}`;
+
+/**
+ * The section's rows when notes are in the tree. `slots`: the level-2 projects always shown (projectSlots);
+ * `expanded`: what is open; `rows`: the lines there is room for. Always shown: the shortlist, and on every open level
+ * the projects on the way to where you are and the ones open. The lines left are dealt one at a time, turn by turn: to
+ * each open level, the deepest first (the one you are in before the ones above it), then to the level-2 projects left
+ * out, the one worked in last first. A level takes its projects and its notes alternately, so a level that holds both
+ * shows both; what a level has no line for is behind its More, which costs a line. A level whose last hidden row
+ * would take its More's line gets the row.
+ * → { order (level-2 ids drawn), hidden (level-2 ids behind the section's More), groups: Map project id →
+ *     { shown, hidden (entries, in the order drawn), mixed (it holds projects and notes) }, opened (Set: open projects
+ *     showing something), guide (the deepest of those), rows (lines used) }
+ */
+export function treePlan({ index, notesBy = new Map(), slots = [], recency = new Map(), expanded = new Set(), hereId = null, rows: budget = PROJECT_ROWS }) {
+  const held = (id) => heldBy(index, notesBy, id);
+  const isOpen = (id) => expanded.has(id) && held(id).length > 0;
+  const tops = [...index.values()].filter((entry) => entry.level === 2).map((entry) => entry.node.id);
+  const roots = new Set(slots.filter((id) => index.has(id)));
+  const onWay = new Set(hereId && index.get(hereId) ? index.get(hereId).path : []);
+  const groups = [];
+  const reach = (id) => {
+    if (!isOpen(id)) return;
+    const group = { id, level: index.get(id).level, all: held(id), shown: new Set() };
+    groups.push(group);
+    for (const entry of group.all) {
+      if (entry.kind !== 'project' || !(onWay.has(entry.id) || isOpen(entry.id))) continue;
+      group.shown.add(heldKey(entry));
+      reach(entry.id);
+    }
+  };
+  for (const id of tops) if (roots.has(id)) reach(id);
+  const lines = () => roots.size + (roots.size < tops.length ? 1 : 0)
+    + groups.reduce((sum, group) => sum + group.shown.size + (group.shown.size > 0 && group.shown.size < group.all.length ? 1 : 0), 0);
+  const alternate = (all) => {
+    const projects = all.filter((entry) => entry.kind === 'project'), notes = all.filter((entry) => entry.kind === 'note');
+    const out = [];
+    for (let i = 0; i < Math.max(projects.length, notes.length); i += 1) { if (projects[i]) out.push(projects[i]); if (notes[i]) out.push(notes[i]); }
+    return out;
+  };
+  const turns = [...groups].sort((a, b) => b.level - a.level).map((group) => ({
+    queue: alternate(group.all).filter((entry) => !group.shown.has(heldKey(entry))),
+    add: (entry) => group.shown.add(heldKey(entry)),
+    drop: (entry) => group.shown.delete(heldKey(entry)),
+  }));
+  turns.push({
+    queue: tops.map((id, i) => ({ id, i, at: recency.get(id) || 0 })).filter((entry) => !roots.has(entry.id)).sort((a, b) => b.at - a.at || a.i - b.i),
+    add: (entry) => roots.add(entry.id),
+    drop: (entry) => roots.delete(entry.id),
+  });
+  let grew = true;
+  while (grew) {
+    grew = false;
+    for (const turn of turns) {
+      if (!turn.queue.length) continue;
+      const next = turn.queue.shift();
+      turn.add(next);
+      if (lines() > budget) { turn.drop(next); turn.queue.length = 0; } else grew = true;
+    }
+  }
+  const out = new Map();
+  const opened = new Set();
+  for (const group of groups) {
+    const shown = group.all.filter((entry) => group.shown.has(heldKey(entry)));
+    out.set(group.id, { shown, hidden: group.all.filter((entry) => !group.shown.has(heldKey(entry))), mixed: group.all.some((entry) => entry.kind === 'project') && group.all.some((entry) => entry.kind === 'note') });
+    if (shown.length) opened.add(group.id);
+  }
+  const guide = [...opened].sort((a, b) => index.get(b).level - index.get(a).level)[0] || null;
+  return { order: tops.filter((id) => roots.has(id)), hidden: tops.filter((id) => !roots.has(id)), groups: out, opened, guide, rows: lines() };
+}
+
 /** Ctrl+1–9: the level-2 projects, in the tree's order (each top-level project has its own). → [id] */
 export const shortcutProjects = (roots) => (roots || []).slice(0, SHORTCUTS).map((node) => node.id);
 
@@ -439,9 +558,11 @@ export function buildState(status) {
 export function agentEntries({ agents = [], builds = [], connect = [], projectId }) {
   const out = [];
   for (const agent of agents) {
-    if (!agent || agent.projectId !== projectId || agent.kind === 'build') continue;
+    // One of no project is a question the capture bar asked and left to answer in today's note (2026-11-24, main/capture/
+    // index.cjs): no project's more than another's, so every project's list has it, said to be the bar's (`did`).
+    if (!agent || (agent.projectId && agent.projectId !== projectId) || agent.kind === 'build') continue;
     if (agent.status !== 'running' && agent.status !== 'waiting') continue;
-    out.push({ id: `agent:${agent.id}`, kind: agent.kind, title: AGENT_NAME[agent.kind] || 'Agent', node: agent.workspaceId || null, doc: agent.doc || null, state: agent.status === 'running' ? 'running' : 'unseen', at: agent.status === 'running' ? agent.started : (agent.finished || agent.started) });
+    out.push({ id: `agent:${agent.id}`, kind: agent.kind, title: AGENT_NAME[agent.kind] || 'Agent', node: agent.workspaceId || null, doc: agent.doc || null, ...(agent.projectId ? {} : { did: 'Quick capture' }), state: agent.status === 'running' ? 'running' : 'unseen', at: agent.status === 'running' ? agent.started : (agent.finished || agent.started) });
   }
   for (const task of builds) {
     if (!task || task.projectId !== projectId) continue;
@@ -597,7 +718,7 @@ export function sourceIcon(row) {
   if (hasTag(row, 'git')) return 'git';
   if (row.type === 'website') return 'website';
   if (row.type === 'image') return 'image';
-  if (row.type === 'html') return 'html';
+  if (row.type === 'html') return /^https?:\/\//i.test(row.url || '') ? 'website' : 'html'; // a page saved from the web is a website (2026-11-21); a file of one's own is code
   if (row.type === 'pdf') return 'pdf';
   if (row.type === 'folder') return 'folder';
   return 'file';

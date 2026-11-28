@@ -169,7 +169,7 @@ test('a page copy: named after the page\'s title, else its address', async () =>
   const titled = await library.addPageCopy(ctx, 'https://news.example.org/a', fakeSave('https://news.example.org/a', { title: '  The   Headline ' }).save);
   assert.equal(titled.name, 'The Headline');
   const long = await library.addPageCopy(ctx, 'https://news.example.org/b', fakeSave('https://news.example.org/b', { title: 'x'.repeat(300) }).save, { name: '   ' });
-  assert.equal(long.name, 'x'.repeat(200));
+  assert.equal(long.name, 'x'.repeat(300), 'the whole title, however long (2026-11-21: no most characters)');
   const untitled = await library.addPageCopy(ctx, 'https://news.example.org/c/', fakeSave('https://news.example.org/c/', { title: '', html: '<p>no head</p>' }).save);
   assert.equal(untitled.name, 'news.example.org/c');
   assert.equal(untitled.summary, null);
@@ -233,8 +233,9 @@ test('ipc: add-library-page saves the calling window\'s tab into the library\'s 
   const savePageFor = async (win, tabId, dir) => {
     asked.push([win, tabId, dir]);
     fs.writeFileSync(path.join(dir, 'index.html'), PAGE_HTML);
-    return { file: path.join(dir, 'index.html'), url: 'https://blog.example.org/ipc', title: 'From the tab' };
+    return { file: path.join(dir, 'index.html'), url: pageUrl, title: 'From the tab' };
   };
+  let pageUrl = 'https://blog.example.org/ipc';
   const ipcMain = { handle: (name, fn) => handlers.set(name, fn) };
   registerEngelbartIpc({ store, ipcMain, trustedHandler: (fn) => fn, windowHandler: (fn) => (...args) => fn(caller, ...args), describe: async () => null, identifyRepo: async () => null, savePageFor, announce: (channel, _payload, options) => announced.push([channel, options && options.except]) });
   const addPage = handlers.get('engelbart:add-library-page');
@@ -249,6 +250,14 @@ test('ipc: add-library-page saves the calling window\'s tab into the library\'s 
   await assert.rejects(async () => addPage('tab-3', null), /address must be a string/);
   await assert.rejects(async () => addPage('tab-3', 'https://blog.example.org/ipc'), (error) => error.code === 'EXISTS');
   assert.equal(asked.length, 1, 'nothing was saved for a refusal');
+  // a title of any length is taken whole (2026-11-21, Hudson: "get rid of this limit when saving pages"; past 200
+  // characters the save was refused with "name must be a string of at most 200 characters")
+  pageUrl = 'https://blog.example.org/long';
+  const long = await addPage('tab-4', pageUrl, { name: 'T'.repeat(700) });
+  assert.equal(long.name, 'T'.repeat(700));
+  const linked = await handlers.get('engelbart:add-library-item')('https://blog.example.org/linked', { name: 'L'.repeat(700) });
+  assert.deepEqual([linked.type, linked.name], ['website', 'L'.repeat(700)]);
+  await assert.rejects(async () => addPage('tab-5', 'https://blog.example.org/other', { name: 7 }), /name must be a string/);
   // a copy without the browser's views cannot save a page
   const bare = new Map();
   registerEngelbartIpc({ store, ipcMain: { handle: (name, fn) => bare.set(name, fn) }, trustedHandler: (fn) => fn, describe: async () => null, identifyRepo: async () => null });

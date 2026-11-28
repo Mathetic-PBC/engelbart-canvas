@@ -7,9 +7,7 @@ import { looksAddable } from './rail.js';
 import { kindOf } from './address.js';
 import { addressKey, isPreviewAddress } from '../../shared/address-key.cjs';
 import { splitTarget } from '../../shared/passage-link.cjs';
-
-/** The most tabs the Stage holds; past it, what is opened takes the place of the tab in front (Hudson, 2026-09-23). */
-export const MAX_TABS = 15;
+import { isLivePage } from '../../shared/live-page.cjs';
 
 /** How one address is spelled for "is it open already": http or https, www. or not, a trailing slash, a #fragment (shared with main). */
 export { addressKey };
@@ -180,15 +178,31 @@ export function paperRow(library, address) {
   return rowForAddress(library, address) || (spelled !== String(address || '').trim() ? rowForAddress(library, spelled) : null);
 }
 
-/** A page's save button, by where the page is: not in the library, in it but not this workspace, here. The Stage's address and an @discover guide's titles (2026-10-02). */
-export const SAVE_LABEL = { none: '+ Save', lib: '+ Workspace', here: '✓' };
+/** A page's save button, by where the page is: not in the library, in it but not this project, here. The Stage's address and an @discover guide's titles (2026-10-02).
+ *  It reads Project, not Workspace (2026-11-20, Hudson: "this should say project not workspace since we got rid of workspaces"). */
+export const SAVE_LABEL = { none: '+ Save', lib: '+ Project', here: '✓' };
 
 /**
  * Whether Save keeps the page in front as a copy (MATH-17): a page from the web in a tab's view (`page`, what the Stage
  * hands up: its `tabId` and `webPage`) whose address the library takes for a plain page (`found`, lookupItem's: a
- * website with no tags). A repository (`git`) and a paper (`paper`) are added by their address, as before.
+ * website with no tags). A repository (`git`) and a paper (`paper`) are added by their address, as before, and so is a
+ * page that plays (2026-11-21, shared/live-page.cjs: a YouTube page's copy has no video and renames its own tab).
  */
-export const savesPageCopy = (page, found) => !!(page && page.webPage && page.tabId && !page.bytes && found && found.type === 'website' && Array.isArray(found.tags) && !found.tags.length);
+export const savesPageCopy = (page, found) => !!(page && page.webPage && page.tabId && !page.bytes && found && found.type === 'website' && Array.isArray(found.tags) && !found.tags.length && !isLivePage(page.input));
+
+/**
+ * A page from the web the library keeps a copy of (MATH-17): an `html` row with the copy's `path` and the http(s) `url`
+ * it came from. (An html file of one's own kept with a file: address is its file, as it was.)
+ */
+export const keepsCopy = (row) => !!(row && row.type === 'html' && row.path && /^https?:\/\//i.test(row.url || ''));
+/**
+ * Whether a library row opens at its address (2026-11-21, Hudson: "a lot of these pages are saved as HTML, which is kind
+ * of weird, and they don't load"): any row with one, a saved page too. Its copy ran the page's scripts from a file,
+ * where Substack answers "Page not found" and YouTube has no video; it stays on disk, what the agents read and what the
+ * Stage shows when the address cannot be reached (Stage.jsx). A picture kept with the address it was dragged from still
+ * shows its copy (MATH-19); a pdf is the viewer's.
+ */
+export const opensAtAddress = (row) => !!(row && row.url && !(row.path && (row.type === 'image' || (row.type === 'html' && !keepsCopy(row)))));
 
 const fileAddress = (file) => `file://${String(file).split('/').map(encodeURIComponent).join('/')}`;
 
@@ -212,6 +226,17 @@ export function linkPlan(href, library) {
   let key = page && !/^file:/i.test(address) ? `l:${addressKey(k.url)}` : '';
   if (!key && find && address.startsWith('/')) key = `l:${addressKey(fileAddress(address))}`;
   return { address, find, to, page: at, row: null, key };
+}
+
+/**
+ * The saved page whose copy a path (or file: address) is, or null: a tab kept while it showed the copy's file comes back
+ * as the page (Stage.jsx; 2026-11-21, a saved page opens at its address).
+ */
+export function copyRowAt(library, address) {
+  const where = String(address || '').trim();
+  if (!/^file:\/\//i.test(where) && !where.startsWith('/')) return null;
+  const row = rowForAddress(library, where);
+  return keepsCopy(row) ? row : null;
 }
 
 /** A kept tab's key (stageSnapshot's `{ item }` or `{ address }`): a path is spelled as a file: address, as a file's tab is. */
@@ -238,8 +263,9 @@ export function tabKey(tab) {
 
 /**
  * Where something being opened goes (the design's openInStage): the tab that already shows it comes forward; a blank tab
- * in front is used; at MAX_TABS the tab in front is replaced; otherwise a new tab at the end. `newTab` (a ⌘-click on a
- * link): a tab of its own even when one already shows it, still the blank tab in front, still at most MAX_TABS.
+ * in front is used; otherwise a new tab at the end, however many there are (Hudson, 2026-11-20: "Get rid of the tab
+ * limit"; it was 15 from 2026-09-23). `newTab` (a ⌘-click on a link): a tab of its own even when one already shows it,
+ * still the blank tab in front.
  * Answers { focus: index } | { replace: index } | { append: true }.
  */
 export function placeTab(tabs, activeIndex, key, { newTab = false, also = '' } = {}) {
@@ -248,7 +274,6 @@ export function placeTab(tabs, activeIndex, key, { newTab = false, also = '' } =
   if (at >= 0) return { focus: at };
   const front = tabs[activeIndex];
   if (front && tabKey(front) === '' && !front.pdf && !front.file && !front.claimed) return { replace: activeIndex }; // `claimed`: something is on its way into it
-  if (tabs.length >= MAX_TABS) return { replace: activeIndex };
   return { append: true };
 }
 
@@ -305,7 +330,7 @@ const untouched = (tab) => !!tab && tabKey(tab) === '' && !tab.pdf && !tab.file 
  * The kept tabs given back (Stage, MATH-10) to the tabs open now. `saved` is main's `{ active, tabs }`; `make(entry)` a tab
  * for a kept entry that is not shown yet. A library row no longer in `library` is gone. What was opened before the kept
  * tabs came back (a pdf from the all-projects screen, a link) is kept, once: where it was kept, else after the kept ones;
- * a lone untouched tab gives way. At most MAX_TABS: kept tabs past it are left, never one opened.
+ * a lone untouched tab gives way.
  * → { tabs, front }: `front` the tab to put in front, a kept one, or null to leave the one in front as it is (anything was
  * opened meanwhile, or nothing came back: then `tabs` is `open` itself).
  */
@@ -329,10 +354,6 @@ export function restoreTabs(open, saved, library, make) {
     made.push([i, tab]);
   });
   for (const t of kept) if (!used.has(t.id)) out.push(t);
-  while (out.length > MAX_TABS) {
-    const last = made.pop(); if (!last) break;
-    out.splice(out.indexOf(last[1]), 1);
-  }
   if (!made.length) return { tabs: now, front: null }; // nothing new: the tabs as they are
   if (kept.length) return { tabs: out, front: null };
   const want = saved && Number.isInteger(saved.active) ? saved.active : 0;

@@ -78,9 +78,10 @@ function Switch({ on, onChange, label, data = 'sections' }) {
  * ({ style, own, sectionsHidden }; null while it is read: the default shows). `sections` how many suggested sections the
  * source has (0: no switch). `onStyle(style)` a whole style picked; `onSections(shown)`; `onClose()` (Escape, a press
  * outside it and `anchor`). `curius`: whether this page's highlights go to Curius (null: no switch — Curius is not
- * connected, or the source is a pdf); `onCurius(on)`.
+ * connected, or the source is a pdf); `onCurius(on)`. `curiusOptions` ({ write, read }; null while Curius is not
+ * connected): Curius's two switches for every page (2026-11-22), as Settings has them; `onCuriusOption(key, on)`.
  */
-export default function AnnotationMenu({ at, settings, sections = 0, onStyle, onSections, curius = null, onCurius, onClose, anchor }) {
+export default function AnnotationMenu({ at, settings, sections = 0, onStyle, onSections, curius = null, onCurius, curiusOptions = null, onCuriusOption, onClose, anchor }) {
   const boxRef = React.useRef(null);
   const style = (settings && cleanStyle(settings.style)) || { ...DEFAULT_STYLE };
   const shown = !(settings && settings.sectionsHidden);
@@ -113,9 +114,21 @@ export default function AnnotationMenu({ at, settings, sections = 0, onStyle, on
       )}
       {curius !== null && (
         <div style={{ display: 'flex', alignItems: 'center', gap: 10, padding: '10px 10px 2px' }}>
-          <span style={{ flex: 1, minWidth: 0, font: '13px/1.4 var(--font-sans)', color: '#171717' }}>Curius</span>
-          <Switch on={curius} onChange={onCurius} label="Send this page's highlights to Curius" data="curius" />
+          <span style={{ flex: 1, minWidth: 0, font: '13px/1.4 var(--font-sans)', color: '#171717' }}>Curius on this page</span>
+          <Switch on={curius} onChange={onCurius} label="Curius on this page" data="curius" />
         </div>
+      )}
+      {curiusOptions && (
+        <>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 10, padding: '10px 10px 2px' }}>
+            <span style={{ flex: 1, minWidth: 0, font: '13px/1.4 var(--font-sans)', color: '#171717' }}>Write to Curius</span>
+            <Switch on={curiusOptions.write !== false} onChange={(on) => onCuriusOption('write', on)} label="Write to Curius" data="curius-write" />
+          </div>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 10, padding: '10px 10px 2px' }}>
+            <span style={{ flex: 1, minWidth: 0, font: '13px/1.4 var(--font-sans)', color: '#171717' }}>Read from Curius</span>
+            <Switch on={curiusOptions.read !== false} onChange={(on) => onCuriusOption('read', on)} label="Read from Curius" data="curius-read" />
+          </div>
+        </>
       )}
 
       <div style={LABEL}>Style</div>

@@ -677,7 +677,9 @@ test('a session with the fake agents: a folder button, a question card, imports 
   now = await until(state(started.id), (s) => s.jobs.some((job) => job.kind === 'import' && job.status === 'done'), 'the notes import');
   assert.equal(now.jobs[0].notes, 5, 'the fake brings in five of the vault\'s notes');
   assert.equal(now.staged, 0, 'nothing waits for a project');
-  assert.equal((await mdFiles()).length - before, 5, 'each a Markdown file in assets/md');
+  // Each a Markdown file in assets/md; a note the import above already brought in, the same bytes, is that row and not a
+  // copy more (2026-11-22, Hudson: "fix these duplicates": an Obsidian note imported twice was two rows): three are new.
+  assert.equal((await mdFiles()).length - before, 3, 'each a Markdown file in assets/md, the two brought in before not again');
   assert.ok(snapshots.some((snapshot) => snapshot.jobs.some((job) => job.status === 'running')), 'its progress was sent while it ran');
   assert.ok(now.log.some((entry) => /Brought in 5 notes/.test(entry.text)), 'the action log says what it did');
   // Websites were never talked through: Import hands them over at once.
@@ -702,8 +704,10 @@ test('a session with the fake agents: a folder button, a question card, imports 
   // project's folder too (2026-10-14: "the welcome project folder should be a complete set of their project files"; it
   // replaced 2026-10-13's "imports go only to the library for now, not the workspace", which still holds for an import
   // started inside a project).
-  const brought = (await mdFiles()).filter((row) => !earlier.has(row.id)).map((row) => row.id);
-  assert.equal(brought.length, 5);
+  const mdIds = (await mdFiles()).map((row) => row.id);
+  const brought = JSON.parse(fs.readFileSync(path.join(ctx.dataRoot, '.connect', started.id, 'session.json'), 'utf8')).rows.filter((id) => mdIds.includes(id));
+  assert.equal(brought.length, 5, 'the five it brought in, two of them the rows the import above made');
+  assert.equal(brought.filter((id) => !earlier.has(id)).length, 3);
   const held = projects.findWorkspace(ctx, project.id, workspaceId).workspace.context;
   assert.equal(held[0], noteId, 'the Welcome! note first');
   assert.deepEqual([...held.slice(1)].sort(), [...brought].sort(), 'and everything that came in');

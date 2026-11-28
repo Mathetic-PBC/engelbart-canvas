@@ -25,7 +25,9 @@
 //   - best first: the words as typed and next to each other, then next to each other with a typo, then as typed
 //     anywhere, then with a typo anywhere; within each, the row whose name holds them all, then what is known about it,
 //     then the person's notes, then its text; then Postgres's own ts_rank. A typo anywhere (not inside the phrase) is a
-//     guess, so those rows come only when the words as typed found fewer than TYPO_FLOOR rows.
+//     guess, so those rows come only when the words as typed found fewer than TYPO_FLOOR rows. Since 2026-11-22 a row
+//     whose name holds every word as typed, in any order, comes before all of these; a typed word the library holds is
+//     not read as a typo of a far commoner one (typoVariants); and a word's stem counts as a typo of it (stemsOf).
 // Each hit says which field it was found by and the stretch of it around the words (`snippet`), for whoever wants to
 // show it; the renderer's rows look the same as before (no new subtext, Hudson's standing rule).
 
@@ -106,16 +108,45 @@ function editDistance(a, b, max) {
   return previous[b.length];
 }
 
-/** The words the documents hold one typo from `word` (editsFor): closest first, then the most common. */
-function typoVariants(word, terms) {
+/**
+ * The words the documents hold one typo from `word` (editsFor): closest first, then the most common.
+ * 2026-11-22, Hudson: "I have literally a document that says notes from meeting with Andy or something and it's not
+ * showing up". `@andy meeting` listed a dozen unrelated things: "and" is one letter from "andy", and "setting", "seeing"
+ * and "feeling" two from "meeting", so nearly every text in the library held the pair "and setting" or the like, and it
+ * outranked the note. A word the documents hold as typed was most likely typed as meant. So when `word` is itself one of
+ * the documents' words, a variant many times more common than it (COMMONER) is left out: a misprint of it ("lanterm"
+ * for "lantern") is kept, the common word it is a letter from ("and" for "andy") is not. The counts are occurrences
+ * (ts_stat's nentry), so a variant written twice in one row still counts as rare.
+ */
+const COMMONER = 4;
+// `typing` (2026-11-22): the last word of what is typed may be a word not finished, with a typo in what there is of it
+// ("meetn", on the way to "meetng"): the words that start one typo from it are added too, the first letter as typed
+// (Elasticsearch's fuzzy prefix_length 1, which keeps it cheap and the guesses few). Without it the @ menu, which
+// stays open past a space only while the search finds something, closed at "andy meetn" and stayed closed.
+const PREFIX_MIN = 4;
+function typoVariants(word, terms, { typing = false } = {}) {
   const max = editsFor(word);
   if (!max || !/^\p{L}+$/u.test(word) || !terms) return [];
+  const held = (terms.get(word.length) || []).find((term) => term.word === word);
+  const ceiling = held ? held.count * COMMONER : Infinity;
   const out = [];
   for (let length = Math.max(3, word.length - max); length <= word.length + max; length += 1) {
     for (const term of terms.get(length) || []) {
       if (term.word === word || term.word.startsWith(word)) continue; // the word itself, and what it starts, match already
+      if (term.count > ceiling) continue;
       const distance = editDistance(word, term.word, max);
       if (distance <= max) out.push({ word: term.word, distance, count: term.count });
+    }
+  }
+  if (typing && word.length >= PREFIX_MIN) {
+    const taken = new Set(out.map((v) => v.word));
+    for (const [length, list] of terms) {
+      if (length <= word.length) continue;
+      for (const term of list) {
+        if (term.word[0] !== word[0] || term.word.startsWith(word) || taken.has(term.word) || term.count > ceiling) continue;
+        const distance = editDistance(word, term.word.slice(0, word.length), 1);
+        if (distance <= 1) { out.push({ word: term.word, distance: distance + 1, count: term.count }); taken.add(term.word); }
+      }
     }
   }
   return out.sort((a, b) => a.distance - b.distance || b.count - a.count || (a.word < b.word ? -1 : 1)).slice(0, MAX_VARIANTS).map((v) => v.word);
@@ -128,16 +159,37 @@ const lit = (word) => `'${word.replace(/\\/g, '\\\\').replace(/'/g, "''")}'`;
 // document holds too, so a word typed halfway still matches.
 const WHOLE_ALIASES = new Set(['asciihword', 'hword', 'numhword', 'url']);
 
-/** One typed word as a tsquery group: the word as the start of a word, or one of its typo variants; `weight` restricts it to a field. */
-function group({ word, variants }, { weight = '', typos = true } = {}) {
-  const parts = [`${lit(word)}:*${weight}`, ...(typos ? variants : []).map((v) => `${lit(v)}${weight ? `:${weight}` : ''}`)];
+/**
+ * One typed word as a tsquery group: the word as the start of a word, its stem as the start of one, or one of its typo
+ * variants; `weight` restricts it to a field. `typos: false` is the word as typed alone.
+ */
+function group({ word, variants, stems = [] }, { weight = '', typos = true } = {}) {
+  const parts = [`${lit(word)}:*${weight}`, ...(typos ? stems : []).map((s) => `${lit(s)}:*${weight}`), ...(typos ? variants : []).map((v) => `${lit(v)}${weight ? `:${weight}` : ''}`)];
   return parts.length === 1 ? parts[0] : `(${parts.join(' | ')})`;
 }
 
-/** A JS pattern that finds one typed word in folded text: the start of a word, or a whole typo variant. */
+/** A JS pattern that finds one typed word in folded text: the start of a word, its stem's start, or a whole typo variant. */
 const escapeRe = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-function wordPattern({ word, variants }) {
-  return `(?:${escapeRe(word)}${variants.length ? `|${variants.map((v) => `${escapeRe(v)}(?![\\p{L}\\p{N}])`).join('|')}` : ''})`;
+function wordPattern({ word, variants, stems = [] }) {
+  return `(?:${[word, ...stems].map(escapeRe).join('|')}${variants.length ? `|${variants.map((v) => `${escapeRe(v)}(?![\\p{L}\\p{N}])`).join('|')}` : ''})`;
+}
+
+// A typed word's stem (2026-11-22): "meeting" finds "meet" and "meets", "notes" finds "note". The documents keep their
+// words unstemmed ('simple'), so the stem is matched as the start of a word, and only when it is the start of the typed
+// word and four letters or more ("running" is not widened to "run", which would find "rune"). Postgres's english_stem
+// (Porter's Snowball stemmer). It counts as a typo does: a row found by the word as typed ranks above it.
+const MIN_STEM = 4;
+async function stemsOf(ctx, words) {
+  if (typeof ctx.libraryDb.query !== 'function') return new Map();
+  try {
+    const rows = await ctx.libraryDb.query("select w, ts_lexize('english_stem', w) as s from unnest($1::text[]) w", [words]);
+    const out = new Map();
+    for (const row of rows) {
+      const stems = (Array.isArray(row.s) ? row.s : []).filter((stem) => typeof stem === 'string' && stem.length >= MIN_STEM && stem.length < row.w.length && row.w.startsWith(stem));
+      if (stems.length) out.set(row.w, stems);
+    }
+    return out;
+  } catch { return new Map(); }
 }
 const START = '(?<![\\p{L}\\p{N}])';
 
@@ -394,7 +446,8 @@ async function readQuery(ctx, query) {
   const unique = words.slice(0, MAX_WORDS);
   if (!unique.length) return [];
   const terms = unique.some((word) => editsFor(word) > 0 && /^\p{L}+$/u.test(word)) ? await termsOf(ctx, { wait: true }) : null;
-  return unique.map((word) => ({ word, variants: typoVariants(word, terms) }));
+  const stems = await stemsOf(ctx, unique.filter((word) => /^\p{L}+$/u.test(word) && word.length > MIN_STEM));
+  return unique.map((word, i) => ({ word, variants: typoVariants(word, terms, { typing: i === unique.length - 1 }), stems: stems.get(word) || [] }));
 }
 
 /** The stretch of `text` around the first place `pattern` matches it: about 160 characters, its spaces collapsed. */
@@ -413,7 +466,7 @@ function around(text, pattern) {
 /** A Postgres regular expression (ARE) for where the first typed word is in kept text: the start of a word, any case. */
 function keptPattern(words) {
   const first = words[0];
-  const alternatives = [first.word, ...first.variants].map((word) => word.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
+  const alternatives = [first.word, ...(first.stems || []), ...first.variants].map((word) => word.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
   return `(?i)\\m(?:${alternatives.join('|')})`;
 }
 
@@ -458,18 +511,25 @@ function workspaceText(state, file) {
   return entry;
 }
 
-/** The project's workspaces whose documents hold every typed word (as the library's documents are matched), in tree order. */
+/**
+ * The project's workspaces whose documents hold every typed word (as the library's documents are matched), in tree
+ * order; those that hold them as typed before those found only by a typo or a stem (2026-11-22: with "and" taken for
+ * "andy", every document was found, ahead of the library's rows).
+ */
 function workspaceHits(ctx, projectId, words) {
   let project;
   try { project = projects.findProject(ctx, projectId); } catch { return []; }
   const state = stateOf(ctx);
   const patterns = words.map((w) => new RegExp(START + wordPattern(w), 'u'));
-  const out = [];
+  const typed = words.map((w) => new RegExp(START + escapeRe(w.word), 'u'));
+  const exact = [];
+  const near = [];
   for (const workspace of projects.flattenWorkspaces(project.dir)) {
     const doc = workspaceText(state, path.join(project.dir, workspace.path, 'workspace.md'));
-    if (doc.folded && patterns.every((pattern) => pattern.test(doc.folded))) out.push({ id: workspace.id, snippet: around(doc.text, patterns[0].source) });
+    if (!doc.folded || !patterns.every((pattern) => pattern.test(doc.folded))) continue;
+    (typed.every((pattern) => pattern.test(doc.folded)) ? exact : near).push({ id: workspace.id, snippet: around(doc.text, patterns[0].source) });
   }
-  return out;
+  return [...exact, ...near];
 }
 
 /**
@@ -497,7 +557,12 @@ async function searchLibrary(ctx, query, { projectId = null, limit = MAX_HITS, l
     exactPhrase: several ? join(words.map((w) => group(w, plain)), ' <-> ') : null,
   });
   const klass = (hit) => (several ? (hit.exactPhrase ? 0 : hit.phrase ? 1 : hit.exact ? 2 : 3) : (hit.exact ? 0 : 3));
-  found.sort((a, b) => klass(a) - klass(b) || a.tier - b.tier || b.score - a.score || (a.id < b.id ? -1 : 1));
+  // A row whose name holds every word as typed, in any order, comes before all else (2026-11-22: "Notes from meeting
+  // with Andy" for `andy meeting` came after every text that held the words side by side with a typo).
+  const inName = join(words.map((w) => group(w, { weight: 'A', typos: false })), ' & ');
+  const named = several ? new Set((await ctx.libraryDb.searchDocs({ any: inName, exact: inName, tiers: [inName, inName, inName] })).map((hit) => hit.id)) : new Set();
+  const first = (hit) => (named.has(hit.id) ? 0 : 1);
+  found.sort((a, b) => first(a) - first(b) || klass(a) - klass(b) || a.tier - b.tier || b.score - a.score || (a.id < b.id ? -1 : 1));
   // A typo anywhere is a guess, and a list that is not ranked (the all-projects screen) or a long one (the Library panel)
   // would hold every word one letter from what was typed. So those rows come only when the words as typed found few
   // (TYPO_FLOOR); a typo inside the phrase as typed ("irene hau", next to each other) always counts.

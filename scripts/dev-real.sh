@@ -24,7 +24,9 @@ if ps -o command= -p $$ >/dev/null && [ -n "$(pgrep -f '/Applications/Engelbart.
 fi
 # A dev window of this checkout: SIGTERM quits Electron as Quit does (it asks first while terminals run).
 # (by ps: pgrep never matches its own ancestors, so from a terminal inside that window it finds nothing)
-DEV_PID="$(ps -Aww -o pid=,command= | awk -v bin="$PWD/node_modules/electron/dist/Electron.app/Contents/MacOS/Electron" '{ pid = $1; $1 = ""; sub(/^ /, ""); if ($0 == bin " .") { print pid; exit } }')"
+# node_modules by where it really is (2026-11-18): a checkout whose node_modules is a link to another's runs that other's
+# Electron, and so does a dev window of that other checkout. Either is found here and quit, its terminals read.
+DEV_PID="$(ps -Aww -o pid=,command= | awk -v bin="$(cd node_modules && pwd -P)/electron/dist/Electron.app/Contents/MacOS/Electron" '{ pid = $1; $1 = ""; sub(/^ /, ""); if ($0 == bin " .") { print pid; exit } }')"
 if [ -n "$DEV_PID" ]; then
   # run from one of its own terminals, quitting it would end this script with it
   p=$$; while [ -n "$p" ] && [ "$p" -gt 1 ]; do [ "$p" = "$DEV_PID" ] && { echo "Run this from a terminal outside Engelbart (Terminal.app): this one goes when the dev window quits" >&2; exit 1; }; p="$(ps -o ppid= -p "$p" | tr -d ' ')"; done
@@ -50,4 +52,14 @@ RESTORE=''; [ -f "$SNAPSHOT" ] && RESTORE="$SNAPSHOT"
 # the app restores the snapshot's terminals once (or its own record, when that is newer) and deletes the file
 # ENGELBART_OWN_COOKIES=1: once, the installed app's Stage sign-ins are brought into this checkout's (own-cookies.cjs;
 # macOS asks to allow "Engelbart Safe Storage" the first time)
-ENGELBART_FULLSCREEN_WINDOWS=1 ENGELBART_OWN_COOKIES=1 ENGELBART_RESTORE_TERMINALS="$RESTORE" ./node_modules/.bin/electron .
+# ⌘R in the window restarts it when the main process's code changed (2026-11-22, index.cjs reloadOrRestart): it leaves
+# $RESTART and quits, and Electron is started again here, the watch build still running. Its windows, tabs and terminals
+# come back from its own record (the snapshot above is for the first start only). Without that file a quit is a quit.
+RESTART="${TMPDIR:-/tmp}/engelbart-restart.$$"
+trap 'kill $WATCH 2>/dev/null; rm -f "$SNAPSHOT" "$RESTART"' EXIT INT TERM
+while :; do
+  rm -f "$RESTART"
+  ENGELBART_FULLSCREEN_WINDOWS=1 ENGELBART_OWN_COOKIES=1 ENGELBART_RESTORE_TERMINALS="$RESTORE" ENGELBART_RESTART_FILE="$RESTART" ./node_modules/.bin/electron . || true
+  [ -f "$RESTART" ] || break
+  RESTORE=''
+done

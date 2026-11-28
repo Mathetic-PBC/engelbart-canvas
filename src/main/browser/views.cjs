@@ -91,6 +91,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { fileURLToPath } = require('node:url');
 const { randomUUID } = require('node:crypto');
+const { matches: matchesShortcut } = require('../../shared/shortcuts.cjs');
 
 const PARTITION = 'persist:browser';
 // A copy run from a checkout (`npm start`, `electron .`) keeps the Stage's cookies apart (2026-10-06). A package turns on
@@ -264,6 +265,8 @@ function parseFileUrl(value, root) {
 }
 
 const isFileUrl = (value) => /^file:/i.test(String(value || ''));
+/** The file a file: address names, without its ?query and #fragment; '' when it cannot be read. */
+const diskPath = (value) => { try { return new URL(String(value)).pathname; } catch { return ''; } };
 
 /** `slack://…`, `mailto:…`: an address some other app owns. */
 function externalScheme(value) {
@@ -404,6 +407,8 @@ function forPage(m) {
   if (pos) out.pos = pos;
   const w = widthInput(m.w);
   if (w) out.w = w;
+  const h = heightInput(m.h);
+  if (h) out.h = h;
   return out;
 }
 const finiteIn = (n, max) => typeof n === 'number' && Number.isFinite(n) && Math.abs(n) <= max;
@@ -411,6 +416,8 @@ const finiteIn = (n, max) => typeof n === 'number' && Number.isFinite(n) && Math
 const posInput = (v) => (v && typeof v === 'object' && finiteIn(v.x, 1e5) && finiteIn(v.y, 1e5) ? { x: Math.round(v.x), y: Math.round(v.y) } : null);
 /** A note's width (CSS px, 60–2000), or null. */
 const widthInput = (v) => (finiteIn(v, 2000) && v >= 60 ? Math.round(v) : null);
+/** A note's own height, sized by its corner (CSS px, 16–4000; 2026-11-22), or null. */
+const heightInput = (v) => (finiteIn(v, 4000) && v >= 16 ? Math.round(v) : null);
 
 /**
  * A change a page asks for to one of its highlights (2026-11-11): { id, note?, pos? (posInput's, or null for its own
@@ -422,6 +429,7 @@ function patchInput(value) {
   if ('note' in value) { if (typeof value.note !== 'string' || value.note.length > NOTE_MAX) return null; patch.note = value.note; }
   if ('pos' in value) { const pos = posInput(value.pos); if (!pos && value.pos !== null) return null; patch.pos = pos; }
   if ('w' in value) { const w = widthInput(value.w); if (!w) return null; patch.w = w; }
+  if ('h' in value) { const h = heightInput(value.h); if (!h) return null; patch.h = h; }
   return Object.keys(patch).length ? { id: value.id, patch } : null;
 }
 
@@ -571,7 +579,7 @@ function nextZoom(now, { step = 0, by = 0 } = {}) {
   return Math.round(Math.max(lo, Math.min(hi, at * Math.exp(-(Number(by) || 0) * 0.01))) * 1000) / 1000;
 }
 
-function createBrowserViews({ electron, getWindow, send, appName, fileRoot, onLayerChange = () => {}, pdfDir = path.join(os.tmpdir(), 'engelbart-pdf'), partition = PARTITION, pageMarks = null, pageText = null, mention = null, newId = randomUUID }) {
+function createBrowserViews({ electron, getWindow, send, appName, fileRoot, onLayerChange = () => {}, pdfDir = path.join(os.tmpdir(), 'engelbart-pdf'), partition = PARTITION, pageMarks = null, pageTheirs = null, saveLink = null, pageText = null, mention = null, newId = randomUUID, nextShortcut = () => null }) {
   const { WebContentsView, session, Menu, clipboard, dialog, shell, screen = null } = electron;
   const entries = new Map(); // tab id -> { view, error, requested, pending, seq, found }
   const popups = new Set(); // child windows opened by pages
@@ -713,7 +721,8 @@ function createBrowserViews({ electron, getWindow, send, appName, fileRoot, onLa
     send('browser:state', {
       id,
       // Until a page commits, getURL() is still the page before it: report where the tab is headed.
-      url: entry.error ? entry.error.url : entry.pending || contents.getURL(),
+      // (a page on disk that has just renamed itself to a file that is not there is still the file it is: see did-navigate-in-page)
+      url: entry.error ? entry.error.url : entry.pending || (entry.doc && isFileUrl(entry.doc) && isFileUrl(contents.getURL()) && diskPath(contents.getURL()) !== diskPath(entry.doc) ? entry.doc : contents.getURL()),
       title: contents.getTitle(),
       loading: contents.isLoading(),
       canGoBack: contents.navigationHistory.canGoBack(),
@@ -736,6 +745,13 @@ function createBrowserViews({ electron, getWindow, send, appName, fileRoot, onLa
       template.push({ label: 'Open Link in New Tab', click: () => send('browser:open-tab', { url: params.linkURL, from: tab, background: true }) }); // no view yet: the Stage makes the tab
     }
     if (params.linkURL) template.push({ label: 'Copy Link', click: () => clipboard.writeText(params.linkURL) }, { type: 'separator' });
+    // A picture under the pointer (2026-11-22, Hudson: "I should be able to copy image within Engelbart"): the picture
+    // itself, as the page drew it, and its address.
+    if (params.mediaType === 'image' || params.hasImageContents) {
+      template.push({ label: 'Copy Image', click: () => { try { contents.copyImageAt(params.x, params.y); } catch { /* the page went */ } } });
+      if (params.srcURL && !/^(data|blob):/i.test(params.srcURL)) template.push({ label: 'Copy Image Address', click: () => clipboard.writeText(params.srcURL) });
+      template.push({ type: 'separator' });
+    }
     if (params.isEditable) template.push({ role: 'cut' }, { role: 'copy' }, { role: 'paste' }, { role: 'selectAll' }, { type: 'separator' });
     else if (params.selectionText) {
       if (canHighlight(contents, params, tab)) template.push({ label: 'Highlight', click: () => { void highlightSelection(tab, contents); } });
@@ -864,6 +880,33 @@ function createBrowserViews({ electron, getWindow, send, appName, fileRoot, onLa
       if (!pageMarks || !fileablePage(url)) return [];
       try { return marksForPage(await pageMarks.list(url)); } catch { return []; }
     });
+    // What Curius has on the page from other people (2026-11-22, `pageTheirs`: curius.cjs network, [] when it is not
+    // connected, reading is switched off, or the page is switched off): the page draws them under its own marks.
+    contents.ipc.handle(PAGE.CHANNELS.theirs, async (event, ...args) => {
+      if (!fromTab(event, id, entry)) throw new Error('Not a page in the Stage');
+      if (args.length) throw new TypeError('theirs takes nothing');
+      const url = contents.getURL();
+      if (!pageTheirs || !/^https?:/i.test(url)) return [];
+      try { return PAGE.theirsInput(await pageTheirs(url)); } catch { return []; }
+    });
+    // A person of Curius's pressed in the page (2026-11-22, Hudson: "hover over people and see their profile on Curious
+    // and go to their Twitter or save their profile to my library"): their profile or their Twitter in a tab beside this
+    // one, or their profile kept in the library (`saveLink`). Only those addresses are ever made here, from a name of
+    // Curius's own shape and a handle of Twitter's.
+    contents.ipc.handle(PAGE.CHANNELS.theirsAct, async (event, value) => {
+      if (!fromTab(event, id, entry)) throw new Error('Not a page in the Stage');
+      const input = value && typeof value === 'object' ? value : {};
+      const userLink = typeof input.userLink === 'string' && /^[\w.-]{1,80}$/.test(input.userLink) ? input.userLink : '';
+      const handle = typeof input.twitter === 'string' && /^[A-Za-z0-9_]{1,15}$/.test(input.twitter) ? input.twitter : '';
+      const profile = userLink ? `https://curius.app/${userLink}` : '';
+      if (input.act === 'profile' && profile) { send('browser:open-tab', { url: profile, from: id, background: false }); return { ok: true }; }
+      if (input.act === 'twitter' && handle) { send('browser:open-tab', { url: `https://x.com/${handle}`, from: id, background: false }); return { ok: true }; }
+      if (input.act === 'save' && profile && saveLink) {
+        const name = typeof input.name === 'string' ? input.name.replace(/\s+/g, ' ').trim().slice(0, 120) : '';
+        try { await saveLink(profile, name ? `${name} on Curius` : ''); return { ok: true }; } catch (error) { return error && error.code === 'EXISTS' ? { exists: true } : { ok: false }; }
+      }
+      return { ok: false };
+    });
     contents.ipc.on(PAGE.CHANNELS.quote, (event, reply) => {
       const waiting = entry.quoteWait;
       if (!waiting || !fromTab(event, id, entry) || !reply || typeof reply !== 'object' || reply.nonce !== waiting.nonce) return;
@@ -944,7 +987,8 @@ function createBrowserViews({ electron, getWindow, send, appName, fileRoot, onLa
     // a new document has none of the boxes' rule, nothing selected and no field with the keyboard yet
     // (the keys of the rules inserted before are kept and taken out at the next drawing: a page given back from the
     // back-forward cache still has them; for a new one, removing them does nothing)
-    contents.on('did-navigate', () => {
+    contents.on('did-navigate', (_event, url) => {
+      entry.doc = url; // the document the tab holds (did-navigate-in-page puts a disk page back at it)
       entry.boxes = null; entry.boxCss = null; entry.editing = false; entry.boxView = { id: null }; entry.boxHide = null; entry.runningSent = '';
       setCursor(entry, contents, '');
       if (layer.tab === id) endBox(false);
@@ -952,6 +996,13 @@ function createBrowserViews({ electron, getWindow, send, appName, fileRoot, onLa
     });
     // the same document at another address (a page that changes its own address): its boxes are that address's
     contents.on('did-navigate-in-page', (_event, url, isMainFrame) => {
+      // A page on disk that renames itself to a file that is not there (2026-11-21: a saved copy of a page whose scripts
+      // set their own address, as a YouTube page's did: file:///watch?v=…) is put back at the file it is. The library
+      // finds a tab's row by where the tab is, and Save, the note button and ink all go by that address.
+      if (isMainFrame && entry.doc && isFileUrl(url) && isFileUrl(entry.doc) && diskPath(url) !== diskPath(entry.doc)) {
+        contents.executeJavaScript(`try { history.replaceState(history.state, '', ${JSON.stringify(entry.doc)}); } catch (e) {}`, true).catch(() => {});
+        return;
+      }
       if (isMainFrame && entry.sections) contents.send(PAGE.CHANNELS.sections, entry.sections.list); // the page's text may have changed
       if (!isMainFrame || !pageMarks || !fileablePage(url)) return;
       Promise.resolve(pageMarks.list(url)).then((list) => {
@@ -1390,6 +1441,10 @@ function createBrowserViews({ electron, getWindow, send, appName, fileRoot, onLa
     if (contents.isDestroyed() || contents.getURL() !== url) return;
     for (const m of Array.isArray(list) ? list : []) if (m && ids.includes(m.id) && !BOX.isBox(m)) { const one = forPage(m); if (one) contents.send(PAGE.CHANNELS.mark, one); }
   }
+  /** Every open page asks again what Curius has on it (reading switched on or off, or a page's own Curius switch). */
+  function theirsChanged() {
+    for (const entry of entries.values()) { const contents = entry.view.webContents; if (!contents.isDestroyed()) { try { contents.send(PAGE.CHANNELS.theirs); } catch { /* a page gone */ } } }
+  }
   /** Every open page given the style its new marks get now (annotationSettingsChanged: a source's style changed). */
   async function styleChanged() {
     await Promise.all([...entries.values()].map(async (entry) => {
@@ -1806,6 +1861,10 @@ function createBrowserViews({ electron, getWindow, send, appName, fileRoot, onLa
     // (shortcut below), which a page that has its own find (Google Docs) gets to first.
     contents.on('before-input-event', (event, input) => {
       if (boxKey(id, entry, event, input)) return;
+      // The workspace's "Next agent needing attention" (⌘J unless changed in Settings › Keyboard shortcuts), which a page
+      // in front would otherwise swallow.
+      const next = nextShortcut();
+      if (input.type === 'keyDown' && next && matchesShortcut(input, next)) { event.preventDefault(); send('engelbart:next-workspace', {}); return; }
       if (input.type !== 'keyDown' || input.alt || !(process.platform === 'darwin' ? input.meta : input.control)) return;
       const key = String(input.key).toLowerCase();
       // ⌘+ (and ⌘=), ⌘− and ⌘0 zoom the page, as in a browser (2026-11-11)
@@ -1816,7 +1875,7 @@ function createBrowserViews({ electron, getWindow, send, appName, fileRoot, onLa
       else if (key === 'l') focusAddress();
       else if (key === '[') command(id, 'back');
       else if (key === ']') command(id, 'forward');
-      else if (key === 'j') send('engelbart:next-workspace', {}); // the workspace's ⌘J, which a page in front would otherwise swallow
+      else if (key === 'j' && !next) send('engelbart:next-workspace', {}); // ⌘J where no binding is known (a test's views)
       else if (key === 't' && !input.shift) { focusApp(); send('browser:shortcut', { name: 'new-tab', tab: id }); }
       else if (key === 't' && input.shift) send('browser:shortcut', { name: 'reopen-tab', tab: id }); // ⌘⇧T: the tab closed last comes back
       else if (key === 'w' && !input.shift) send('browser:shortcut', { name: 'close-tab', tab: id }); // ⇧⌘W is the window's
@@ -2095,7 +2154,7 @@ function createBrowserViews({ electron, getWindow, send, appName, fileRoot, onLa
     if (shared) shared.members.delete(member);
   }
 
-  return { open, show, hide, command, find, section, sections, continueIn, titleOf, wordsOf, styleChanged, stopFind, shortcut, savePage, close, closeAll, answerLogin, flush, dispose, has: (id) => entries.has(id), highlightSelection, pageSelection, screenshot, overleafTabs, readOverleaf, startBox, endBox, makeBox, removeBox, undoBox, canBox, resizeBox, setBoxAsks };
+  return { open, show, hide, command, find, section, sections, continueIn, titleOf, wordsOf, styleChanged, theirsChanged, stopFind, shortcut, savePage, close, closeAll, answerLogin, flush, dispose, has: (id) => entries.has(id), highlightSelection, pageSelection, screenshot, overleafTabs, readOverleaf, startBox, endBox, makeBox, removeBox, undoBox, canBox, resizeBox, setBoxAsks };
 }
 
 // Each handler is registered once and acts on the views of the window that called (`viewsFor(event)`, 2026-10-03).

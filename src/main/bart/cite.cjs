@@ -75,6 +75,11 @@ function resolveSource(address, { library, projectDir, workspaces, dataRoot }) {
   if (banned) return { reason: banned };
   if (path.basename(file) === 'workspace.md') {
     const dir = path.dirname(file);
+    // Asked outside every project (2026-11-21, ./context.cjs buildLibraryContext): `workspaces` is every project's.
+    if (!projectDir && workspaces) {
+      const workspace = workspaces.find((w) => w.dir && path.resolve(w.dir) === dir);
+      if (workspace) return { kind: 'workspace', file, workspace, name: workspace.name };
+    }
     if (projectDir && within(dir, projectDir)) {
       const parts = path.relative(projectDir, dir).split(path.sep);
       if (parts.some((part) => part === '.trash' || part === '.archive')) return { reason: 'unresolved' };
@@ -212,15 +217,24 @@ const threadText = (thread) => (thread || []).map((turn) => [turn && turn.questi
 async function checkCitations(body, { library = [], dataRoot = null, projectId = null, workspaceId = null, projectDir = null, workspaces = null, currentThread = [], readText = defaultReadText, readRowText = () => null, readInk = (row) => defaultReadInk(dataRoot, row), opened = null, today = new Date() } = {}) {
   const text = String(body == null ? '' : body);
   const kept = [], dropped = [];
-  if (!/[#&]cite=|#find=/.test(text)) return { body: text, kept, dropped };
   let dir = projectDir, spaces = workspaces;
-  if ((!dir || !spaces) && dataRoot && projectId) {
-    try {
-      const project = projects.findProject({ dataRoot }, projectId);
-      dir = dir || project.dir;
-      spaces = spaces || projects.flattenWorkspaces(project.dir).map((w) => ({ ...w, dir: path.join(project.dir, w.path) }));
-    } catch { /* an unknown project: no workspace is citable */ }
+  const resolveProject = () => {
+    if ((!dir || !spaces) && dataRoot && projectId) {
+      try {
+        const project = projects.findProject({ dataRoot }, projectId);
+        dir = dir || project.dir;
+        spaces = spaces || projects.flattenWorkspaces(project.dir).map((w) => ({ ...w, dir: path.join(project.dir, w.path) }));
+      } catch { /* an unknown project: no workspace is citable */ }
+    }
+  };
+  // What the answer names by name becomes a mention (2026-11-22, linkNames), citations or none.
+  const named = (out) => linkNames(out, { library, workspaces: projectId ? spaces : null, projectDir: dir, workspaceId });
+  if (!/[#&]cite=|#find=/.test(text)) {
+    if (!(library || []).length) return { body: text, kept, dropped };
+    resolveProject();
+    return { body: named(text), kept, dropped };
   }
+  resolveProject();
   const current = (spaces || []).find((w) => w.id === workspaceId) || null;
   const thread = foldPassage(threadText(currentThread), { prefixes: true, markdown: true }).text;
   const reads = new Map();
@@ -342,7 +356,124 @@ async function checkCitations(body, { library = [], dataRoot = null, projectId =
     }
     out.push(now);
   }
-  return { body: out.join('\n'), kept, dropped };
+  return { body: named(out.join('\n')), kept, dropped };
 }
 
-module.exports = { checkCitations, resolveSource, notCitable, defaultReadText, speakerAt, tidyAround, inkNotes };
+/* ------------------------------------------------------- names as mentions */
+
+// 2026-11-22, Hudson: "sometimes Bart will find something, but then it won't cite it. So then I have to search the
+// name. It's really annoying." Chat is shown the library by name and path, with no ids, and is asked to cite passages,
+// not to point at things: so an answer that found a note said "your note **Notes from meeting with Andy**", in bold,
+// and nothing in it could be clicked; a citation of it, if there was one, could still be taken out when its quote did
+// not check. Here, after the citations are checked, a name of the library's or of one of this project's workspaces
+// that the answer sets apart (in **bold**, *italics* or quotation marks), or a library item's longer name written
+// plainly, becomes its mention, `@[Name](lib:<id>)` or `@[Name](ws:<id>)`, which the document draws as a link that
+// opens it. Only the first time each is named; never inside a link, a mention, code or math. A name several rows share
+// is linked only when one of them is this project's, and a note before a page of the same name; else it is left as it
+// was. What it cannot catch: a name the answer misspells, shortens or paraphrases ("the Andy notes"), and a plain name
+// shorter than PLAIN_MIN_WORDS words.
+const PLAIN_MIN_WORDS = 3;
+const PLAIN_MIN_CHARS = 15;
+const NAME_MIN_CHARS = 4;
+const MENTION_KINDS = /^(?:lib|ws|zotero|made):/;
+const foldName = (name) => String(name || '').normalize('NFKC').replace(/[‘’]/g, "'").replace(/[“”]/g, '"').replace(/\s+/g, ' ').trim().toLowerCase();
+const mentionToken = (name, kind, id) => `@[${String(name).replace(/[[\]\n]/g, '').trim()}](${kind}:${id})`;
+const escapeRe = (value) => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+/** Spans of `line` no name is looked for in: code, math, links, mentions, bare addresses → [[start, end]]. */
+function guarded(line) {
+  const spans = [];
+  for (const re of [/`[^`\n]*`/g, /\$[^$\n]+\$/g, /@\[[^\]\n]+\](?:\([^)\s]+\))?/g, /!?\[[^\]\n]*\]\((?:[^()\s]|\([^()\s]*\))*\)/g, /https?:\/\/\S+/g]) {
+    for (const m of line.matchAll(re)) spans.push([m.index, m.index + m[0].length]);
+  }
+  return spans;
+}
+const inside = (spans, start, end) => spans.some(([a, b]) => start < b && a < end);
+
+/**
+ * `body` with the library items and workspaces it names turned into their mentions (see above). `library`: rows
+ * { id, name, type, path, tags }; `workspaces`: this project's [{ id, name }] (null outside a project: a workspace's
+ * mention means nothing there); `projectDir`: where this project's notes are, to choose among rows of one name;
+ * `workspaceId`: the workspace asked from, never mentioned in its own answer.
+ */
+function linkNames(body, { library = [], workspaces = null, projectDir = null, workspaceId = null } = {}) {
+  const text = String(body == null ? '' : body);
+  if (!text.trim()) return text;
+  // name (folded) → the one thing it names, or null when it cannot be told which
+  const byName = new Map();
+  const ours = (row) => !!(projectDir && row.path && within(path.resolve(row.path), path.resolve(projectDir)));
+  const isNote = (row) => row.type === 'md' || (Array.isArray(row.tags) && row.tags.includes('note'));
+  const pick = (rows) => {
+    if (rows.length === 1) return rows[0];
+    for (const test of [ours, isNote]) {
+      const some = rows.filter(test);
+      if (some.length === 1) return some[0];
+      if (some.length > 1) rows = some;
+    }
+    return null;
+  };
+  const rowsByName = new Map();
+  for (const row of library || []) {
+    if (!row || !row.id || !row.name || row.type === 'image' || row.type === 'chat') continue;
+    const key = foldName(row.name);
+    if (key.length < NAME_MIN_CHARS) continue;
+    if (!rowsByName.has(key)) rowsByName.set(key, []);
+    rowsByName.get(key).push(row);
+  }
+  for (const [key, rows] of rowsByName) {
+    const row = pick(rows);
+    byName.set(key, row ? { kind: 'lib', id: row.id, name: row.name, plain: key.length >= PLAIN_MIN_CHARS && key.split(' ').length >= PLAIN_MIN_WORDS } : null);
+  }
+  for (const workspace of workspaces || []) {
+    if (!workspace || !workspace.id || !workspace.name || workspace.id === workspaceId) continue;
+    const key = foldName(workspace.name);
+    if (key.length < NAME_MIN_CHARS || byName.has(key)) continue; // a library item's name is the item's
+    byName.set(key, { kind: 'ws', id: workspace.id, name: workspace.name, plain: false });
+  }
+  if (!byName.size) return text;
+  // A name as the answer may write it: as it is, or a note's or a file's with its extension.
+  const known = (words) => {
+    const key = foldName(words);
+    if (byName.has(key)) return byName.get(key);
+    const bare = key.replace(/\.(?:md|markdown|txt|pdf|html?)$/, '');
+    return bare !== key && byName.has(bare) ? byName.get(bare) : null;
+  };
+  const done = new Set();
+  const SET_APART = /\*\*([^*\n]+?)\*\*|(?<![*\w])\*([^*\n]+?)\*(?![*\w])|"([^"\n]+)"|“([^”\n]+)”/g;
+  const plainNames = [...byName.entries()].filter(([, one]) => one && one.plain).sort((a, b) => b[0].length - a[0].length);
+  const out = [];
+  let fence = null;
+  for (let line of text.split('\n')) {
+    if (fence) { out.push(line); if (new RegExp(`^ {0,3}${fence[0]}{${fence.length},}\\s*$`).test(line)) fence = null; continue; }
+    const open = line.match(FENCE_RE);
+    if (open) { fence = open[1]; out.push(line); continue; }
+    if (ANSWER_LINE_RE.test(line)) { out.push(line); continue; }
+    // set apart: **Name**, *Name*, "Name"
+    let spans = guarded(line);
+    line = line.replace(SET_APART, (whole, a, b, c, d, at) => {
+      const one = known(a || b || c || d);
+      if (!one || done.has(one.id) || inside(spans, at, at + whole.length)) return whole;
+      if (b && !/\s/.test(b.trim())) return whole; // one word in italics is emphasis more often than a name
+      done.add(one.id);
+      return mentionToken(one.name, one.kind, one.id);
+    });
+    // written plainly: a library item's longer name, as a whole word run
+    const lower = line.toLowerCase().replace(/\s+/g, ' ');
+    const candidates = plainNames.filter(([key, one]) => !done.has(one.id) && lower.includes(key));
+    if (candidates.length) {
+      for (const [key, one] of candidates) {
+        if (done.has(one.id)) continue;
+        spans = guarded(line);
+        const re = new RegExp(`(?<![\\p{L}\\p{N}])${escapeRe(key).replace(/ /g, '\\s+')}(?:\\.(?:md|pdf))?(?![\\p{L}\\p{N}])`, 'iu');
+        const m = re.exec(line);
+        if (!m || inside(spans, m.index, m.index + m[0].length)) continue;
+        done.add(one.id);
+        line = line.slice(0, m.index) + mentionToken(one.name, one.kind, one.id) + line.slice(m.index + m[0].length);
+      }
+    }
+    out.push(line);
+  }
+  return out.join('\n');
+}
+
+module.exports = { checkCitations, linkNames, resolveSource, notCitable, defaultReadText, speakerAt, tidyAround, inkNotes };

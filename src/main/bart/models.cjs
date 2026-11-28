@@ -106,7 +106,20 @@ const DEFAULT_DISCOVER = {
   },
 };
 
-const DEFAULT_MODELS = { ...BART_DEFAULTS, build: DEFAULT_BUILD, brainstorm: DEFAULT_BRAINSTORM, discover: DEFAULT_DISCOVER };
+// Quick capture (2026-11-18; src/main/capture/classify.cjs): the small model that reads what was typed into the capture
+// bar and says whether it is a question to answer or a thing to keep. Hudson: "a Haiku medium or Luna medium agent,
+// depending on their model provider … just add this as another model they can choose in settings under the model
+// section, and just default to claude if they are signed in to both". One step per provider, as @brainstorm's; it runs
+// on the default provider (not on @chat's last pick by hand), or on the other one while that one's CLI cannot run.
+const DEFAULT_CAPTURE = {
+  about: 'The model and effort that read what is typed into the quick capture bar (⌘ twice) and decide whether it is a question to answer or a thought to keep in the daily note. One step per provider and no ladder: it runs on `provider` above, at that provider\'s step here. The models and efforts are the ones listed above for @bart. `/ask` and `/remember` in the bar decide without it; Settings (the gear, top right) changes these.',
+  providers: {
+    anthropic: { model: 'haiku', effort: 'medium' },
+    openai: { model: 'luna', effort: 'medium' },
+  },
+};
+
+const DEFAULT_MODELS = { ...BART_DEFAULTS, build: DEFAULT_BUILD, brainstorm: DEFAULT_BRAINSTORM, discover: DEFAULT_DISCOVER, capture: DEFAULT_CAPTURE };
 
 /** `defaults` with some models' ids replaced: { openai: { sol: 'gpt-6-sol' } }. */
 function withIds(defaults, ids) {
@@ -187,6 +200,8 @@ const PAST_DEFAULT_MODELS = [
   { ...BART_1006, build: DEFAULT_BUILD, discover: DEFAULT_DISCOVER },
   // 2026-10-06 to 2026-10-12: @brainstorm back in the file, for Settings; @bart without Haiku or low effort.
   { ...BART_1006, build: DEFAULT_BUILD, brainstorm: DEFAULT_BRAINSTORM, discover: DEFAULT_DISCOVER },
+  // 2026-10-12 to 2026-11-18: Haiku and low effort; before quick capture's step.
+  { ...BART_DEFAULTS, build: DEFAULT_BUILD, brainstorm: DEFAULT_BRAINSTORM, discover: DEFAULT_DISCOVER },
 ];
 
 const isObject = (value) => !!value && typeof value === 'object' && !Array.isArray(value);
@@ -272,6 +287,23 @@ function normalizeBrainstorm(value, providers) {
 }
 
 /**
+ * Quick capture's block (2026-11-18): per provider one step, one of that provider's @bart models and efforts, else the
+ * default, else the provider's first model at its lowest effort.
+ */
+function normalizeCapture(value, providers) {
+  const given = isObject(value) ? value : {};
+  const out = {};
+  for (const [key, entry] of Object.entries(providers)) {
+    const from = isObject(given.providers) ? given.providers[key] : null;
+    const wanted = isObject(from) ? { model: String(from.model || '').toLowerCase(), effort: effortOf(from.effort) } : null;
+    const usable = (step) => !!step && !!entry.models[step.model] && entry.efforts.includes(step.effort);
+    const step = [wanted, DEFAULT_CAPTURE.providers[key]].find(usable) || { model: Object.keys(entry.models)[0], effort: entry.efforts[0] };
+    out[key] = { model: step.model, effort: step.effort };
+  }
+  return { about: typeof given.about === 'string' ? given.about : DEFAULT_CAPTURE.about, providers: out };
+}
+
+/**
  * The file as the app reads it, for carryDefaults to write: an @discover provider still in the one-step shape, or holding
  * the step left of it beside levels the new defaults brought, as its three levels (discoverLevels). Nothing else changes.
  */
@@ -314,7 +346,7 @@ function normalizeModels(value) {
       ladder: ladder.length ? ladder : fallback.ladder.filter((step) => held[step.model]).length ? fallback.ladder.filter((step) => held[step.model]) : [{ model: Object.keys(held)[0], effort: 'medium' }],
     };
   }
-  return { about: typeof given.about === 'string' ? given.about : DEFAULT_MODELS.about, provider: providers[given.provider] ? given.provider : DEFAULT_MODELS.provider, providers, build: normalizeBuild(given.build), brainstorm: normalizeBrainstorm(given.brainstorm, providers), discover: normalizeDiscover(given.discover, providers) };
+  return { about: typeof given.about === 'string' ? given.about : DEFAULT_MODELS.about, provider: providers[given.provider] ? given.provider : DEFAULT_MODELS.provider, providers, build: normalizeBuild(given.build), brainstorm: normalizeBrainstorm(given.brainstorm, providers), discover: normalizeDiscover(given.discover, providers), capture: normalizeCapture(given.capture, providers) };
 }
 
 /**
@@ -373,4 +405,4 @@ function loadModels(homeRoot, { only } = {}) {
   return only ? onlyProviders(models, only) : models;
 }
 
-module.exports = { MODELS_FILE, EFFORTS, MODES, DEFAULT_MODELS, DEFAULT_BUILD, DEFAULT_BRAINSTORM, DEFAULT_DISCOVER, PAST_DEFAULT_MODELS, normalizeModels, normalizeBuild, normalizeBrainstorm, normalizeDiscover, withFirstStep, fileShape, buildChoices, resolveBuildChoice, onlyProviders, preferUsable, startingAt, loadModels, effortOf, modelOf, readFlags, readQuestion, readBrainstorm, readDiscover, withChoice };
+module.exports = { MODELS_FILE, EFFORTS, MODES, DEFAULT_MODELS, DEFAULT_BUILD, DEFAULT_BRAINSTORM, DEFAULT_DISCOVER, DEFAULT_CAPTURE, PAST_DEFAULT_MODELS, normalizeModels, normalizeBuild, normalizeBrainstorm, normalizeDiscover, normalizeCapture, withFirstStep, fileShape, buildChoices, resolveBuildChoice, onlyProviders, preferUsable, startingAt, loadModels, effortOf, modelOf, readFlags, readQuestion, readBrainstorm, readDiscover, withChoice };

@@ -506,9 +506,10 @@ function withoutCopiedFoot(text) {
 /** Whether a reply's citations are checked: Chat's own answers, a highlight's included; not a Build's, Brainstorm's, Discover's or Create's. */
 const citesChecked = (agent, routed) => agent === 'bart' && !(routed && routed.build);
 
-async function citedBody(ctx, { agent, routed, body, projectId, workspaceId, prior, question, log, logId, context = null, events = [] }) {
+async function citedBody(ctx, { agent, routed, body, projectId, workspaceId, prior, question, log, logId, context = null, events = [], spaces = null }) {
   if (!citesChecked(agent, routed)) return body;
-  const thread = { dataRoot: ctx.dataRoot, projectId, workspaceId, currentThread: [...(prior || []), { question }] };
+  // `spaces`: every project's documents, for a question asked outside every project (./context.cjs buildLibraryContext).
+  const thread = { dataRoot: ctx.dataRoot, projectId, workspaceId, currentThread: [...(prior || []), { question }], ...(spaces ? { workspaces: spaces } : {}) };
   let checked;
   try {
     const library = await ctx.libraryDb.list();
@@ -817,11 +818,16 @@ function createBart({ readModels, environment = process.env, runDirectory = path
    * web page in front's tab, asked for its selection and picture as they are now. `overleaf` (MATH-65): the window's
    * Overleaf tabs (overleaf/stage.cjs forTurn), for <stage source="overleaf"> and <overleaf_tabs>.
    */
-  async function ask(ctx, projectId, { askId, ref, workspaceId, text, turns, choice, agent = 'bart', highlight = null, stage = null, live = null, overleaf = null, routed: routedInput = null, place = null, steer = null }, { onProgress } = {}) {
-    const models = highlight ? forAnnotation(readModels()) : readModels(); // from an annotation: Sonnet high or its counterpart, whatever was last picked in a document
+  async function ask(ctx, projectId, { askId, ref, workspaceId, text, turns, choice, agent = 'bart', highlight = null, stage = null, live = null, overleaf = null, routed: routedInput = null, place = null, steer = null, fixedStart = false, found = null }, { onProgress } = {}) {
+    // From an annotation, or from the quick capture bar (`fixedStart`, 2026-11-18: "just call Bart sonnet high or the
+    // equivalent for GPT"): Sonnet high or its counterpart, whatever was last picked in a document.
+    // No `projectId` (2026-11-21, the bar's): asked outside every project, of the whole library (./context.cjs
+    // buildLibraryContext); `found`: the library ids its words were found in, which a list too long to send keeps first.
+    const models = highlight || fixedStart ? forAnnotation(readModels()) : readModels();
     const bart = agent === 'bart', create = agent === 'create', routed = routedOf(routedInput);
+    if (!projectId && agent !== 'bart') throw new BartError('failed', 'Only Chat answers a question asked outside a project.');
     // The context first: @brainstorm's path is read against the library it shows (turnPlan).
-    const context = await buildContext(ctx, projectId, { ref, workspaceId, askId, agent, highlight, stage, live, overleaf });
+    const context = await buildContext(ctx, projectId, { ref, workspaceId, askId, agent, highlight, stage, live, overleaf, question: text, first: found });
     const plan = turnPlan({ agent, text, turns, choice: bart || create || agent === 'brainstorm' || agent === 'discover' ? choice : null, entries: context.entries, welcome: welcomeHere(ctx, projectId, agent, ref, workspaceId) }, models);
     const { question, provider, steps, pinned, prior, asked, shown, extra, mode } = plan;
     if (!question && (bart || create)) throw new BartError('failed', create ? 'There is nothing on the line to make.' : 'There is no question on the line.');
@@ -852,7 +858,7 @@ function createBart({ readModels, environment = process.env, runDirectory = path
       // The Welcome walkthrough's stage card, or its result: written here, no model runs.
       if (plan.written != null) return resultReply(plan);
       const sent = await withImagePaths(ctx, projectId, asked);
-      const cwd = path.join(runDirectory, projectId);
+      const cwd = path.join(runDirectory, projectId || 'library');
       fs.mkdirSync(cwd, { recursive: true, mode: 0o700 });
       const stem = path.join(cwd, `ask-${randomUUID()}`);
       const controller = new AbortController();
@@ -927,7 +933,7 @@ function createBart({ readModels, environment = process.env, runDirectory = path
         // The Welcome walkthrough's cards always read the same (welcomeReply).
         const named = taken(agent, plan, out.text);
         // With nothing kept (a Build's request, refused), the line on what it was making is not said.
-        const body = made ? createdBody(createdSentence(made.files.length ? createdLine((await line) || requestSentence(question)) : '', out.text, question), made, logId) : plan.welcome ? cardBody(welcomeReply(out.text, plan.stage)).body : await citedBody(ctx, { agent, routed, body: replyBody(agent, named.text), projectId, workspaceId, prior, question: text, log, logId, context, events });
+        const body = made ? createdBody(createdSentence(made.files.length ? createdLine((await line) || requestSentence(question)) : '', out.text, question), made, logId) : plan.welcome ? cardBody(welcomeReply(out.text, plan.stage)).body : await citedBody(ctx, { agent, routed, body: replyBody(agent, named.text), projectId, workspaceId, prior, question: text, log, logId, context, events, spaces: context.spaces });
         // Kept under what the document will say once this answer is in it: the next follow-up is found by that.
         if (out.session && store) store.keep(threadKey(projectId, ref, [...prior, cleanTurn({ question: text, answer: answerText(body) })]), { provider, session: out.session, projectId, workspaceId });
         return { lines: replyLines(body, meta, { model: !QUIET.has(agent), agent }), meta, ...handedBack(named) };
@@ -1144,9 +1150,10 @@ function createFakeBart({ readModels, delayMs = 1200, threads = createThreads(),
   const log = logTo(runLog);
   const router = createFakeRouter({ runLog });
   return {
-    async ask(ctx, projectId, { askId, ref, workspaceId, text, turns, choice, agent = 'bart', highlight = null, stage = null, live = null, overleaf = null, routed: routedInput = null, place = null, steer = null }, { onProgress } = {}) {
-      const models = highlight ? forAnnotation(readModels()) : readModels(), routed = routedOf(routedInput);
-      const context = await buildContext(ctx, projectId, { ref, workspaceId, askId, agent, highlight, stage, live, overleaf });
+    async ask(ctx, projectId, { askId, ref, workspaceId, text, turns, choice, agent = 'bart', highlight = null, stage = null, live = null, overleaf = null, routed: routedInput = null, place = null, steer = null, fixedStart = false, found = null }, { onProgress } = {}) {
+      const models = highlight || fixedStart ? forAnnotation(readModels()) : readModels(), routed = routedOf(routedInput);
+      if (!projectId && agent !== 'bart') throw new BartError('failed', 'Only Chat answers a question asked outside a project.');
+      const context = await buildContext(ctx, projectId, { ref, workspaceId, askId, agent, highlight, stage, live, overleaf, question: text, first: found });
       const plan = turnPlan({ agent, text, turns, choice: ['bart', 'create', 'brainstorm', 'discover'].includes(agent) ? choice : null, entries: context.entries, welcome: welcomeHere(ctx, projectId, agent, ref, workspaceId) }, models);
       const { brainstorm, question, provider, steps, pinned, prior } = plan, discover = agent === 'discover', create = agent === 'create';
       if (pinned && question && agent === 'bart') remember(onPicked, steps[0]);
@@ -1206,7 +1213,7 @@ function createFakeBart({ readModels, delayMs = 1200, threads = createThreads(),
         if (made) { meta.created = made.files.map(createdRow); log((runs) => runs.amend(logId, { created: meta.created, skipped: made.skipped })); }
         if (made) await saveAllCreated(ctx, projectId, workspaceId, logId, made.files, { inspectPdf, onAdded }); // and saved (2026-10-15)
         const named = taken(agent, plan, out.text);
-        const body = made ? createdBody(createdSentence(made.files.length ? createdLine(line || requestSentence(question)) : '', out.text, question), made, logId) : plan.welcome ? cardBody(welcomeReply(out.text, plan.stage)).body : await citedBody(ctx, { agent, routed, body: replyBody(agent, named.text), projectId, workspaceId, prior, question: text, log, logId });
+        const body = made ? createdBody(createdSentence(made.files.length ? createdLine(line || requestSentence(question)) : '', out.text, question), made, logId) : plan.welcome ? cardBody(welcomeReply(out.text, plan.stage)).body : await citedBody(ctx, { agent, routed, body: replyBody(agent, named.text), projectId, workspaceId, prior, question: text, log, logId, spaces: context.spaces });
         if (store) store.keep(threadKey(projectId, ref, [...prior, cleanTurn({ question: text, answer: answerText(body) })]), { provider, session: out.session, projectId, workspaceId });
         const result = { lines: replyLines(body, meta, { model: !QUIET.has(agent), agent }), meta, ...handedBack(named) };
         ended('done', result);
