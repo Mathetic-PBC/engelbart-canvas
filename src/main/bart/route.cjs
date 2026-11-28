@@ -100,8 +100,12 @@ function parseReply(raw) {
  * discover (2026-10-13) has its search in a research box already: a reply is chat's, a new search only when the reply
  * picks discover at least 0.8 sure, and any other pick as a line with no conversation is.
  */
-function decide(parsed, current = null) {
+function decide(given, current = null) {
   const now = currentOf(current);
+  // Bart never hands a line to Brainstorm (2026-11-27, Hudson: "@brainstorm should still be there but the routing is
+  // annoying"): a Brainstorm pick goes to Chat, as sure as it was, unless the conversation is already with Brainstorm
+  // (one started with @brainstorm, whose replies come here from its card's field), which it stays with as before.
+  const parsed = given && given.agent === 'brainstorm' && now !== 'brainstorm' ? { agent: 'chat', sure: given.sure } : given;
   if (now === 'discover') return parsed && parsed.agent === 'discover' ? (parsed.sure >= SURE_TO_SWITCH ? parsed : { agent: 'chat', sure: parsed.sure }) : decide(parsed);
   if (now) return parsed && parsed.agent !== now && parsed.sure >= SURE_TO_SWITCH ? parsed : { agent: now, sure: parsed ? parsed.sure : 0 };
   if (!parsed) return { agent: 'chat', sure: 0 };

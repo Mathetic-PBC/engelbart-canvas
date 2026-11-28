@@ -76,11 +76,11 @@ test('migration: an answered or pending @bart question becomes @chat; a Build re
 
 /* ------------------------------------------------------------------- rules */
 
-test('routeByRule: empty → brainstorm, --build → Build, a level → discover; a model flag settles nothing (2026-10-16); a thread above settles nothing: the model', async () => {
+test('routeByRule: empty → chat (Brainstorm until 2026-11-27), --build → Build, a level → discover; a model flag settles nothing (2026-10-16); a thread above settles nothing: the model', async () => {
   const { routeByRule } = await loadRoute();
   const models = DEFAULTS;
-  assert.deepEqual(routeByRule('', {}), { agent: 'brainstorm', rule: 'empty' });
-  assert.deepEqual(routeByRule('  ', {}), { agent: 'brainstorm', rule: 'empty' });
+  assert.deepEqual(routeByRule('', {}), { agent: 'chat', rule: 'empty' });
+  assert.deepEqual(routeByRule('  ', {}), { agent: 'chat', rule: 'empty' });
   assert.deepEqual(routeByRule('--build add a comment', {}), { agent: 'build', rule: '--build' });
   assert.deepEqual(routeByRule('tutors --deep', {}), { agent: 'discover', rule: 'level' });
   assert.deepEqual(routeByRule('--quick tutors', {}), { agent: 'discover', rule: 'level' });
@@ -216,8 +216,8 @@ test('route.cjs: valid JSON is the pick; Haiku at low effort on Claude Code, Lun
   assert.equal(seen.timeout, 20000);
   assert.match(seen.prompt, /You are Bart, the router/);
   const codex = {};
-  const viaCodex = await router('{"agent":"brainstorm","sure":0.9}', { seen: codex, models: { ...DEFAULTS, provider: 'openai' } }).route(LINE);
-  assert.deepEqual([viaCodex.agent, viaCodex.model.name, viaCodex.model.effort], ['brainstorm', 'Luna', 'low']);
+  const viaCodex = await router('{"agent":"discover","sure":0.9}', { seen: codex, models: { ...DEFAULTS, provider: 'openai' } }).route(LINE);
+  assert.deepEqual([viaCodex.agent, viaCodex.model.name, viaCodex.model.effort], ['discover', 'Luna', 'low']);
   assert.ok(codex.command.includes('codex') && codex.command.includes('model_reasoning_effort="low"') && codex.command.includes('-s read-only'));
 });
 
@@ -1008,12 +1008,12 @@ test('a follow-up Bart is less than 0.8 sure wants another agent stays with the 
   assert.deepEqual(route.decide({ agent: 'chat', sure: 0.75 }, 'discover'), { agent: 'chat', sure: 0.75 });
   assert.deepEqual(route.decide({ agent: 'discover', sure: 0.75 }, 'discover'), { agent: 'chat', sure: 0.75 }, 'not sure enough it wants a new search');
   assert.deepEqual(route.decide({ agent: 'discover', sure: 0.85 }, 'discover'), { agent: 'discover', sure: 0.85 });
-  assert.deepEqual(route.decide({ agent: 'brainstorm', sure: 0.7 }, 'discover'), { agent: 'brainstorm', sure: 0.7 }, 'another agent as for a line with no conversation');
+  assert.deepEqual(route.decide({ agent: 'create', sure: 0.7 }, 'discover'), { agent: 'create', sure: 0.7 }, 'another agent as for a line with no conversation');
   assert.deepEqual(route.decide(null, 'discover'), { agent: 'chat', sure: 0 });
   assert.match(require('../src/main/bart/route-system-prompt.cjs').ROUTE_SYSTEM_PROMPT, /After Discover: "what do you think these findings mean for us\?" → Chat/i);
   assert.deepEqual(route.decide(null, 'brainstorm'), { agent: 'brainstorm', sure: 0 }, 'an unread reply leaves it there');
   assert.deepEqual(route.decide({ agent: 'build', sure: 0.7 }, 'chat'), { agent: 'chat', sure: 0.7 });
-  assert.deepEqual(route.decide({ agent: 'brainstorm', sure: 0.7 }), { agent: 'brainstorm', sure: 0.7 }, 'a line starting a conversation: 0.6 as before');
+  assert.deepEqual(route.decide({ agent: 'discover', sure: 0.7 }), { agent: 'discover', sure: 0.7 }, 'a line starting a conversation: 0.6 as before');
   // Through the router: `current` is given the model as <current>, and a timeout leaves the line where it was.
   const seen = {};
   const stays = await router('{"agent":"chat","sure":0.7}', { seen }).route({ ...LINE, current: 'brainstorm' });
@@ -1333,4 +1333,18 @@ test('routeInputs: a Build card under its --build line, titled or not, is no ans
     const got = routeInputs(lines, lines.length - 1);
     assert.deepEqual([got.specAbove, got.spec, got.current], [true, 'Add Haiku 5.5 to models.cjs.', null], head.length ? 'titled' : 'untitled');
   }
+});
+
+test('Bart never hands a line to Brainstorm (2026-11-27): a Brainstorm pick is Chat\'s, unless the conversation is already with Brainstorm', async () => {
+  assert.deepEqual(route.decide({ agent: 'brainstorm', sure: 0.95 }), { agent: 'chat', sure: 0.95 }, 'a new line');
+  assert.deepEqual(route.decide({ agent: 'brainstorm', sure: 0.95 }, 'chat'), { agent: 'chat', sure: 0.95 }, 'no switch from Chat');
+  assert.deepEqual(route.decide({ agent: 'brainstorm', sure: 0.95 }, 'discover'), { agent: 'chat', sure: 0.95 }, 'no switch from Discover');
+  assert.deepEqual(route.decide({ agent: 'brainstorm', sure: 0.5 }, 'brainstorm'), { agent: 'brainstorm', sure: 0.5 }, 'a conversation begun with @brainstorm goes on with it');
+  assert.deepEqual(route.decide({ agent: 'chat', sure: 0.9 }, 'brainstorm'), { agent: 'chat', sure: 0.9 }, 'and can still leave it');
+  const got = await router('{"agent":"brainstorm","sure":0.9}', { seen: {} }).route(LINE);
+  assert.deepEqual([got.agent, got.by], ['chat', 'model']);
+  const fake = route.createFakeRouter();
+  assert.equal((await fake.route({ ...LINE, text: 'help me think this through' })).agent, 'chat', 'the fake router too');
+  const { routeByRule } = await loadRoute();
+  assert.notEqual((routeByRule('', {}) || {}).agent, 'brainstorm', 'no rule picks it');
 });

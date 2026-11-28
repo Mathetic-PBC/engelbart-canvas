@@ -32,7 +32,8 @@ export function questionLine(text, max = QUESTION_CHARS) {
  * file, when loaded; `current`: the agent the thread a follow-up goes on with is with (routeInputs). → { agent: 'chat' |
  * 'brainstorm' | 'discover' | 'build', rule } | null. `asking`: the line answers Discover while it settles what to
  * research (routeInputs). `models` and `current` are no longer read (2026-10-16), kept for the callers. In order:
- *   an empty line → brainstorm; --build → Build; --quick, --standard or --deep → discover; an answer to Discover's
+ *   an empty line → chat (it was Brainstorm until 2026-11-27, when Bart stopped handing lines to Brainstorm; the editor
+ *   no longer asks an empty `@bart` line at all, DocEditor askInline); --build → Build; --quick, --standard or --deep → discover; an answer to Discover's
  *   question → discover (2026-10-14: its conversation is not over until it searches, so its replies are not routed away
  *   to Chat). A model or effort flag settles nothing (2026-10-16, David: "@bart --sonnet --medium I want to find an
  *   excerpt from a religious text" went to Chat by rule): it picks the model and effort of whichever agent answers, and
@@ -42,7 +43,7 @@ export function questionLine(text, max = QUESTION_CHARS) {
  */
 export function routeByRule(text, { models = null, current = null, asking = false } = {}) {
   const said = String(text || '');
-  if (!said.trim()) return { agent: 'brainstorm', rule: 'empty' };
+  if (!said.trim()) return { agent: 'chat', rule: 'empty' };
   if (readBuildFlag(said).build) return { agent: 'build', rule: '--build' };
   if (LEVEL_RE.test(said)) return { agent: 'discover', rule: 'level' };
   if (asking) return { agent: 'discover', rule: 'answering Discover' };

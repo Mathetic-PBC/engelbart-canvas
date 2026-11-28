@@ -4224,7 +4224,8 @@ export default class DocEditor extends React.Component {
     if (this.editing && this.editing.q === i) { this.commitEdit(); return; } // an edited question is asked again, not under its answer
     const ls = this.lines(), p = parseLine(ls[i] || ''), agent = agentOf(p);
     if (p.type !== 'bart' || (!p.text.trim() && !oneModel(agent)) || !this.props.onAsk || this.lockedAt(ls, i)) return;
-    if (agent === 'router') { this.routeLine(i); return; }
+    // An empty `@bart` line asks nothing (2026-11-27): it started Brainstorm, and Bart no longer hands lines to Brainstorm.
+    if (agent === 'router') { if (p.text.trim()) this.routeLine(i); return; }
     // A line typed right under a card's last answer (2026-10-13) starts a conversation of its own: an empty line goes in
     // above it, in the same change. The card's reply field adds follow-ups (sendFollow).
     const gap = this.underCard(ls, i), at = gap ? i + 1 : i, gapped = gap ? [...ls.slice(0, i), '', ...ls.slice(i)] : ls;
