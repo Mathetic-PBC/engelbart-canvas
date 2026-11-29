@@ -291,3 +291,39 @@ test('Copy reads a Build\'s line as what its card says, not as an id (2026-09-25
   const out = await expandDoc(ctx, project.id, { kind: 'workspace', workspaceId: workspace.id });
   assert.equal(out.body, 'Do it.\nBuild "Plan" (review)\nbuild> abcdefabcd', 'a Build this project does not hold stays as written');
 });
+
+test('a file an @create answer kept (`@[name](made:<askId>/<path>)`) is where it is, not a missing file of a garbled name (2026-11-28)', async () => {
+  const kept = { 'ask-1\nchart (v2).html': { path: '/p/.created/ask-1/chart (v2).html', type: 'html', exists: true } };
+  const source = { ...sourceOf([]), made: (askId, rel) => kept[`${askId}\n${rel}`] || { path: `/p/.created/${askId}/${rel}`, type: 'data', exists: false } };
+  const seen = new Set();
+  const result = await expand('bart> @[chart (v2).html](made:ask-1/chart%20%28v2%29.html)\nagain @[chart (v2).html](made:ask-1/chart%20%28v2%29.html)\nbart> @[cards.json](made:ask-2/cards.json)', source, seen);
+  assert.equal(result.text, [
+    'bart> @[chart (v2).html](made:ask-1/chart%20%28v2%29.html)',
+    '',
+    '<file name="chart (v2).html" type="html" path="/p/.created/ask-1/chart (v2).html" />',
+    '',
+    'again @[chart (v2).html](made:ask-1/chart%20%28v2%29.html)',
+    'bart> @[cards.json](made:ask-2/cards.json)',
+    '',
+    '<file name="cards.json" path="/p/.created/ask-2/cards.json" missing="true" />',
+  ].join('\n'));
+  assert.deepEqual({ files: result.files, missing: result.missing }, { files: 1, missing: 1 });
+  assert.ok(seen.has('made:ask-1/chart (v2).html'), 'each kept file once, by its run and path');
+});
+
+test('expandDoc: Copy of a note that mentions a note holding @create rows counts the kept files as files (2026-11-28 "Copied · 3 files · 7 missing")', async () => {
+  const { createdDir, madeMention } = require('../src/main/bart/create.cjs');
+  const made = await projects.createProject(ctx, 'Made files');
+  const dir = createdDir(ctx, made.id, 'mx0o4dsy-pdidrfy9');
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, 'outline.html'), '<p>outline</p>');
+  fs.writeFileSync(path.join(dir, 'cards.json'), '[]');
+  const inner = await projects.createNote(ctx, made.id, { name: 'Inner', text: `Cards:\nbart> ${madeMention('mx0o4dsy-pdidrfy9', { name: 'cards.json', rel: 'cards.json' })}\nbart> ${madeMention('gone-run', { name: 'gone.html', rel: 'gone.html' })}` });
+  const outer = await projects.createNote(ctx, made.id, { name: 'Outer', text: `bart+> ${madeMention('mx0o4dsy-pdidrfy9', { name: 'outline.html', rel: 'outline.html' })}\nSee @[Inner](lib:${inner.id}).` });
+  const result = await expandDoc(ctx, made.id, { kind: 'note', id: outer.id });
+  assert.ok(result.text.includes(`<file name="outline.html" type="html" path="${path.join(dir, 'outline.html')}" />`), result.text);
+  assert.ok(result.text.includes(`<file name="cards.json" type="json" path="${path.join(dir, 'cards.json')}" />`), result.text);
+  assert.ok(result.text.includes('<file name="gone.html" path="') && result.text.includes('gone-run/gone.html" missing="true" />'), result.text);
+  assert.ok(!/made:[^"]*" missing/.test(result.text) && !result.text.includes('name="outline.html](made:'), 'no mention read as a name');
+  assert.deepEqual({ files: result.files, missing: result.missing }, { files: 3, missing: 1 }, 'Inner, and the two kept files that are there; the run that is gone is missing');
+});
