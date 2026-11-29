@@ -119,6 +119,41 @@ test('notes: schema, insert, rename updates path and last_edited', async () => {
   assert.equal((await reopened.list())[0].name, 'Better');
 });
 
+// 2026-11-29: a notes database idle for NOTES_IDLE_MS is closed (its ~150 MB of WebAssembly memory goes back) and the
+// handles already given out open it again at their next query; a close for any other reason stays final for them.
+test('notes: closed when idle, opened again by the handles already given out', async () => {
+  const projectDir = path.join(root, 'Idle project');
+  fs.mkdirSync(projectDir);
+  const notes = await db.openNotesDb(projectDir);
+  const id = randomUUID();
+  await notes.insert({ id, name: 'Kept', path: 'Kept.md', goal_id: null, topic_id: null });
+  fs.mkdirSync(path.join(root, 'idle-library'));
+  const library = await db.openLibraryDb(path.join(root, 'idle-library'));
+  await library.insert({ id: randomUUID(), name: 'Site', type: 'website', url: 'https://example.com' });
+
+  assert.equal(await db.closeIdleNotes(Date.now()), 0, 'a database just used is not idle');
+  const later = Date.now() + db.NOTES_IDLE_MS + 1000;
+  assert.ok(await db.closeIdleNotes(later) >= 1, 'the idle notes database is closed');
+  assert.equal(await db.closeIdleNotes(later), 0, 'and closed once');
+  assert.equal((await library.list()).length, 1, 'the library database is never closed for idleness');
+
+  // the handle held from before opens it again, with what was written
+  assert.deepEqual((await notes.list()).map((note) => note.name), ['Kept']);
+  await notes.rename(id, 'Renamed', 'Renamed.md');
+  assert.equal((await (await db.openNotesDb(projectDir)).get(id)).name, 'Renamed');
+
+  // a query while an idle close is under way waits for it and opens the database again
+  const shutting = db.closeIdleNotes(Date.now() + 2 * db.NOTES_IDLE_MS);
+  const during = notes.get(id);
+  await shutting;
+  assert.equal((await during).name, 'Renamed');
+
+  // closed by a project rename or delete: final for the handle, as before
+  assert.equal(await db.closeDb(notes.dir), true);
+  await assert.rejects(() => notes.list(), /closed/);
+  assert.equal((await (await db.openNotesDb(projectDir)).list()).length, 1, 'opened anew by name it is all there');
+});
+
 // The library table as it stood on 2026-09-21, before `type` became the format and the rest moved to `tags`.
 const OLD_LIBRARY_SCHEMA = `
 create table if not exists library (

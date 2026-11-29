@@ -339,7 +339,7 @@ function createCapture({ context, projects, library, search, changeDoc, addLink,
   // Where an agent that works in a project works when it is asked from the bar: the project and the project in it that the
   // window used last shows, else the project edited last and the first in it.
   async function workPlace(ctx) {
-    const firstIn = async (projectId) => { try { const top = (await projects.loadProject(ctx, projectId)).workspaces[0]; return top ? top.id : null; } catch { return null; } };
+    const firstIn = async (projectId) => { try { const top = projects.projectWorkspaces(ctx, projectId)[0]; return top ? top.id : null; } catch { return null; } };
     const here = placeNow();
     if (here && here.projectId) {
       try {
@@ -547,7 +547,7 @@ function createCapture({ context, projects, library, search, changeDoc, addLink,
     const out = [];
     for (const project of await projects.listProjects(ctx)) {
       let inside = [];
-      try { inside = walk(project.id, (await projects.loadProject(ctx, project.id)).workspaces); } catch { inside = []; }
+      try { inside = walk(project.id, projects.projectWorkspaces(ctx, project.id)); } catch { inside = []; }
       out.push({ id: project.id, projectId: project.id, workspaceId: null, name: project.name, children: inside });
     }
     return out;

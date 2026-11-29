@@ -205,6 +205,15 @@ alter table post_its add column if not exists deleted timestamptz;
 `;
 
 const instances = new Map();
+// Closing notes databases nobody is using (2026-11-29). Each open PGlite holds its own Postgres in WebAssembly memory,
+// ~150 MB that is never given back while it is open (128 MB is the module's least), and every project's notes.pglite
+// opened since launch stayed open: 15 projects held ~2.4 GB of the main process. A project's notes database now closes
+// after NOTES_IDLE_MS without a query and opens again (~40 ms) at its next one; the library database stays open.
+const NOTES_IDLE_MS = 10 * 60 * 1000;
+const closing = new Map(); // dir → the close in flight, which an open of the same dir waits for
+const notesUse = new Map(); // notes dir → { busy, last }: queries running, when the last one ended
+const idleClosed = new Set(); // notes dirs closed for idleness, which their handles may open again
+let idleSweep = null;
 
 function plain(row) {
   if (!row) return null;
@@ -292,6 +301,12 @@ async function typedTheOldWay(db) {
 async function openRaw(dir, schema, { setAsideIf } = {}) {
   const key = path.resolve(dir);
   if (instances.has(key)) return instances.get(key);
+  if (closing.has(key)) {
+    // never two Postgres instances on one directory: the one shutting down finishes writing first
+    try { await closing.get(key); } catch { /* the close failed; open anew */ }
+    if (instances.has(key)) return instances.get(key);
+  }
+  idleClosed.delete(key);
   const opening = (async () => {
     let db = new PGlite(key);
     await db.waitReady;
@@ -315,18 +330,67 @@ async function openRaw(dir, schema, { setAsideIf } = {}) {
   }
 }
 
-async function closeDb(dir) {
-  const key = path.resolve(dir);
+// `idle`: closed for idleness, so the notes handles of that dir open it again at their next query. Any other close
+// (a project renamed, moved or deleted, the app quitting) is final for the handles already given out, as it always was.
+async function shut(key, { idle = false } = {}) {
+  if (idle) idleClosed.add(key); else idleClosed.delete(key);
   const opening = instances.get(key);
   if (!opening) return false;
   instances.delete(key);
-  const db = await opening;
-  await db.close();
+  const done = (async () => { const db = await opening; await db.close(); })();
+  closing.set(key, done);
+  try {
+    await done;
+  } finally {
+    if (closing.get(key) === done) closing.delete(key);
+  }
   return true;
+}
+
+async function closeDb(dir) {
+  return shut(path.resolve(dir));
 }
 
 async function closeAll() {
   await Promise.all([...instances.keys()].map((key) => closeDb(key)));
+  await Promise.all([...closing.values()].map((done) => done.catch(() => {})));
+  idleClosed.clear();
+}
+
+/** Closes the notes databases idle for NOTES_IDLE_MS (no query running, none ended since). → how many it closed. */
+async function closeIdleNotes(now = Date.now()) {
+  const idle = [...notesUse].filter(([key, use]) => use.busy === 0 && now - use.last >= NOTES_IDLE_MS && instances.has(key)).map(([key]) => key);
+  const closed = await Promise.all(idle.map((key) => shut(key, { idle: true }).catch(() => false)));
+  return closed.filter(Boolean).length;
+}
+
+function useOf(key) {
+  if (!notesUse.has(key)) notesUse.set(key, { busy: 0, last: Date.now() });
+  if (!idleSweep) {
+    idleSweep = setInterval(() => { void closeIdleNotes(); }, 60 * 1000);
+    if (idleSweep.unref) idleSweep.unref();
+  }
+  return notesUse.get(key);
+}
+
+// What the notes queries run on: the dir's open database, opened again if it was closed for idleness. A handle whose
+// database was closed any other way fails as it did when it held the database itself.
+function notesHandle(dir) {
+  const key = path.resolve(dir);
+  return {
+    async query(sql, params) {
+      const use = useOf(key);
+      use.busy += 1;
+      try {
+        const opening = instances.get(key) || (idleClosed.has(key) ? openRaw(key, NOTES_SCHEMA) : null);
+        if (!opening) throw new Error('PGlite is closed');
+        return await (await opening).query(sql, params);
+      } finally {
+        use.busy -= 1;
+        use.last = Date.now();
+      }
+    },
+  };
 }
 
 // The most characters a library row's name holds (2026-11-21, Hudson: "get rid of this limit when saving pages"; it was
@@ -724,7 +788,9 @@ function counted(api) {
 
 async function openNotesDb(projectDir) {
   const dir = path.join(projectDir, 'notes.pglite');
-  const db = await openRaw(dir, NOTES_SCHEMA);
+  await openRaw(dir, NOTES_SCHEMA);
+  useOf(path.resolve(dir)).last = Date.now();
+  const db = notesHandle(dir);
   return {
     dir,
     postIts: {
@@ -811,4 +877,4 @@ function postItValues(row) {
   return values;
 }
 
-module.exports = { LIBRARY_TYPES, LIBRARY_TAGS, ITEM_SOURCES, ITEM_CATEGORIES, NAME_MOST, openLibraryDb, openNotesDb, closeDb, closeAll };
+module.exports = { LIBRARY_TYPES, LIBRARY_TAGS, ITEM_SOURCES, ITEM_CATEGORIES, NAME_MOST, NOTES_IDLE_MS, openLibraryDb, openNotesDb, closeDb, closeAll, closeIdleNotes };

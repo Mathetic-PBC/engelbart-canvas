@@ -1662,6 +1662,12 @@ async function loadProject(ctx, projectId) {
   return { project: publicProject(project), workspaces: workspaceTree(project.dir), notes, trash: trashedWorkspaces(ctx, projectId) };
 }
 
+// A project's documents alone, as loadProject gives them, read from its folder without opening its notes.pglite (2026-11-29):
+// the capture bar asked loadProject of every project for this and so held every project's database open (~150 MB each).
+function projectWorkspaces(ctx, projectId) {
+  return workspaceTree(findProject(ctx, projectId).dir);
+}
+
 module.exports = {
   MAX_NESTING,
   projectPageBlock,
@@ -1691,6 +1697,7 @@ module.exports = {
   purgeProject,
   restoreProject,
   loadProject,
+  projectWorkspaces,
   createWorkspace,
   renameWorkspace,
   moveWorkspace,
