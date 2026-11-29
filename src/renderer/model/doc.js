@@ -473,8 +473,13 @@ export const replyLine = (text, folded) => `bart${folded ? '+' : ''}> ${text}`;
 export const isMarked = (type) => type === 'todo' || type === 'list';
 /** A paragraph set in from the left (parseLine): `p.depth` steps, its text without them. */
 export const isInset = (p) => !!p && p.type === 'p' && p.depth > 0;
-/** A paragraph `depth` steps in (none: the text itself). */
-export const insetLine = (depth, text) => `${'  '.repeat(Math.max(0, Math.min(8, depth || 0)))}${text}`;
+/**
+ * A paragraph `depth` steps in (none: the text itself). Text that asks (`@bart`, `@chat`, `@brainstorm` and the rest
+ * BART_RE reads) is never set in (2026-11-28, Hudson: "Bart should not auto-indent, or if I type Bart, it should like
+ * remove the auto-indentation"): an @bart typed or pasted on a line Enter continued set in, or picked from the @ menu
+ * there, makes the line a question at the margin, stored without the steps and asked as any other.
+ */
+export const insetLine = (depth, text) => (BART_RE.test(text) ? text : `${'  '.repeat(Math.max(0, Math.min(8, depth || 0)))}${text}`);
 /** Lines whose prefix is drawn, not typed: the caret's line shows `p.text`, never the `- `, `- [ ] ` or `bart> ` in front of it. */
 export const isDrawn = (type) => isMarked(type) || type === 'reply';
 /** The text the caret moves through on a line: a drawn line's own text, any other line's whole source. */

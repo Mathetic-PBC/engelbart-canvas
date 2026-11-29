@@ -5,7 +5,8 @@
 // hidden window, real keys: Tab and Shift+Tab on a paragraph wherever the caret is in it, typing in one set in, Enter
 // (continued at its depth; an empty one steps back), Backspace at its start, two spaces typed at a line's start, a click
 // into one not being edited, a wrapped one (its first line set in, the rest at the margin: 2026-11-22, as Google Docs
-// does), and a bullet as before.
+// does), a bullet as before, and an @bart typed or pasted on a line Enter continued set in (2026-11-28: the question
+// drops the steps and is asked as one at the margin is).
 const { app, BrowserWindow } = require('electron');
 const { buildSync } = require('esbuild');
 const assert = require('node:assert/strict');
@@ -27,7 +28,7 @@ const bundle = buildSync({
       const ref = React.useRef();
       window.docText = text; window.editor = ref; window.setDocText = change;
       return <div style={{ width: 520 }}><DocEditor ref={ref} docKey="test" text={text} onChange={change}
-        models={JSON.parse(${JSON.stringify(JSON.stringify(models))})} images={{}} onAsk={() => {}} /></div>;
+        models={JSON.parse(${JSON.stringify(JSON.stringify(models))})} images={{}} onAsk={(ask) => { (window.asks = window.asks || []).push(ask); }} /></div>;
     }
     createRoot(document.getElementById('root')).render(<Fixture />);
   ` }, bundle: true, write: false, format: 'iife', platform: 'browser', jsx: 'automatic', loader: { '.css': 'empty' }, define: { 'process.env.NODE_ENV': '"production"' },
@@ -177,6 +178,65 @@ app.whenReady().then(async () => {
     await type('plain');
     assert.equal((await lines())[typedAt + 1], 'plain', 'and what is typed there starts at the margin');
     console.log('PASS an empty line keeps its indent only when Enter or Tab put the caret on it');
+    /* ---------------------------------------------------------------- an @bart on a line set in (2026-11-28) */
+    // Hudson: "Bart should not auto-indent, or if I type Bart, it should like remove the auto-indentation."
+    const setDoc = async (ls) => { await js(`window.setDocText(${JSON.stringify(ls.join('\n'))})`); await pause(200); };
+    const PARA = 'an indented paragraph';
+    await setDoc([`  ${PARA}`, 'after']);
+    await caretTo(0, PARA.length);
+    await key('Enter');
+    assert.equal((await lines())[1], '  ', 'Enter from the paragraph continues its indent');
+    await type('@bar');
+    assert.equal((await lines())[1], '  @bar', 'not yet a question: still set in');
+    await type('t synonym');
+    assert.equal((await lines())[1], '@bart synonym', 'typed @bart on the continued indent: stored without the steps');
+    assert.deepEqual(await caret(), [1, '@bart synonym'.length, '@bart synonym'.length], 'the caret stays at the end of what was typed');
+    r = await row(1);
+    assert.equal(r.pad, 0, 'drawn at the margin, with no first-line indent');
+    assert.equal((await lines())[0], `  ${PARA}`, 'the paragraph above keeps its indent');
+    await js('window.asks = []');
+    await key('Escape'); await caretTo(1, '@bart synonym'.length);
+    await key('Enter');
+    await pause(200);
+    const asked = await js('JSON.stringify((window.asks || []).map((a) => ({ text: a.text, agent: a.agent })))');
+    // the same words typed on a line never set in, for what an un-indented @bart line is asked as
+    await setDoc(['plain', '']);
+    await js('window.asks = []');
+    await caretTo(1, 0); await type('@bart synonym'); await key('Escape'); await caretTo(1, '@bart synonym'.length); await key('Enter'); await pause(200);
+    const plainAsked = await js('JSON.stringify((window.asks || []).map((a) => ({ text: a.text, agent: a.agent })))');
+    assert.equal(JSON.parse(asked).length, 1, 'Enter asks it');
+    assert.deepEqual(JSON.parse(asked), JSON.parse(plainAsked), `asked as an un-indented @bart line is (${plainAsked})`);
+    console.log('PASS @bart typed on a continued indent drops the indent, is drawn at the margin and is asked');
+
+    // the same typed as @chat, and picked from nothing but keys: one more trigger
+    await setDoc([`  ${PARA}`, '']);
+    await caretTo(0, PARA.length);
+    await key('Enter');
+    await type('@chat why');
+    assert.equal((await lines())[1], '@chat why', '@chat drops the indent too');
+
+    // pasted: one line, and several lines (a question is one line), onto a line Enter continued set in
+    const paste = (text) => js(`(() => { const dt = new DataTransfer(); dt.setData('text/plain', ${JSON.stringify(text)}); document.querySelector('[data-editor]').dispatchEvent(new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true })); })()`);
+    await setDoc([`  ${PARA}`, '']);
+    await caretTo(0, PARA.length);
+    await key('Enter');
+    assert.equal((await lines())[1], '  ');
+    await paste('@bart pasted question'); await pause(200);
+    assert.equal((await lines())[1], '@bart pasted question', 'a pasted @bart line drops the indent');
+    assert.deepEqual(await caret(), [1, '@bart pasted question'.length, '@bart pasted question'.length]);
+    assert.equal((await row(1)).pad, 0);
+    await setDoc([`  ${PARA}`, '']);
+    await caretTo(0, PARA.length);
+    await key('Enter');
+    await paste('@bart first line\nsecond line'); await pause(200);
+    assert.deepEqual((await lines()).slice(1), ['@bart first line second line', ''], 'several pasted lines starting with @bart join into one question at the margin, as on an empty line');
+    // pasted text that does not ask keeps the indent
+    await setDoc([`  ${PARA}`, '']);
+    await caretTo(0, PARA.length);
+    await key('Enter');
+    await paste('plain words'); await pause(200);
+    assert.equal((await lines())[1], '  plain words', 'pasted words that do not ask stay set in');
+    console.log('PASS @chat typed, and @bart pasted (one line or several), drop the indent; other pastes keep it');
     console.log('indent smoke: ok');
     app.exit(0);
   } catch (error) { console.error(error && error.stack ? error.stack : error); console.log('indent smoke: FAILED'); app.exit(1); }

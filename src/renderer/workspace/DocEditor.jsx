@@ -3435,7 +3435,8 @@ export default class DocEditor extends React.Component {
     if (caret && activeId != null) {
       const was = old[activeId] ?? '', now = ls[pos] ?? '';
       const before = psOld[activeId] || parseLine(was), after = inCode ? psNew[pos] : parseLine(now);
-      const grew = (now.length - lineText(after, now).length) - (was.length - lineText(before, was).length);
+      // A paragraph set in that now asks lost its steps, not its text (insetLine): the caret counts the same text as before.
+      const grew = isInset(before) && after.type === 'bart' ? 0 : (now.length - lineText(after, now).length) - (was.length - lineText(before, was).length);
       if (grew) caret = { line: pos, offset: Math.max(0, caret.offset - grew) };
     }
     const nextText = ls.join('\n'); const unchanged = nextText === this.props.text;
@@ -3771,8 +3772,9 @@ export default class DocEditor extends React.Component {
     const parts = text.split('\n');
     if (parts.length === 1) { this.writeText(i, cur.slice(0, a) + text + cur.slice(b), { line: i, offset: a + text.length }); return; }
     // A question is one line (2026-10-02): several lines pasted into an @bart, @brainstorm or @discover line that can still
-    // be asked join into it, and so does a paste that starts one on an empty line. Anywhere else the lines stay lines.
-    const asks = (!!this.editing && this.editing.q === i) || (p.type === 'bart' ? !this.lockedAt(ls, i) : p.type === 'p' && !line && BART_RE.test(parts[0].trimStart()));
+    // be asked join into it, and so does a paste that starts one on an empty line (or on one Enter left set in, whose steps
+    // the question drops: insetLine, 2026-11-28). Anywhere else the lines stay lines.
+    const asks = (!!this.editing && this.editing.q === i) || (p.type === 'bart' ? !this.lockedAt(ls, i) : p.type === 'p' && !p.text && BART_RE.test(parts[0].trimStart()));
     if (asks) { const flat = flattenPaste(text); this.writeText(i, cur.slice(0, a) + flat + cur.slice(b), { line: i, offset: a + flat.length }); return; }
     // Typed `> ` then pasted (2026-10-07): every line pasted stays in the quote, one quote line each (a blank one is `>`, so
     // the block is not broken). The caret's line source includes its `> `, which the paste never goes before.

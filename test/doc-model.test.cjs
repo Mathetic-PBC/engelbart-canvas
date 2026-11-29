@@ -836,6 +836,13 @@ test('a paragraph set in (2026-11-21, Tab): two spaces a step, its text what fol
   assert.equal(rawOffset(p, 0, '    a **b** c'), 0, 'a click at the first shown character is the start of the text');
   assert.equal(rawOffset(p, 1, '    a **b** c'), 1);
   assert.equal(insetLine(0, 'x'), 'x'); assert.equal(insetLine(3, 'x'), '      x'); assert.equal(insetLine(12, 'x'), `${' '.repeat(16)}x`);
+  // a line that asks is never set in (2026-11-28): its steps go, its text stays, and it reads as a question at the margin
+  for (const ask of ['@bart', '@bart synonym for a lot', '@Bart x', '@chat why', '@brainstorm', '@discover x', '@create y', '@orient z']) {
+    assert.equal(insetLine(2, ask), ask, `${ask} is written without steps`);
+    assert.equal(sameLine(parseLine('    '), ask), ask);
+    assert.equal(parseLine(sameLine(parseLine('  typed'), ask)).type, 'bart');
+  }
+  for (const not of ['@bartholomew', '@bar', 'x @bart', '@[Bart]', ' @bart']) assert.equal(insetLine(1, not), `  ${not}`, `${not} does not ask: it stays set in`);
   // copied across lines from its start, it keeps its steps; cut into, it does not
   const doc = ['first', '  set in', 'last'];
   assert.equal(selectionMarkdown(doc, { line: 0, offset: 0 }, { line: 2, offset: 4 }), 'first\n  set in\nlast');
