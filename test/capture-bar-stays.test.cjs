@@ -1,7 +1,8 @@
 'use strict';
 
-// Quick capture, 2026-11-22 round (Hudson: the bar stays when a press lands elsewhere, with a ×; ⌘K's pill and Today's
-// note under it; "find a way to make it faster"): the parts that can be held without a window. The bar itself is
+// Quick capture, 2026-11-22 round (Hudson: a × on the bar; ⌘K's pill and Today's note under it; "find a way to make it
+// faster"; the bar stayed when a press landed elsewhere until 2026-11-28, when it closes again and can be dragged): the
+// parts that can be held without a window. The bar itself is
 // scripts/smoke-capture.cjs; the timings are scripts/probe-capture-speed.cjs and scripts/probe-capture-reader.cjs.
 const test = require('node:test');
 const assert = require('node:assert/strict');
@@ -19,7 +20,7 @@ const { createCaptureWindow } = require('../src/main/capture/window.cjs');
 
 test.after(async () => { await db.closeAll(); });
 
-/* ------------------------------------------------------------------ the windows: a press elsewhere leaves the bar up */
+/* ------------------------------------------------------------------ the windows: a press elsewhere closes the bar; a drag moves it */
 
 function fakeElectron() {
   const made = [];
@@ -42,34 +43,62 @@ function fakeElectron() {
   return { BrowserWindow, screen, made };
 }
 
-test('the bar stays when the keyboard goes elsewhere; coming back to it asks what is in front again', async () => {
+test('the bar closes when the keyboard goes elsewhere (2026-11-28, as before 2026-11-22); ⌘⌘ gives it back to a bar up without it', async () => {
   for (const headless of [false, true]) {
     const { BrowserWindow, screen, made } = fakeElectron();
-    const closed = [], refocused = [];
-    const win = createCaptureWindow({ BrowserWindow, screen, preload: 'x', headless, onClosed: (why) => closed.push(why), onRefocus: () => refocused.push(1) });
+    const closed = [];
+    const win = createCaptureWindow({ BrowserWindow, screen, preload: 'x', headless, onClosed: (why) => closed.push(why) });
     assert.equal(await win.show({ front: {}, timing: {} }), true);
     const overlay = made[1];
     assert.equal(win.focused(), true, 'shown, it has the keyboard');
-    // a press on another app
+    // a press on another app: closed, its page told
     overlay.focusedNow = false; overlay.emit('blur');
-    assert.deepEqual([win.shown, closed, overlay.webContents.sent.some(([channel]) => channel === 'capture:closed')], [true, [], false], 'still up, and its page not told it closed');
-    if (!headless) assert.equal(win.focused(), false);
-    // the keyboard back to it by a press on it: told once
-    overlay.focusedNow = true; overlay.emit('focus'); overlay.emit('focus');
-    assert.equal(refocused.length, 1, `${headless ? 'hidden' : 'desktop'}: what is in front is asked again once`);
-    // …or by ⌘⌘ (refocus): the caller asks, so it is not told again
-    overlay.focusedNow = false; overlay.emit('blur');
-    if (!headless) assert.equal(win.focused(), false);
-    assert.equal(win.refocus(), true);
-    overlay.emit('focus');
-    assert.deepEqual([refocused.length, win.focused(), win.shown], [1, true, true]);
-    // closed as it was: its ×, Escape (the page asks), ⌘⌘ while it has the keyboard
-    win.hide('asked');
-    assert.deepEqual([win.shown, closed, overlay.webContents.sent.at(-1)], [false, ['asked'], ['capture:closed', { why: 'asked' }]]);
+    assert.deepEqual([win.shown, closed, overlay.webContents.sent.at(-1)], [false, ['blur'], ['capture:closed', { why: 'blur' }]], `${headless ? 'hidden' : 'desktop'}: closed by a press elsewhere`);
+    overlay.emit('blur');
+    assert.deepEqual(closed, ['blur'], 'a second blur closes nothing more');
     assert.equal(win.refocus(), false, 'nothing to give the keyboard back to');
+    // shown again, and shown without the keyboard (should it ever be): ⌘⌘'s refocus gives it back and it stays
+    assert.equal(await win.show({ front: {}, timing: {} }), true);
+    if (!headless) { overlay.focusedNow = false; assert.equal(win.focused(), false); }
+    assert.equal(win.refocus(), true);
+    assert.deepEqual([win.focused(), win.shown], [true, true]);
+    // closed as before too: its ×, Escape (the page asks), ⌘⌘ while it has the keyboard
+    win.hide('asked');
+    assert.deepEqual([win.shown, closed, overlay.webContents.sent.at(-1)], [false, ['blur', 'asked'], ['capture:closed', { why: 'asked' }]]);
     assert.ok(Number.isFinite(overlay.webContents.sent.find(([channel]) => channel === 'capture:open')[1].timing.sent), 'the opening is timed');
     win.destroy();
   }
+});
+
+test('the bar is dragged by its page: both windows move by the pointer\'s travel from the press, for that opening', async () => {
+  const { BrowserWindow, screen, made } = fakeElectron();
+  // setPosition, and a parent that carries its child along when it moves (as macOS may): the overlay must still end where it goes
+  BrowserWindow.prototype.setPosition = function setPosition(x, y) { this.bounds = { ...this.bounds, x, y }; };
+  const win = createCaptureWindow({ BrowserWindow, screen, preload: 'x', headless: true });
+  assert.equal(win.dragStart(), false, 'nothing to drag before it is shown');
+  await win.show({ front: {} });
+  const [glass, overlay] = made;
+  const carry = glass.setBounds.bind(glass);
+  glass.setBounds = (b) => { const was = glass.bounds; carry(b); overlay.bounds = { ...overlay.bounds, x: overlay.bounds.x + b.x - was.x, y: overlay.bounds.y + b.y - was.y }; };
+  win.setBar({ x: 24, y: 14, width: 560, height: 48 });
+  const at = { ...overlay.bounds }, glassAt = { ...glass.bounds };
+  assert.equal(win.dragTo(10, 10), false, 'no move without a press');
+  assert.equal(win.dragStart(), true);
+  win.dragTo(30, -5);
+  win.dragTo(120.4, 80.6);
+  assert.deepEqual([overlay.bounds.x - at.x, overlay.bounds.y - at.y], [120, 81], 'from where the press began, not added up');
+  assert.deepEqual([glass.bounds.x - overlay.bounds.x, glass.bounds.y - overlay.bounds.y, glass.bounds.width, glass.bounds.height], [24, 14, 560, 48], 'the glass under the bar');
+  assert.equal(win.dragTo(Number.NaN, 0), false);
+  win.dragEnd();
+  assert.equal(win.dragTo(500, 500), false, 'let go: no more moves');
+  // the next opening is placed where it always opens (the carrying stand-in is for the drag alone: the windows are hidden
+  // when show() places them)
+  glass.setBounds = carry;
+  win.hide('asked');
+  await win.show({ front: {} });
+  assert.deepEqual([overlay.bounds.x, overlay.bounds.y, glass.bounds.x, glass.bounds.y], [at.x, at.y, glassAt.x, glassAt.y]);
+  assert.equal(win.dragTo(5, 5), false, 'a drag does not outlive its opening');
+  win.destroy();
 });
 
 /* ------------------------------------------------------------------ the reader, read ahead of Enter */

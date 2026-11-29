@@ -21,7 +21,9 @@
 //   pictures   shown small under the field, each with an × of its own; sent with what is typed (alone, when nothing is).
 //   an answer  cites as Chat's does in a document (model/cite.js): a numbered circle a passage, its sources under it;
 //              a circle, a source or a link clicked opens in Engelbart, on the Stage or beside the document.
-//   Esc        closes the picker, then the bar; so does its × (a press elsewhere leaves it up, 2026-11-22).
+//   Esc        closes the picker, then the bar; so do its × and a press elsewhere (2026-11-28; from 2026-11-22 a press
+//              elsewhere left it up).
+//   drag       a press on the bar away from the field, its buttons and an answer's text moves it (2026-11-28).
 //   pills      under the bar: ⌘S's and ⌘K's when they apply, and Today's note, which opens it in Engelbart.
 import './capture.css';
 import { parseMode, bodyOf, agentOf, AGENT_LABEL, urlOf, previewHtml, answerHtml, markWords, esc } from '../../shared/capture-text.cjs';
@@ -84,10 +86,35 @@ function fitQ() {
 /* ---------------------------------------------------------------- the glass under the bar, and where the mouse counts */
 function tellBar() { const r = barEl.getBoundingClientRect(); api.bar({ x: r.left, y: r.top, width: r.width, height: r.height }); }
 new ResizeObserver(tellBar).observe(barEl);
-let solid = false;
+let solid = false, drag = null; // drag: { x, y } on the screen where a drag of the bar began
 function setSolid(on) { if (solid !== on) { solid = on; api.solid(on); } }
-document.addEventListener('mousemove', (e) => setSolid(!!(e.target && e.target.closest && e.target.closest('[data-solid]'))));
-document.addEventListener('mouseleave', () => setSolid(false));
+// While the bar is dragged it stays solid: the window follows the pointer a beat behind, and a press let go must not
+// land on the app behind.
+document.addEventListener('mousemove', (e) => { if (!drag) setSolid(!!(e.target && e.target.closest && e.target.closest('[data-solid]'))); });
+document.addEventListener('mouseleave', () => { if (!drag) setSolid(false); });
+
+/* ---------------------------------------------------------------- dragging the bar (2026-11-28, Hudson: "i should be
+   able to drag the cmd cmd window")
+   A press on the bar's own surface (its edge, the logo, the space around the field, a results heading, a saved line)
+   and a move: main moves the window by how far the pointer went on the screen since the press. The field, the buttons,
+   an answer's text (it can be selected), the pictures, the picker and a preview keep their presses. The caret stays in
+   the field. For this opening: the next is placed where the bar always opens. */
+const DRAG_SKIP = 'textarea,input,button,a,[role=option],.ans-body,.atts,.menu,.peek';
+barEl.addEventListener('mousedown', (e) => {
+  if (e.button !== 0 || !bar.open || (e.target.closest && e.target.closest(DRAG_SKIP))) return;
+  e.preventDefault();
+  drag = { x: e.screenX, y: e.screenY };
+  setSolid(true);
+  api.drag({ start: true });
+});
+document.addEventListener('mousemove', (e) => {
+  if (!drag) return;
+  if (!(e.buttons & 1)) { endDrag(); return; } // let go where the page did not hear it
+  api.drag({ dx: e.screenX - drag.x, dy: e.screenY - drag.y });
+});
+function endDrag() { if (!drag) return; drag = null; api.drag({ end: true }); }
+document.addEventListener('mouseup', endDrag);
+window.addEventListener('blur', endDrag);
 
 /* ---------------------------------------------------------------- a note hit's preview
    On the sidebar's own beats (SidebarPanels.jsx PEEK_OPEN, PEEK_SWITCH, PEEK_CLOSE): it opens once the pointer has rested
@@ -516,15 +543,16 @@ function openToday() {
     if (out && out.ok) api.close(); else failed(out, 'Not opened');
   });
 }
-// The bar's ×: closes it as Escape does. A press elsewhere no longer does (2026-11-22, Hudson: "if I click elsewhere on
-// the screen, it should not hide the command like Engelbart popup … add a small X though so I can close it").
+// The bar's ×: closes it as Escape does, and as a press elsewhere does again (2026-11-28; from 2026-11-22, Hudson: "if I
+// click elsewhere on the screen, it should not hide the command like Engelbart popup … add a small X though so I can
+// close it", a press elsewhere left it up).
 $('#shut').addEventListener('click', () => api.close());
 // The × never holds the keyboard (2026-11-24, Hudson: "when i do cmd cmd it is not auto allowing me to type the cursor is
 // like on the x"): a press on it does not take the caret, and should anything else put it there it goes back to the field.
 $('#shut').addEventListener('mousedown', (e) => e.preventDefault());
 $('#shut').addEventListener('focus', () => { if (bar.open) q.focus(); });
-// The keyboard back on the bar after a press elsewhere: the caret goes back into the field where it was, unless the press
-// put it somewhere of its own (the picker's search). What was typed stays.
+// The keyboard on the bar's window (as it opens, or given back by ⌘⌘): the caret goes into the field where it was, unless
+// a press put it somewhere of its own (the picker's search). What was typed stays.
 window.addEventListener('focus', () => {
   if (!bar.open) return;
   const at = document.activeElement;
@@ -654,13 +682,14 @@ api.onOpen((payload) => {
 });
 api.onClosed(() => {
   bar.open = false;
+  drag = null;
   ans = null; sendId = null; setReading(false);
   clearPics(); // nothing was kept of them: they are dropped with the bar
   clearTimeout(savedTimer); clearTimeout(findTimer); clearTimeout(linkTimer); clearTimeout(aheadTimer);
   closeMenu(); hidePeek();
   setSolid(false);
 });
-// What is in front, asked again while the bar is up: the pills under it follow (an answer or a saved line has none).
+// What is in front, asked again while the bar is up (⌘⌘ gave it the keyboard back): the pills under it follow (an answer or a saved line has none).
 api.onFront((said) => {
   if (!bar.open) return;
   front = { kind: '', app: '', title: '', where: '', noun: '', marks: 0, allow: false, shot: false, ...(said || {}) };

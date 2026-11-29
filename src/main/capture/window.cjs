@@ -10,10 +10,11 @@
 // Both are panels: a panel takes the keyboard without making Engelbart the app in front, so the page behind keeps its
 // selection painted and stays what ⌘S saves ("it should stay highlighted, and then this should kind of overlay over
 // it"). Outside what the overlay draws, the mouse goes through it to the app behind (the page says where it is solid:
-// setSolid). A press there takes the keyboard to that app and the bar stays where it is (2026-11-22, Hudson: "if I click
-// elsewhere on the screen, it should not hide the command like Engelbart popup … add a small X though so I can close
-// it"): it closes by its ×, Escape, ⌘⌘ while it has the keyboard, or once what was sent is done. A press on it again
-// gives it the keyboard back (`onRefocus`: main asks again what is in front).
+// setSolid), and a press there takes the keyboard to that app, which closes the bar (2026-11-28, Hudson: "it should
+// disappear if i hit outside the box like i know i told u to keep it so undo that"; from 2026-11-22 it stayed up). It
+// closes too by its ×, Escape, ⌘⌘, or once what was sent is done. Its own surface, a press away from the field and the
+// buttons, drags it (2026-11-28, Hudson: "i should be able to drag the cmd cmd window"): `dragStart` and `dragTo`, for
+// that opening; the next one is placed as always.
 //
 // Made the first time the bar opens, or a little after launch so the first opening is not slow; in a headless run (the
 // smokes) made and told everything but never put on the desktop, and never made before the app's own first window
@@ -39,8 +40,8 @@ function placeOverlay(area) {
   return { x: barX - PAD.left, y: barY - PAD.top, width, height, side };
 }
 
-function createCaptureWindow({ BrowserWindow, screen, preload, headless = false, onClosed = () => {}, onRefocus = () => {}, url = CAPTURE_URL }) {
-  let glass = null, overlay = null, shown = false, ready = null, solid = false, barRect = null, away = false;
+function createCaptureWindow({ BrowserWindow, screen, preload, headless = false, onClosed = () => {}, url = CAPTURE_URL }) {
+  let glass = null, overlay = null, shown = false, ready = null, solid = false, barRect = null, dragFrom = null;
 
   const alive = () => overlay && !overlay.isDestroyed() && glass && !glass.isDestroyed();
   const common = { frame: false, transparent: true, resizable: false, movable: false, minimizable: false, maximizable: false, fullscreenable: false, skipTaskbar: true, show: false, type: 'panel', alwaysOnTop: true };
@@ -63,10 +64,10 @@ function createCaptureWindow({ BrowserWindow, screen, preload, headless = false,
     solid = false;
     overlay.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
     overlay.webContents.on('will-navigate', (event) => event.preventDefault());
-    // The keyboard went elsewhere (a press outside the bar, another app brought forward): the bar stays. Until 2026-11-22
-    // that closed it. When the keyboard comes back to it, what is in front may be another app or page.
-    overlay.on('blur', () => { if (shown) away = true; });
-    overlay.on('focus', () => { if (shown && away) { away = false; onRefocus(); } });
+    // The keyboard went elsewhere (a press outside the bar, another app brought forward, Engelbart's window brought
+    // forward by the bar itself): the bar closes. A question still being answered goes on into today's note, as with
+    // "Answer in background" (./index.cjs background).
+    overlay.on('blur', () => { if (shown) hide('blur'); });
     overlay.on('closed', () => { overlay = null; shown = false; if (glass && !glass.isDestroyed()) glass.destroy(); glass = null; });
     ready = new Promise((resolve) => {
       overlay.webContents.once('did-finish-load', () => resolve(true));
@@ -95,7 +96,7 @@ function createCaptureWindow({ BrowserWindow, screen, preload, headless = false,
     fitGlass();
     if (timing) timing.sent = stamp();
     overlay.webContents.send('capture:open', { ...payload, layout: { left: PAD.left, top: PAD.top, barWidth: barRect.width, side: at.side } });
-    shown = true; away = false;
+    shown = true; dragFrom = null;
     // The pointer may already be where the bar is: its first press must not go through to the app behind.
     const pointer = screen.getCursorScreenPoint(), bar = glass.getBounds();
     setSolid(pointer.x >= bar.x && pointer.x <= bar.x + bar.width && pointer.y >= bar.y && pointer.y <= bar.y + bar.height);
@@ -118,7 +119,7 @@ function createCaptureWindow({ BrowserWindow, screen, preload, headless = false,
   function hide(why = '') {
     if (!alive()) { shown = false; return; }
     const was = shown;
-    shown = false; away = false;
+    shown = false; dragFrom = null;
     overlay.setIgnoreMouseEvents(true, { forward: true });
     solid = false;
     overlay.hide();
@@ -132,16 +133,31 @@ function createCaptureWindow({ BrowserWindow, screen, preload, headless = false,
     hide,
     toggle: (payload) => (shown ? (hide('toggle'), Promise.resolve(false)) : show(payload)),
     get shown() { return shown; },
-    /** Whether the bar, shown, has the keyboard (a hidden run's has it until told it went elsewhere: a 'blur'). */
-    focused: () => shown && alive() && (headless ? !away : overlay.isFocused()),
-    /** The keyboard given back to the bar, shown and left as it was (⌘⌘ while it is shown without it; the caller asks
-     *  what is in front, so `onRefocus` is not called for it). */
+    /** Whether the bar, shown, has the keyboard (a hidden run's has it while it is shown: a 'blur' closes it). */
+    focused: () => shown && alive() && (headless || overlay.isFocused()),
+    /** The keyboard given to the bar, shown and left as it was (⌘⌘ while it is shown without it, should it ever be). */
     refocus() {
       if (!shown || !alive()) return false;
-      away = false;
       if (!headless) { overlay.show(); overlay.webContents.focus(); }
       return true;
     },
+    /** A drag of the bar begun on its page: where the overlay is now, which `dragTo` moves from. */
+    dragStart() {
+      if (!shown || !alive()) return false;
+      const at = overlay.getBounds();
+      dragFrom = { x: at.x, y: at.y };
+      return true;
+    },
+    /** The drag `dx`, `dy` screen points from where it began: both windows moved by it. The glass first: it is the
+     *  overlay's parent, and macOS may carry a child along when its parent moves; the overlay is then put where it goes. */
+    dragTo(dx, dy) {
+      if (!dragFrom || !shown || !alive() || !Number.isFinite(dx) || !Number.isFinite(dy)) return false;
+      const x = Math.round(dragFrom.x + dx), y = Math.round(dragFrom.y + dy);
+      if (barRect) glass.setBounds({ x: x + Math.round(barRect.x), y: y + Math.round(barRect.y), width: Math.max(40, Math.round(barRect.width)), height: Math.max(24, Math.round(barRect.height)) });
+      overlay.setPosition(x, y);
+      return true;
+    },
+    dragEnd() { dragFrom = null; },
     contents: () => (alive() ? overlay.webContents : null),
     send: (channel, payload) => { if (alive()) overlay.webContents.send(channel, payload); },
     /** The bar's own rectangle inside the overlay, as its page measures it: the glass follows it. */

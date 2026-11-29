@@ -56,11 +56,9 @@ function createQuickCapture({ app, BrowserWindow, screen, globalShortcut, ipcMai
     log,
   }) : null;
   // The reader's run is started as the bar opens and dropped when it closes with nothing sent (./classify.cjs).
-  // The keyboard back on the bar after a press elsewhere: what is in front is asked again, and a run held ready again.
   const win = mac ? createCaptureWindow({
     BrowserWindow, screen, preload: path.join(__dirname, 'preload.cjs'), headless,
     onClosed: () => { if (classify && classify.cool) classify.cool(); background(); }, // eslint-disable-line no-use-before-define
-    onRefocus: () => { void learnFront(null); if (classify && classify.warm) classify.warm(); }, // eslint-disable-line no-use-before-define
   }) : null;
   const shortcuts = createShortcuts({
     file: path.join(homeRoot, SHORTCUTS_FILE),
@@ -157,9 +155,9 @@ function createQuickCapture({ app, BrowserWindow, screen, globalShortcut, ipcMai
     allow: !at.noun && !!raw && raw.ax === false && BROWSERS.test(String(raw.bundle || '')),
   });
 
-  // What is in front, asked again while the bar is up: the keyboard came back to it from another app or page (2026-11-22,
-  // the bar stays when a press lands elsewhere), and an entry or ⌘S then is about what is in front now. The page is told
-  // on `capture:front`; what the bar sends waits for it (`frontReady`).
+  // What is in front, asked again while the bar is up: ⌘⌘ gave the keyboard back to a bar shown without it, and an entry
+  // or ⌘S then is about what is in front now. The page is told on `capture:front`; what the bar sends waits for it
+  // (`frontReady`). (A press elsewhere closes the bar, 2026-11-28; from 2026-11-22 it stayed up and came here.)
   let frontSeq = 0, frontReady = Promise.resolve();
   function learnFront(given) {
     const seq = ++frontSeq;
@@ -178,8 +176,8 @@ function createQuickCapture({ app, BrowserWindow, screen, globalShortcut, ipcMai
   async function trigger(front, at = stamp()) {
     if (!win) return false;
     if (win.shown) {
-      // ⌘⌘ while the bar is up: it closes when it has the keyboard; up without it (a press went elsewhere), it takes the
-      // keyboard back as it was, with what is in front now.
+      // ⌘⌘ while the bar is up: it closes when it has the keyboard; up without it (should it ever be: a press elsewhere
+      // closes it), it takes the keyboard back as it was, with what is in front now.
       if (win.focused()) { win.hide('toggle'); return false; }
       win.refocus();
       void learnFront(front);
@@ -300,6 +298,14 @@ function createQuickCapture({ app, BrowserWindow, screen, globalShortcut, ipcMai
     ipcMain.on('capture:close', (event) => { try { assertTrustedRenderer(event, CAPTURE_URL); } catch { return; } if (win.contents() === event.sender) win.hide('asked'); });
     ipcMain.on('capture:bar', (event, rect) => { if (win.contents() === event.sender) win.setBar(rect); });
     ipcMain.on('capture:solid', (event, on) => { if (win.contents() === event.sender) win.setSolid(on === true); });
+    // The bar dragged by its own surface (2026-11-28): { start } as the press begins, { dx, dy } from there as it moves,
+    // { end } as it is let go.
+    ipcMain.on('capture:drag', (event, at) => {
+      if (win.contents() !== event.sender || !at || typeof at !== 'object') return;
+      if (at.start === true) win.dragStart();
+      else if (at.end === true) win.dragEnd();
+      else if (Number.isFinite(at.dx) && Number.isFinite(at.dy) && Math.abs(at.dx) < 100000 && Math.abs(at.dy) < 100000) win.dragTo(at.dx, at.dy);
+    });
   }
 
   function allowFront() {

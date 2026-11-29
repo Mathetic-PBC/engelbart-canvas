@@ -224,10 +224,12 @@ input::placeholder,textarea::placeholder{color:var(--fnt2)}
 .act.icon{gap:6px;padding-left:10px;color:var(--body)}
 .act.icon svg{color:var(--mut)}
 
-/* The bar's ×, on its top-left corner as a notification's is (2026-11-22): the bar no longer closes on a press elsewhere. */
+/* The bar's ×, on its top-left corner as a notification's is (2026-11-22). Hovered, its hover colour lies over its own
+   card colour rather than in place of it (2026-11-28, Hudson: "the x should not like have no bakgorund when i hover"):
+   in dark, --pan-hov is a 6% white wash, and alone over this transparent window it left the × with no background. */
 .shut{position:absolute;left:-8px;top:-8px;z-index:25;width:20px;height:20px;border-radius:10px;display:flex;align-items:center;justify-content:center;
   color:var(--mut);background:var(--pan);border:1px solid var(--pan-bd);box-shadow:0 2px 6px rgba(0,0,0,.16)}
-.shut:hover{color:var(--ink);background:var(--pan-hov)}
+.shut:hover{color:var(--ink);background:linear-gradient(var(--pan-hov),var(--pan-hov)),var(--pan)}
 .shut:active{transform:scale(.94)}
 .act .x{color:var(--fnt);margin-left:-3px}
 .act:active{transform:scale(.98)}

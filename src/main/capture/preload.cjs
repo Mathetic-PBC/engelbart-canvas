@@ -13,7 +13,7 @@ const subscribe = (channel, callback) => {
 contextBridge.exposeInMainWorld('captureAPI', Object.freeze({
   onOpen: (callback) => subscribe('capture:open', callback),
   onClosed: (callback) => subscribe('capture:closed', callback),
-  // what is in front, asked again while the bar is up (the keyboard came back to it from elsewhere)
+  // what is in front, asked again while the bar is up (⌘⌘ gave the keyboard back to it)
   onFront: (callback) => subscribe('capture:front', callback),
   // what is typed so far, for the reader to read ahead of Enter
   prefetch: (text) => ipcRenderer.send('capture:prefetch', String(text || '')),
@@ -21,6 +21,8 @@ contextBridge.exposeInMainWorld('captureAPI', Object.freeze({
   close: () => ipcRenderer.send('capture:close'),
   bar: (rect) => ipcRenderer.send('capture:bar', rect),
   solid: (on) => ipcRenderer.send('capture:solid', on === true),
+  // the bar dragged by its own surface: { start: true }, then { dx, dy } from where it began, then { end: true }
+  drag: (at) => ipcRenderer.send('capture:drag', at && typeof at === 'object' ? { start: at.start === true, end: at.end === true, dx: Number(at.dx), dy: Number(at.dy) } : {}),
   tree: invoke('tree'),
   find: invoke('find'),
   preview: invoke('preview'),

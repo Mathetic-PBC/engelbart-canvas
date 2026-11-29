@@ -3,10 +3,12 @@
 // npm run build && npx electron scripts/smoke-capture-bar.cjs
 // Quick capture's bar, 2026-11-22 round, in the real app, hidden, on disposable data (as scripts/smoke-capture.cjs):
 //
-//   a press elsewhere (the bar's window told 'blur')  → the bar stays up, what is typed with it
-//   the keyboard back on it ('focus')                 → what is in front asked again; the caret back in the field
-//   ⌘⌘ while it is up without the keyboard            → it stays, and takes it back; ⌘⌘ while it has it → it closes
-//   its ×                                             → it closes
+//   a press elsewhere (the bar's window told 'blur')  → the bar closes (2026-11-28; 2026-11-22 to then it stayed up)
+//   ⌘⌘ while it has the keyboard                      → it closes
+//   its ×                                             → it closes; hovered, it keeps a card under it, light and dark
+//   a press on the bar's surface, moved (2026-11-28)  → both windows move by the pointer's travel, the caret stays in
+//                                                       the field; a press on the field or a button moves nothing; the
+//                                                       next opening is placed as always
 //   ⌘K applies (what is in front has a window)        → a "⌘ K Add screenshot" pill after ⌘S's, Today's note after both
 //   ⌘K with no picture back (2026-11-23)              → the bar says so and stays, what is typed kept
 //   a picture pasted while a message is being typed   → shown small in the bar, the words kept; its × takes it out;
@@ -15,8 +17,10 @@
 //   a thought, Enter after the typing rested          → the reader's word was already back (read ahead)
 //
 // Not here: a real press on another app, the bar put on the desktop, the ⌘⌘ helper (a hidden run registers none), a
-// real window number for ⌘K (the pill is shown by telling the page what is in front, as main does).
-const { app, BrowserWindow } = require('electron');
+// real window number for ⌘K (the pill is shown by telling the page what is in front, as main does), a real drag with
+// the mouse (a hidden window gets no pointer: the page is handed the presses and moves, and the windows' bounds read),
+// a real hover (the ×'s :hover rule is read and drawn on a stand-in).
+const { app, BrowserWindow, nativeTheme } = require('electron');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
@@ -90,33 +94,72 @@ app.whenReady().then(async () => {
     facts.shutFocus = await js(bc, `(()=>{document.querySelector('#shut').focus();const was=document.activeElement.id;window.dispatchEvent(new Event('focus'));return was + '>' + document.activeElement.id})()`);
     assert.equal(facts.shutFocus, 'shut>q', 'the keyboard on the window with the caret on the ×: back to the field');
 
-    // a press elsewhere: the bar stays, with what was typed
+    // a press elsewhere: the bar closes (2026-11-28, as it did before 2026-11-22)
     await type('Half a thought');
     barWin.emit('blur');
-    await pause(200);
-    facts.afterBlur = await js(bc, `window.__closed + '|' + document.querySelector('#q').value`);
-    assert.equal(facts.afterBlur, '0|Half a thought', 'still up, the words kept');
-    // the keyboard back on it: what is in front asked again, told to the page; the caret in the field, after the words
-    await js(bc, `document.querySelector('#q').blur()`);
-    barWin.emit('focus');
-    await until(() => js(bc, 'window.__fronts > 0'), 'what is in front, asked again');
-    await js(bc, `window.dispatchEvent(new Event('focus'))`);
-    facts.caretBack = await js(bc, `document.activeElement.id + '|' + document.querySelector('#q').value`);
-    assert.equal(facts.caretBack, 'q|Half a thought');
-    // ⌘⌘ while it is up without the keyboard: it stays and takes it back
-    barWin.emit('blur');
+    await until(() => js(bc, 'window.__closed === 1'), 'a press elsewhere closed it');
+    facts.afterBlur = await js(bc, `window.__closed + '|' + document.querySelector('#bar').classList.contains('is-saved')`);
+    // ⌘⌘ while it has the keyboard: it closes
+    await openAgain();
     await api('openCapture()');
-    await pause(150);
-    facts.doubleAway = await js(bc, `window.__closed + '|' + document.querySelector('#q').value`);
-    assert.equal(facts.doubleAway, '0|Half a thought', '⌘⌘ brings the keyboard back and keeps the words');
-    // ⌘⌘ while it has the keyboard: it closes, as before
-    await api('openCapture()');
-    await until(() => js(bc, 'window.__closed === 1'), '⌘⌘ closed it');
+    await until(() => js(bc, 'window.__closed === 2'), '⌘⌘ closed it');
 
     // its ×
     await openAgain();
     await js(bc, `document.querySelector('#shut').click()`);
-    await until(() => js(bc, 'window.__closed === 2'), 'the × closed it');
+    await until(() => js(bc, 'window.__closed === 3'), 'the × closed it');
+    // hovered, the × keeps a card under it (2026-11-28): its :hover rule drawn on a stand-in, in light and in dark. Until
+    // then dark's hover colour (a 6% white wash) replaced the card, over a transparent window.
+    const hoverAlpha = () => js(bc, `(()=>{const rule=[...document.styleSheets].flatMap((sh)=>[...sh.cssRules]).find((r)=>r.selectorText==='.shut:hover');
+      const el=document.createElement('button');el.className='shut';el.style.cssText=rule.style.cssText;document.querySelector('#stack').appendChild(el);
+      const bg=getComputedStyle(el).backgroundColor;el.remove();const m=bg.match(/rgba?\(([^)]+)\)/);const parts=m?m[1].split(',').map(Number):[];return {bg,alpha:parts.length===4?parts[3]:1,dark:matchMedia('(prefers-color-scheme: dark)').matches}})()`);
+    facts.shutHover = {};
+    for (const theme of ['light', 'dark']) {
+      nativeTheme.themeSource = theme;
+      await until(() => js(bc, `matchMedia('(prefers-color-scheme: dark)').matches === ${theme === 'dark'}`), `the bar in ${theme}`);
+      facts.shutHover[theme] = await hoverAlpha();
+      assert.ok(facts.shutHover[theme].alpha >= 0.9, `the hovered × has a background in ${theme}: ${JSON.stringify(facts.shutHover[theme])}`);
+    }
+    nativeTheme.themeSource = 'system';
+
+    // dragged by its surface (2026-11-28): a press on the logo, moved; the page is handed the events (a hidden window gets
+    // no pointer) and main moves both windows by the pointer's travel on the screen since the press
+    await openAgain();
+    await type('Moving thought');
+    const glassWin = barWin.getParentWindow();
+    const placed = barWin.getBounds(), glassPlaced = glassWin.getBounds();
+    const mouse = (sel, type, x, y, buttons = 1) => js(bc, `(()=>{const el=${sel === 'document' ? 'document' : `document.querySelector(${JSON.stringify(sel)})`};const e=new MouseEvent(${JSON.stringify(type)},{bubbles:true,cancelable:true,button:0,buttons:${buttons},screenX:${x},screenY:${y}});el.dispatchEvent(e);return e.defaultPrevented})()`);
+    const moved = () => { const b = barWin.getBounds(), g = glassWin.getBounds(); return { dx: b.x - placed.x, dy: b.y - placed.y, glass: [g.x - b.x, g.y - b.y], glassMoved: [g.x - glassPlaced.x, g.y - glassPlaced.y] }; };
+    facts.dragPressKept = await mouse('#bar .mark', 'mousedown', 500, 300);
+    await mouse('document', 'mousemove', 560, 330);
+    await mouse('document', 'mousemove', 620, 380);
+    await until(() => { const m = moved(); return m.dx === 120 && m.dy === 80; }, 'the bar followed the drag');
+    await mouse('document', 'mouseup', 620, 380, 0);
+    await mouse('document', 'mousemove', 900, 600, 0);
+    await pause(150);
+    facts.drag = { ...moved(), caret: await js(bc, `document.activeElement.id + '|' + document.querySelector('#q').value`) };
+    assert.deepEqual([facts.drag.dx, facts.drag.dy, facts.drag.glassMoved], [120, 80, [120, 80]], 'moved by the travel, and not after it was let go');
+    assert.deepEqual(facts.drag.glass, [glassPlaced.x - placed.x, glassPlaced.y - placed.y], 'the glass still under the bar');
+    assert.equal(facts.dragPressKept, true, 'the press is the drag\'s');
+    assert.equal(facts.drag.caret, 'q|Moving thought', 'the caret stays in the field, the words with it');
+    // a press on the field, on a button: no drag
+    const unmoved = barWin.getBounds();
+    for (const sel of ['#q', '#dest', '#shut']) {
+      await mouse(sel, 'mousedown', 100, 100);
+      await mouse('document', 'mousemove', 260, 240);
+      await mouse('document', 'mouseup', 260, 240, 0);
+    }
+    await pause(150);
+    facts.noDrag = [barWin.getBounds().x - unmoved.x, barWin.getBounds().y - unmoved.y];
+    assert.deepEqual(facts.noDrag, [0, 0], 'the field and the buttons keep their presses');
+    // the next opening is placed as always
+    await js(bc, `document.querySelector('#shut').click()`);
+    await until(() => js(bc, 'window.__closed === 4'), 'closed after the drag');
+    await openAgain();
+    facts.placedAgain = [barWin.getBounds().x - placed.x, barWin.getBounds().y - placed.y];
+    assert.deepEqual(facts.placedAgain, [0, 0], 'opened where it always opens');
+    await js(bc, `document.querySelector('#shut').click()`);
+    await until(() => js(bc, 'window.__closed === 5'), 'closed');
 
     // ⌘K applies when what is in front has a window: its pill after ⌘S's, Today's note after both
     await openAgain();
@@ -133,7 +176,7 @@ app.whenReady().then(async () => {
     // Today's note: today's daily note open in the window, the bar closed
     const name = dailyName(new Date());
     await js(bc, `document.querySelector('#open-today').click()`);
-    await until(() => js(bc, 'window.__closed === 3'), 'the bar gave way');
+    await until(() => js(bc, 'window.__closed === 6'), 'the bar gave way');
     facts.todayTab = await until(async () => { const tabs = await js(wc, `[...document.querySelectorAll('[data-doc-tab]')].map((t)=>t.textContent.trim())`); return tabs.some((title) => title.includes(name)) ? tabs : null; }, 'today\'s note open as a tab', 200);
     assert.ok(fs.existsSync(path.join(dataRoot, 'assets', 'daily', `${name}.md`)));
 
@@ -152,7 +195,7 @@ app.whenReady().then(async () => {
     // the bar says so and stays, the words kept.
     // (a saved line closes the bar a moment later: it is opened again once it has)
     const closedAfter = async (n) => { await until(async () => (await js(bc, 'window.__closed')) > n, 'the saved bar closed', 400); };
-    await closedAfter(3);
+    await closedAfter(6);
     await openAgain();
     await type('The figure in section two');
     await js(bc, `document.dispatchEvent(new KeyboardEvent('keydown',{key:'k',code:'KeyK',metaKey:true,bubbles:true,cancelable:true}))`);
