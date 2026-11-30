@@ -458,27 +458,37 @@ export function heldBy(index, notesBy, id) {
 const heldKey = (entry) => `${entry.kind}:${entry.id}`;
 
 /**
- * The section's rows when notes are in the tree. `slots`: the level-2 projects always shown (projectSlots);
- * `expanded`: what is open; `rows`: the lines there is room for. Always shown: the shortlist, and on every open level
- * the projects on the way to where you are and the ones open. The lines left are dealt one at a time, turn by turn: to
- * each open level, the deepest first (the one you are in before the ones above it), then to the level-2 projects left
- * out, the one worked in last first. A level takes its projects and its notes alternately, so a level that holds both
- * shows both; what a level has no line for is behind its More, which costs a line. A level whose last hidden row
- * would take its More's line gets the row.
+ * The section's rows when notes are in the tree. `slots`: the level-2 projects shown at the top-level project
+ * (projectSlots); `expanded`: what is open; `rows`: the lines there is room for.
+ * In a project (`hereId`), the tree is only the way down to it and what it holds (2026-11-30, Hudson: "These notes should
+ * be hidden because I'm on the Why I Created Engelbart… they should show when I'm on the Human Flourishing, but when I'm
+ * on these child projects, they shouldn't show. Just like the Philosopher Builder shouldn't show when I'm on Human
+ * Flourishing"): each project above it draws only the next step down, never its own notes or its other projects, and
+ * has no More; the other level-2 projects are behind the section's More. At the top-level project (no `hereId`), the
+ * shortlist and what is open under it show as before.
+ * Always shown: the way down, and on every level drawn whole the projects open. The lines left are dealt one at a time,
+ * turn by turn: to each level drawn whole, the one you are in first, then the deepest first, then, at the top-level
+ * project, to the level-2 projects left out, the one worked in last first. A level takes its projects and its notes
+ * alternately, so a level that holds both shows both; what a level has no line for is behind its More, which costs a
+ * line. A level whose last hidden row would take its More's line gets the row. Nothing fills the lines a project above
+ * you no longer draws: the section is shorter.
  * → { order (level-2 ids drawn), hidden (level-2 ids behind the section's More), groups: Map project id →
- *     { shown, hidden (entries, in the order drawn), mixed (it holds projects and notes) }, opened (Set: open projects
- *     showing something), guide (the deepest of those), rows (lines used) }
+ *     { shown, hidden (entries, in the order drawn), mixed (it holds projects and notes; above you, only the step down
+ *     counts, so never) }, opened (Set: open projects showing something), guide (the deepest of those), rows (lines used) }
  */
 export function treePlan({ index, notesBy = new Map(), slots = [], recency = new Map(), expanded = new Set(), hereId = null, rows: budget = PROJECT_ROWS }) {
   const held = (id) => heldBy(index, notesBy, id);
   const isOpen = (id) => expanded.has(id) && held(id).length > 0;
   const tops = [...index.values()].filter((entry) => entry.level === 2).map((entry) => entry.node.id);
-  const roots = new Set(slots.filter((id) => index.has(id)));
-  const onWay = new Set(hereId && index.get(hereId) ? index.get(hereId).path : []);
+  const here = hereId && index.get(hereId) ? index.get(hereId) : null;
+  const onWay = new Set(here ? here.path : []);
+  const above = (id) => onWay.has(id) && id !== hereId; // a project on the way down to where you are
+  const roots = new Set(here ? [here.path[0]] : slots.filter((id) => index.has(id)));
   const groups = [];
   const reach = (id) => {
     if (!isOpen(id)) return;
-    const group = { id, level: index.get(id).level, all: held(id), shown: new Set() };
+    const all = above(id) ? held(id).filter((entry) => entry.kind === 'project' && onWay.has(entry.id)) : held(id);
+    const group = { id, level: index.get(id).level, all, shown: new Set() };
     groups.push(group);
     for (const entry of group.all) {
       if (entry.kind !== 'project' || !(onWay.has(entry.id) || isOpen(entry.id))) continue;
@@ -495,12 +505,12 @@ export function treePlan({ index, notesBy = new Map(), slots = [], recency = new
     for (let i = 0; i < Math.max(projects.length, notes.length); i += 1) { if (projects[i]) out.push(projects[i]); if (notes[i]) out.push(notes[i]); }
     return out;
   };
-  const turns = [...groups].sort((a, b) => b.level - a.level).map((group) => ({
+  const turns = [...groups].filter((group) => !above(group.id)).sort((a, b) => (b.id === hereId) - (a.id === hereId) || b.level - a.level).map((group) => ({
     queue: alternate(group.all).filter((entry) => !group.shown.has(heldKey(entry))),
     add: (entry) => group.shown.add(heldKey(entry)),
     drop: (entry) => group.shown.delete(heldKey(entry)),
   }));
-  turns.push({
+  if (!here) turns.push({
     queue: tops.map((id, i) => ({ id, i, at: recency.get(id) || 0 })).filter((entry) => !roots.has(entry.id)).sort((a, b) => b.at - a.at || a.i - b.i),
     add: (entry) => roots.add(entry.id),
     drop: (entry) => roots.delete(entry.id),

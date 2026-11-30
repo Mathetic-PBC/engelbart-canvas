@@ -33,8 +33,10 @@ import {
 //     Project page, Keyboard shortcuts); then Settings and New note;
 //   fixed rows: Agents (the Inbox folded in; a count in a rounded square, its outline breathing while one runs, filled grey
 //     once all of them wait for you, 9+), Library (its size, 999+), Search;
-//   Projects: three level-2 projects always (a shortlist a click never reorders) and the rest while there is room; as many
-//     rows as the sidebar has room for, never fewer than ten, counting what is open under them and every More
+//   Projects: at the top-level project, three level-2 projects always (a shortlist a click never reorders) and the rest
+//     while there is room; in a project, only the way down to it and what it holds (2026-11-30: the projects above it
+//     draw neither their notes nor their other projects; the other level-2 projects are behind the section's More); as
+//     many rows as the sidebar has room for, never fewer than ten, counting what is open under them and every More
 //     (2026-11-17; it was ten, and a group showed five); one path open at a time; a project's notes under it, after its
 //     projects (2026-11-17), each row with its icon where a level holds both kinds; a guide line only beside the
 //     deepest group open; counts roll up, each agent once; the + (on hover) makes a project within that one; a level-2

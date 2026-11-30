@@ -91,10 +91,12 @@ app.whenReady().then(async () => {
     console.log('PASS gone to another tab and come back, the two are still side by side');
 
     /* ------------------------------------------------ another project place, and back; the window loaded again */
-    await click(wc, `[data-sb-project-row="${other}"]`);
+    // In a project the sidebar's tree draws only the way down to it (2026-11-30): the other one is behind Projects' More.
+    const goVia = async (id) => { await click(wc, '[data-sb-more="projects"]'); await click(wc, `[data-sb-panel="projects"] [data-tree-project="${id}"]`); };
+    await goVia(other);
     await until(async () => (await here(wc)) === other, 'Other, gone to');
     assert.equal((await panes(wc)).length, 1, 'Other has nothing beside it');
-    await click(wc, `[data-sb-project-row="${first}"]`);
+    await goVia(first);
     await until(async () => (await here(wc)) === first, 'First again');
     await until(async () => (await panes(wc)).length === 2, 'side by side after going to another project and back');
     await load();

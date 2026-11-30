@@ -46,14 +46,19 @@ app.whenReady().then(async () => {
     const made = await api(`createProjectWithWelcome({name:'Drag smoke', directory:${JSON.stringify(root)}})`);
     const pid = (made.project || made).id;
     const make = (name, parentId = null) => api(`createWorkspace(${JSON.stringify(pid)}, ${JSON.stringify({ name, ...(parentId ? { parentId } : {}) })})`);
-    const reading = await make('Reading'), writing = await make('Writing'), papers = await make('Papers', reading.id);
+    // In a project the sidebar draws only the way down to it and what it holds (2026-11-30): the three are in Shelf,
+    // and the app is open on Shelf, so Reading and Writing are both rows.
+    const shelf = await make('Shelf');
+    const reading = await make('Reading', shelf.id), writing = await make('Writing', shelf.id), papers = await make('Papers', reading.id);
+    const stateFile = path.join(root, '.engelbart', 'state.json');
+    fs.writeFileSync(stateFile, JSON.stringify({ ...JSON.parse(fs.readFileSync(stateFile, 'utf8')), projectId: pid, workspaceId: shelf.id }));
     wc.reload();
     const row = (id) => `[data-sb-project-row="${id}"]`;
     await until(() => js(wc, `!!document.querySelector('${row(reading.id)}') && !!document.querySelector('${row(writing.id)}')`).catch(() => false), 'the projects in the sidebar');
     // Reading open, so Papers is a row
     if (!(await js(wc, `!!document.querySelector('${row(papers.id)}')`))) await js(wc, `document.querySelector('[data-sb-chevron="${reading.id}"]').click()`);
     await until(() => js(wc, `!!document.querySelector('${row(papers.id)}')`), 'Papers under Reading');
-    const tree = async () => { const walk = (list) => list.map((node) => [node.name, walk(node.children)]).sort((x, y) => (x[0] < y[0] ? -1 : 1)); return walk((await api(`loadProject(${JSON.stringify(pid)})`)).workspaces).filter(([name]) => ['Reading', 'Writing', 'Papers'].includes(name)); };
+    const tree = async () => { const walk = (list) => list.map((node) => [node.name, walk(node.children)]).sort((x, y) => (x[0] < y[0] ? -1 : 1)); const all = (await api(`loadProject(${JSON.stringify(pid)})`)).workspaces; return walk([...all, ...((all.find((node) => node.id === shelf.id) || {}).children || [])]).filter(([name]) => ['Reading', 'Writing', 'Papers'].includes(name)); };
     assert.deepEqual(await tree(), [['Reading', [['Papers', []]]], ['Writing', []]]);
 
     // the page's own drag events, one DataTransfer for the whole drag

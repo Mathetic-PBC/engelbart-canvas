@@ -5,7 +5,9 @@
 // it was made in, beside that project's own projects; a level that holds both shows each row's icon and a level of one
 // kind shows none; the notes drawn there have left Sources; New note makes one in the project you are in and its row
 // comes into sight; + on a project still makes a project; and the section is as long as the sidebar has room for (more
-// than ten rows in a tall window, ten in a short one).
+// than ten rows in a tall window, ten in a short one). Since 2026-11-30, in a project the tree is only the way down to it
+// and what it holds: the projects above draw neither their notes nor their other projects, the other level-2 projects
+// are behind the section's More, and nothing is drawn in their place.
 // ENGELBART_NOTES_SHOTS=<dir> saves pictures.
 const { app, BrowserWindow } = require('electron');
 const assert = require('node:assert/strict');
@@ -80,7 +82,7 @@ app.whenReady().then(async () => {
     for (const name of ['Agents', 'Library', 'User studies', 'Fundraising']) await make(name);
     // Sidebar holds a project and five notes (a mixed level); Popups holds notes alone; User Interface holds a note beside its projects.
     const inSidebar = [];
-    for (const name of ['Names for levels of recursion', 'Copy button', 'Central organizer', 'Creating child projects', 'Row budget']) { inSidebar.push(await note(name, sidebar)); await pause(15); }
+    for (const name of ['Names for levels of recursion', 'Copy button', 'Central organizer', 'Creating child projects', 'Row budget', 'Hover cards', 'Drag into', 'Chevrons', 'Counts']) { inSidebar.push(await note(name, sidebar)); await pause(15); }
     const inPopups = [await note('Popup placement', popups), await note('Escape closes', popups)];
     const inUi = await note('Ad hoc changes', ui);
     const stateFile = path.join(root, '.engelbart', 'state.json');
@@ -94,18 +96,22 @@ app.whenReady().then(async () => {
     // Where you are: Sidebar's own project, then its notes, the one made last first, each with its icon.
     let rows = await section(wc);
     const under = (id) => rows.filter((row) => row.under === id).map((row) => row.id);
-    assert.deepEqual(under(sidebar), [...inSidebar].reverse(), `Sidebar's five notes, newest first: ${JSON.stringify(rows)}`);
+    const drawn = (id) => rows.some((row) => row.id === id);
+    assert.deepEqual(under(sidebar), [...inSidebar].reverse(), `Sidebar's notes, newest first: ${JSON.stringify(rows)}`);
     const at = (id) => rows.findIndex((row) => row.id === id);
-    assert.ok(at(icons) > at(sidebar) && at(icons) < at(inSidebar[4]), 'its project before its notes');
+    assert.ok(at(icons) > at(sidebar) && at(icons) < at(inSidebar[0]), 'its project before its notes');
     assert.equal(rows.find((row) => row.id === icons).icon, true, 'beside notes, the project shows its icon');
     assert.ok(rows.filter((row) => row.under === sidebar).every((row) => row.icon), 'and so does each note');
-    // User Interface's level: Sidebar, Popups and a note: mixed, icons. Popups is folded: its notes are not drawn.
-    assert.deepEqual(under(ui), [inUi]);
-    assert.equal(rows.find((row) => row.id === popups).icon, true);
-    assert.deepEqual(under(popups), []);
-    // Room: the window is tall, so the section is past ten rows and every level-2 project is drawn (no More).
+    // Above where you are (2026-11-30): User Interface draws only Sidebar, not its note or Popups; the other level-2
+    // projects are behind the section's More; the one row on User Interface's level draws no icon.
+    assert.deepEqual(rows.slice(0, 2).map((row) => row.id), [ui, sidebar], `the way down first: ${JSON.stringify(rows)}`);
+    assert.deepEqual(under(ui), [], 'User Interface\'s note is not drawn');
+    assert.equal(drawn(popups), false, 'nor Popups');
+    assert.equal(rows.filter((row) => row.kind === 'project' && row.id !== ui && row.id !== sidebar && row.id !== icons).length, 0, `no other project drawn: ${JSON.stringify(rows)}`);
+    assert.equal(rows.find((row) => row.id === sidebar).icon, false, 'alone on its level: no icon');
+    // Room: the window is tall, so the section is past ten rows; the only More is the section's.
     assert.ok(rows.length > 10, `more than ten rows in a tall window: ${rows.length}`);
-    assert.equal(rows.some((row) => row.kind === 'more'), false, `nothing behind More: ${JSON.stringify(rows.filter((row) => row.kind === 'more'))}`);
+    assert.deepEqual(rows.filter((row) => row.kind === 'more').map((row) => row.id), ['projects'], `only the section's More: ${JSON.stringify(rows.filter((row) => row.kind === 'more'))}`);
     const fits = await js(wc, '(()=>{const s=document.querySelector("[data-sb-scroll]");return s.scrollHeight<=s.clientHeight+1;})()');
     assert.equal(fits, true, 'and the sidebar does not scroll for it');
     // Sources: the project's folder no longer lists the notes made here.
@@ -113,21 +119,32 @@ app.whenReady().then(async () => {
 
     // New note: made in the project you are in, at the top of its notes, in sight.
     await click(wc, await until(() => spot(wc, '[data-sb-new-note]'), 'New note'));
-    rows = await until(async () => { const list = await section(wc); return list.filter((row) => row.under === sidebar).length === 6 ? list : null; }, 'the new note under Sidebar');
+    rows = await until(async () => { const list = await section(wc); return list.filter((row) => row.under === sidebar).length === inSidebar.length + 1 ? list : null; }, 'the new note under Sidebar');
     const fresh = rows.find((row) => row.under === sidebar);
     assert.match(fresh.name, /^Untitled Note/, 'the one made last is first');
     const tree = await api(wc, `loadProject(${JSON.stringify(pid)})`);
     assert.equal(tree.notes.find((one) => one.id === fresh.id).workspaceId, sidebar, 'made where you are');
     await shot(wc, '2-new-note');
 
-    // A level of notes alone: Popups, gone to, opens onto its two notes and draws no icon for them.
+    // Up the way to User Interface: now its projects and its note are drawn, and Sidebar's notes are put away.
+    await click(wc, await until(() => spot(wc, `[data-sb-project-row="${ui}"]`), 'User Interface'));
+    await until(async () => (await here(wc)) === ui, 'in User Interface');
+    rows = await until(async () => { const list = await section(wc); return list.some((row) => row.under === ui) ? list : null; }, 'User Interface\'s note');
+    assert.deepEqual(rows.filter((row) => row.under === ui).map((row) => row.id), [inUi]);
+    assert.ok([sidebar, popups].every((id) => rows.some((row) => row.id === id)), 'its two projects');
+    assert.deepEqual(rows.filter((row) => row.under === sidebar), [], 'Sidebar folded: its notes are put away');
+    assert.equal(rows.find((row) => row.id === popups).icon, true, 'its level holds both kinds: icons');
+    await shot(wc, '3-user-interface');
+
+    // A level of notes alone: Popups, gone to, opens onto its two notes and draws no icon for them; User Interface's
+    // note and Sidebar are no longer drawn.
     await click(wc, await until(() => spot(wc, `[data-sb-project-row="${popups}"]`), 'Popups'));
     await until(async () => (await here(wc)) === popups, 'in Popups');
-    rows = await until(async () => { const list = await section(wc); return list.some((row) => row.under === popups) ? list : null; }, 'Popups\' notes');
+    rows = await until(async () => { const list = await section(wc); return list.some((row) => row.under === popups) && !list.some((row) => row.under === ui) ? list : null; }, 'Popups\' notes alone');
     assert.deepEqual(rows.filter((row) => row.under === popups).map((row) => row.id), [...inPopups].reverse());
     assert.ok(rows.filter((row) => row.under === popups).every((row) => !row.icon), 'notes alone: no icons');
-    assert.deepEqual(rows.filter((row) => row.under === sidebar), [], 'Sidebar folded: its notes are put away');
-    await shot(wc, '3-popups');
+    assert.equal(rows.some((row) => row.id === sidebar), false, 'Sidebar, beside Popups, is not drawn');
+    await shot(wc, '4-popups');
 
     // + on a project still makes a project: the dialog that names one opens.
     await js(wc, `document.querySelector('[data-sb-new-child="${popups}"]').click()`);
@@ -138,11 +155,13 @@ app.whenReady().then(async () => {
     // A short window (the smallest the app allows): the section keeps to ten lines, and what has no line is behind a More.
     win.setSize(1440, 560);
     await pause(300);
+    await click(wc, await until(() => spot(wc, `[data-sb-project-row="${ui}"]`), 'User Interface'));
+    await until(async () => (await here(wc)) === ui, 'in User Interface');
     await click(wc, await until(() => spot(wc, `[data-sb-project-row="${sidebar}"]`), 'Sidebar'));
     await until(async () => (await here(wc)) === sidebar, 'in Sidebar');
     rows = await until(async () => { const list = await section(wc); return list.length <= 10 && list.some((row) => row.kind === 'more') ? list : null; }, 'ten lines in a short window');
     assert.ok(rows.some((row) => row.id === sidebar), 'where you are is still drawn');
-    await shot(wc, '4-short');
+    await shot(wc, '5-short');
 
     console.log(`project notes smoke: ok (${JSON.stringify({ tall: 'more than ten', short: rows.length })})`);
     app.exit(0);

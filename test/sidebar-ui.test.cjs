@@ -97,16 +97,26 @@ test('Agents: one count, running and to look at together, its outline breathing 
   assert.doesNotMatch(render({ entries: [{ id: 'old', node: 'sb', state: 'done' }] }).html, /data-sb-count="agents"/, 'nothing to count: no pill');
 });
 
-// 2026-11-17: the section is as long as the sidebar has room for (ten lines where nothing is measured, as here), so a
-// level-2 project past the three of the shortlist shows while there is a line for it.
-test('Projects: the way down to where you are open, its siblings, every level-2 project there is room for; this one marked', () => {
+// 2026-11-30 (Hudson: "when I'm on these child projects, they shouldn't show"): in a project, the tree is only the way
+// down to it and what it holds; the other level-2 projects are behind the section's More.
+test('Projects: the way down to where you are and what it holds, the rest behind More; this one marked', () => {
   const { html } = render();
   const section = between(html, 'data-sb-section="projects"', 'data-sb-section="sources"');
-  assert.deepEqual(attrs(section, 'data-sb-project-row'), ['gs', 'ui', 'sb', 'ic', 'mc', 'ag', 'lb']);
+  assert.deepEqual(attrs(section, 'data-sb-project-row'), ['ui', 'sb', 'ic'], 'not Middle Canvas beside it, nor the other level-2 projects');
   assert.match(section, /data-active="1"[^>]*data-sb-project-row="sb"/, 'Sidebar, where you are, marked');
-  assert.doesNotMatch(section, /data-sb-more="projects"/, 'seven lines of ten: nothing behind More');
-  assert.deepEqual(attrs(section, 'data-level'), ['2', '2', '3', '4', '3', '2', '2']);
+  assert.match(section, /data-sb-more="projects"/, 'the other level-2 projects are behind More');
+  assert.doesNotMatch(section, /data-sb-more="ui"/, 'a project above you has no More of its own');
+  assert.deepEqual(attrs(section, 'data-level'), ['2', '3', '4']);
   assert.doesNotMatch(section, /data-sb-row-icon/, 'no level holds notes: an indented row has no icon');
+});
+
+// 2026-11-17: the section is as long as the sidebar has room for (ten lines where nothing is measured, as here), so a
+// level-2 project past the three of the shortlist shows while there is a line for it (with no project you are in).
+test('Projects with no project you are in: every level-2 project there is room for', () => {
+  const { html } = render({ hereId: null });
+  const section = between(html, 'data-sb-section="projects"', 'data-sb-section="sources"');
+  assert.deepEqual(attrs(section, 'data-sb-project-row'), ['gs', 'ui', 'ag', 'lb']);
+  assert.doesNotMatch(section, /data-sb-more="projects"/);
 });
 
 // 2026-11-17 (Hudson, "option B"): a note is in Projects under the project it was made in, beside that project's own projects.
@@ -121,7 +131,7 @@ test('a project\'s notes are in the tree with its projects, the one made last fi
   assert.match(section, /data-sb-children="sb" data-guide="1" data-mixed="1"/);
   assert.equal(attrs(under, 'data-sb-row-icon').length, 3, 'a project and two notes at one level: three icons');
   assert.match(section, /data-sb-children="ui" data-guide="0" data-mixed="0"/, 'User Interface holds only projects');
-  assert.doesNotMatch(between(section, 'data-sb-project-row="mc"', 'data-sb-project-row="ag"'), /data-sb-tree-note/, 'Middle Canvas is folded: its note is not drawn');
+  assert.doesNotMatch(section, /data-sb-project-row="mc"|data-sb-tree-note="n2"/, 'Middle Canvas, beside Sidebar, is not drawn, nor its note');
   assert.doesNotMatch(section, /n9|Elsewhere/, 'a note made in no project is not in the tree');
   assert.match(section, /aria-label="Remove from this project"[^>]*data-sb-remove="n1"/, 'a note of the project you are in can be taken off it');
   const sources = between(html, 'data-sb-section="sources"', 'data-sb-foot');
@@ -145,16 +155,18 @@ test('a level of notes alone shows no icon; the note in front is where you are, 
 
 test('counts roll up, each agent once: a parent counts what is under it, folded or open; a number, no box', () => {
   const { html } = render();
-  const count = (id) => (html.match(new RegExp(`data-sb-count="${id}"[^>]*>([^<]+)<`)) || [])[1] || null;
-  assert.deepEqual([count('ui'), count('sb'), count('ic'), count('ag'), count('lb')], ['1', '1', '1', '1', null]);
+  const count = (id, from = html) => (from.match(new RegExp(`data-sb-count="${id}"[^>]*>([^<]+)<`)) || [])[1] || null;
+  assert.deepEqual([count('ui'), count('sb'), count('ic')], ['1', '1', '1']);
   assert.match(html, /<span class="sb-count running"[^>]*data-sb-count="ui"/, 'grey and breathing while it runs');
-  assert.match(html, /<span class="sb-count done"[^>]*data-sb-count="ag"/, 'dark once ready');
+  const top = render({ hereId: null }).html;
+  assert.deepEqual([count('ag', top), count('lb', top)], ['1', null]);
+  assert.match(top, /<span class="sb-count done"[^>]*data-sb-count="ag"/, 'dark once ready');
 });
 
 test('a + makes a project within the title\'s project or a row\'s, never in a fourth-level one; Ctrl+number only on level 2', () => {
   const { html } = render();
   assert.match(html, /aria-label="Create project within Engelbart"[^>]*data-sb-new-workspace="1"/);
-  assert.deepEqual(attrs(html, 'data-sb-new-child'), ['gs', 'ui', 'sb', 'mc', 'ag', 'lb'], 'Iconography is the fourth level: no +');
+  assert.deepEqual(attrs(html, 'data-sb-new-child'), ['ui', 'sb'], 'Iconography is the fourth level: no +');
   assert.match(html, /aria-label="User Interface, Ctrl\+2"/);
   assert.doesNotMatch(html, /aria-label="Sidebar, Ctrl/);
 });
@@ -162,7 +174,7 @@ test('a + makes a project within the title\'s project or a row\'s, never in a fo
 test('chevrons: down while open, up while folded; a level-2 project you are not in shows its own on hover', () => {
   const { html } = render();
   assert.match(html, /class="sb-chev" data-open="1"[^>]*data-sb-chevron="ui"/, 'User Interface: open, always shown');
-  assert.match(html, /class="sb-chev sb-on-hover" data-open="0"[^>]*data-sb-chevron="ag"/, 'Agents: folded, on hover');
+  assert.match(render({ hereId: null }).html, /class="sb-chev sb-on-hover" data-open="0"[^>]*data-sb-chevron="ag"/, 'Agents: folded, on hover');
   assert.match(html, /data-sb-children="sb" data-guide="1"/, 'the guide line beside the deepest group open');
   assert.match(html, /data-sb-children="ui" data-guide="0"/);
 });
