@@ -24,7 +24,8 @@ export function usePlaced(anchor, { gap = 6, align = 'start', cap = null, side =
     if (el.scrollTop !== scrolled) el.scrollTop = scrolled;
     for (const [child, top] of inside) if (child.scrollTop !== top) child.scrollTop = top;
     const want = cap ? Math.min(natural, cap) : natural;
-    const spot = place(anchor, { width, height: want }, { width: window.innerWidth || 1200, height: window.innerHeight || 800 }, { gap, align, side });
+    const view = (el.ownerDocument && el.ownerDocument.defaultView) || window; // the app's, or a window of its own it is drawn in
+    const spot = place(anchor, { width, height: want }, { width: view.innerWidth || 1200, height: view.innerHeight || 800 }, { gap, align, side });
     const next = { left: spot.left, top: spot.top, maxHeight: spot.maxHeight != null ? spot.maxHeight : want < natural ? want : null };
     setAt((prev) => (prev && prev.left === next.left && prev.top === next.top && prev.maxHeight === next.maxHeight ? prev : next));
   });

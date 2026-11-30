@@ -2441,7 +2441,7 @@ export default function Workspace({ tree, library, initialWorkspaceId, initialTa
   // while the document is written in. Each window names its document and how to find the conversation in it; its lines
   // are read from the document as it is now, so an answer still being written goes on being written there. It closes
   // with its ×, or when its conversation or its document is gone. Where it was put and how large is kept for the next.
-  const [bartWindows, setBartWindows] = React.useState([]); // [{ id, docKey, found: { anchor, nth }, at, box }], the one in front last
+  const [bartWindows, setBartWindows] = React.useState([]); // [{ id, docKey, found: { anchor, nth }, at, box, out }], the one in front last
   const openBartWindow = (docKey, q) => {
     const text = docsRef.current[docKey];
     if (typeof text !== 'string') return;
@@ -2449,7 +2449,7 @@ export default function Workspace({ tree, library, initialWorkspaceId, initialTa
     if (!found) return;
     setBartWindows((now) => {
       const open = now.find((win) => win.docKey === docKey && win.found.anchor === found.anchor && win.found.nth === found.nth);
-      if (open) return [...now.filter((win) => win !== open), open]; // open already: it comes to the front
+      if (open) return [...now.filter((win) => win !== open), open.out ? { ...open, raise: (open.raise || 0) + 1 } : open]; // open already: it comes to the front (out of the app: its own window does)
       const kept = readStored(BART_WINDOW_KEY), view = { width: window.innerWidth, height: window.innerHeight };
       const w = Number.isFinite(kept.w) ? kept.w : 460, h = Number.isFinite(kept.h) ? kept.h : 520, step = 28 * now.length;
       const box = placeWindow({ x: (Number.isFinite(kept.x) ? kept.x : view.width - w - 32) + step, y: (Number.isFinite(kept.y) ? kept.y : 96) + step, w, h }, view);
@@ -2459,6 +2459,10 @@ export default function Workspace({ tree, library, initialWorkspaceId, initialTa
   const moveBartWindow = (id, box) => { writeStored(BART_WINDOW_KEY, box); setBartWindows((now) => now.map((win) => (win.id === id ? { ...win, box } : win))); };
   const frontBartWindow = (id) => setBartWindows((now) => (now.length && now[now.length - 1].id === id ? now : [...now.filter((win) => win.id !== id), ...now.filter((win) => win.id === id)]));
   const closeBartWindow = (id) => setBartWindows((now) => now.filter((win) => win.id !== id));
+  // dragged out of the app's window (2026-11-30): a window of its own on the desktop, `out` where it went; back in only
+  // when that window could not be opened
+  const outBartWindow = (id, at) => setBartWindows((now) => now.map((win) => (win.id === id ? { ...win, out: at } : win)));
+  const inBartWindow = (id) => setBartWindows((now) => now.map((win) => (win.id === id ? { ...win, out: null } : win)));
   // each window's conversation as its document has it now; one whose conversation is gone closes, and one whose first
   // line was rewritten (its title, its question) is found by that line from then on
   const bartShown = bartWindows.map((win) => ({ win, got: typeof docs[win.docKey] === 'string' ? threadLines(docs[win.docKey], win.found, win.at) : null }));
@@ -2701,9 +2705,11 @@ export default function Workspace({ tree, library, initialWorkspaceId, initialTa
 
         <div data-page-card="1" style={{ flex: '1 1 0', minWidth: 0, minHeight: 0, display: 'flex', overflow: 'hidden', background: '#fff', borderRadius: railShown ? '12px 0 0 12px' : 0, boxShadow: railShown ? '0 0 0 1px rgba(0,0,0,.045)' : 'none' }}>
 
-        {/* Bart conversations opened in windows of their own (2026-11-22): over everything, the one pressed last in front. */}
+        {/* Bart conversations opened in windows of their own (2026-11-22): over everything, the one pressed last in front;
+            one dragged out of the app's window (2026-11-30) drawn in its own window on the desktop. */}
         {active && bartShown.map(({ win, got }, i) => got && (
-          <BartWindow key={win.id} id={win.id} title={got.title} box={win.box} front={i === bartShown.length - 1} onBox={(box) => moveBartWindow(win.id, box)} onFront={() => frontBartWindow(win.id)} onClose={() => closeBartWindow(win.id)}>
+          <BartWindow key={win.id} id={win.id} title={got.title} box={win.box} front={i === bartShown.length - 1} onBox={(box) => moveBartWindow(win.id, box)} onFront={() => frontBartWindow(win.id)} onClose={() => closeBartWindow(win.id)}
+            out={win.out || null} raise={win.raise || 0} onOut={(at) => outBartWindow(win.id, at)} onIn={() => inBartWindow(win.id)}>
             {/* (a line of the document's own before and after: the editor draws no document that starts or ends on a card) */}
             <DocEditor {...editorProps} docKey={`bartwin:${win.id}`} text={`\n${got.text}\n`} readOnly onChange={noChange} viewOf={noView} />
           </BartWindow>

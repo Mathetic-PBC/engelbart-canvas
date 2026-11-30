@@ -67,3 +67,18 @@ export function dragWindow(start, how, dx, dy, view) {
   if (how.includes('n')) { h = Math.max(WINDOW_MIN.h, start.h - dy); y = start.y + start.h - h; if (y < 0) { h += y; y = 0; } }
   return { x: Math.round(x), y: Math.round(y), w: Math.round(Math.min(w, view.width)), h: Math.round(Math.min(h, view.height)) };
 }
+
+/* Out of the app's window (2026-11-30, Hudson: "allow me t drag these prompt windows outside engelbart, just like cmd cmd
+ * works on any screen"). A window dragged by its bar to the app window's edge or past it leaves it: it becomes a window of
+ * its own on the desktop (BartWindow.jsx opens it, main/bart-window-out.cjs lets it open and floats it), under the pointer
+ * where the bar was held, its size kept. The edge counts as past it: a window that fills the screen (full screen, or as
+ * wide as the display) has no outside the pointer can reach. */
+export const OUT_NAME = 'engelbart-bart-window:'; // the name main lets such a window open under, with the window's id after it
+/** Whether a pointer at (x, y), in the app window's own px, is at its edge or past it. */
+export function leftApp(x, y, view) { return x <= 0 || y <= 0 || x >= view.width - 1 || y >= view.height - 1; }
+/** Where the window goes on the screen: `screen` the pointer there, `grab` where in the window it holds it, `box` its size. */
+export function outBox(screen, grab, box) {
+  return { x: Math.round(screen.x - grab.x), y: Math.round(screen.y - grab.y), w: Math.round(Math.max(WINDOW_MIN.w, box.w)), h: Math.round(Math.max(WINDOW_MIN.h, box.h)) };
+}
+/** window.open's features for it. */
+export function outFeatures(box) { return `left=${box.x},top=${box.y},width=${box.w},height=${box.h}`; }

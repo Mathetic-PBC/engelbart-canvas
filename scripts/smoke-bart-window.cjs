@@ -6,6 +6,10 @@
 // hidden, against disposable data: an answer's foot has the button left of Delete; pressed, the conversation (that one
 // alone) is in a window over the app; its bar drags it, over the sidebar too; its corner sizes it; the document is still
 // written in with it open; a second conversation opens a second window; the × closes one.
+// Dragged out (2026-11-30, Hudson: "allow me t drag these prompt windows outside engelbart, just like cmd cmd works on any
+// screen"): its bar taken past the app window's edge makes it a window of its own (hidden here, as the app's is), under the
+// pointer where the bar was held, following it until let go; it shows the conversation with the app's styles, takes dark
+// mode as the app does, opens a link on the app's Stage, and closes with its ×, or with the app's page.
 // ENGELBART_SHOTS=<folder>: the window as drawn, to look at.
 const { app, BrowserWindow } = require('electron');
 const assert = require('node:assert/strict');
@@ -42,7 +46,7 @@ const drag = async (wc, from, by) => {
   mouse(wc, 'mouseUp', from.x + by.x, from.y + by.y);
   await pause(250);
 };
-const DOC = ['Notes above the first chat.', '@chat why is the sky blue?', 'bart> Because of Rayleigh scattering.', 'bart> Shorter wavelengths scatter more than longer ones.', 'bart> *3 s*', '', 'Notes between the two.', '@chat and at sunset?', 'bart> The light crosses more air, and the blue is scattered away.', 'bart> *2 s*', '', 'Notes below.', ''].join('\n');
+const DOC = ['Notes above the first chat.', '@chat why is the sky blue?', 'bart> Because of Rayleigh scattering.', 'bart> Shorter wavelengths scatter more than longer ones.', 'bart> *3 s*', '', 'Notes between the two.', '@chat and at sunset?', 'bart> The light crosses more air, and the blue is scattered away ([more](http://127.0.0.1:9/sunset)).', 'bart> *2 s*', '', 'Notes below.', ''].join('\n');
 
 app.whenReady().then(async () => {
   let failed = false;
@@ -125,6 +129,95 @@ app.whenReady().then(async () => {
     await until(async () => (await windows()).length === 1, 'closed with its ×');
     assert.equal((await windows())[0].title, 'and at sunset?');
     console.log('PASS each conversation has its own window, and the × closes one');
+
+    /* ------------------------------------------------ dragged past the app window's edge: a window of its own */
+    let outWin = null;
+    wc.on('did-create-window', (child) => { outWin = child; });
+    const at0 = win.getContentBounds();
+    const outBar = await rect(wc, '[data-bart-window-bar]'), inBox = await rect(wc, '[data-bart-window]');
+    const grab = { x: 60 + (outBar.x - inBox.x), y: 18 + (outBar.y - inBox.y) };
+    const point = (type, x, y) => mouse(wc, type, x, y, { globalX: at0.x + x, globalY: at0.y + y });
+    const from = { x: outBar.x + 60, y: outBar.y + 18 };
+    point('mouseMove', from.x, from.y); point('mouseDown', from.x, from.y);
+    const path1 = []; for (let i = 1; i <= 10; i += 1) path1.push({ x: Math.round(from.x + ((-40 - from.x) * i) / 10), y: from.y + 4 * i });
+    for (const p of path1) { point('mouseMove', p.x, p.y); await pause(30); }
+    await until(() => outWin && js(outWin.webContents, '!!document.querySelector("[data-bart-window-out]")').catch(() => false), 'its window of its own, drawn');
+    assert.equal(outWin.isVisible(), false, 'smoke runs must not show its window either');
+    assert.equal(await js(wc, 'document.querySelectorAll("[data-bart-window]").length'), 0, 'gone from the app\'s window');
+    // still held: it follows the pointer on the screen, out of the app's window, to wherever it is let go
+    const last = { x: -260, y: from.y + 140 };
+    for (let i = 1; i <= 6; i += 1) { point('mouseMove', Math.round(-40 + ((last.x + 40) * i) / 6), Math.round(path1[9].y + ((last.y - path1[9].y) * i) / 6)); await pause(30); }
+    point('mouseUp', last.x, last.y);
+    await pause(300);
+    const placed = outWin.getBounds();
+    assert.deepEqual([placed.x, placed.y, placed.width, placed.height], [at0.x + last.x - grab.x, at0.y + last.y - grab.y, inBox.w, inBox.h], `under the pointer where its bar was held, its size kept (${JSON.stringify(placed)})`);
+    assert.equal(outWin.isAlwaysOnTop(), true, 'over other apps, as the ⌘⌘ bar is');
+    const outView = () => js(outWin.webContents, '(()=>{const w=document.querySelector("[data-bart-window-out]");return w?{title:w.getAttribute("aria-label"),doc:document.title,text:w.querySelector("[data-bart-window-body]").innerText.replace(/\\s+/g," ").trim()}:null})()');
+    const shown = await outView();
+    assert.equal(shown.title, 'and at sunset?');
+    assert.equal(shown.doc, 'and at sunset?', 'the window is named for the conversation');
+    assert.ok(shown.text.includes('crosses more air') && !shown.text.includes('Rayleigh'), `that conversation (${shown.text})`);
+    const font = (c) => js(c, 'getComputedStyle(document.getElementById("root")).fontFamily');
+    assert.equal(await font(outWin.webContents), await font(wc), 'the app\'s type');
+    console.log('PASS dragged past the app window\'s edge, it is a window of its own under the pointer, showing the conversation in the app\'s styles');
+    const shot = async (name) => { if (!process.env.ENGELBART_SHOTS) return; await pause(300); fs.writeFileSync(path.join(process.env.ENGELBART_SHOTS, name), (await outWin.webContents.capturePage(undefined, { stayHidden: true, stayAwake: true })).toPNG()); };
+    await shot('bart-window-out.png');
+
+    /* ------------------------------------------------ dark mode, as the app's window has it */
+    const ground = (c) => js(c, 'getComputedStyle(document.querySelector("[data-bart-window]")||document.getElementById("root")).backgroundColor');
+    const light = await ground(outWin.webContents);
+    const theme0 = await js(wc, 'document.documentElement.getAttribute("data-theme")');
+    await js(wc, 'document.documentElement.setAttribute("data-theme","dark")');
+    await until(async () => (await js(outWin.webContents, 'document.documentElement.getAttribute("data-theme")')) === 'dark', 'dark in its window too');
+    const dark = await ground(outWin.webContents);
+    await shot('bart-window-out-dark.png');
+    assert.notEqual(dark, light, `its ground turns (${light} → ${dark})`);
+    await js(wc, theme0 == null ? 'document.documentElement.removeAttribute("data-theme")' : `document.documentElement.setAttribute("data-theme",${JSON.stringify(theme0)})`);
+    console.log('PASS it turns dark and back with the app');
+
+    /* ------------------------------------------------ a link in it opens on the app's Stage */
+    const tabs0 = await js(wc, 'document.querySelectorAll("[data-stage-tab]").length');
+    const link = await js(outWin.webContents, '(()=>{const a=document.querySelector("[data-bart-window-out] a[data-link]");if(!a)return null;const r=a.getBoundingClientRect();return{x:Math.round(r.x+r.width/2),y:Math.round(r.y+r.height/2),href:a.getAttribute("href")}})()');
+    assert.ok(link && /127\.0\.0\.1:9/.test(link.href), 'its answer\'s link');
+    await click(outWin.webContents, link.x, link.y);
+    await until(async () => (await js(wc, 'document.querySelectorAll("[data-stage-tab]").length')) > tabs0 || js(wc, '[...document.querySelectorAll("[data-stage-tab]")].some((t)=>/127\\.0\\.0\\.1|sunset/.test(t.textContent+(t.title||"")))'), 'the link on the Stage');
+    console.log(`PASS a link in it opens on the app's Stage (tabs ${tabs0} → ${await js(wc, '[...document.querySelectorAll("[data-stage-tab]")].map((t)=>t.textContent.trim()).join(" | ")')})`);
+
+    /* ------------------------------------------------ its × closes it; the conversation stays in the document */
+    const x = await js(outWin.webContents, '(()=>{const r=document.querySelector("[data-bart-window-close]").getBoundingClientRect();return{x:Math.round(r.x+r.width/2),y:Math.round(r.y+r.height/2)}})()');
+    const closing = outWin;
+    await click(outWin.webContents, x.x, x.y);
+    await until(() => closing.isDestroyed(), 'its window closed by its ×');
+    await pause(300);
+    assert.equal(await js(wc, 'document.querySelectorAll("[data-bart-window]").length'), 0, 'and not back in the app\'s window');
+    assert.ok(await js(wc, '[...document.querySelectorAll("[data-doc-pane=\\"0\\"] [data-line]")].some((el)=>/at sunset/.test(el.dataset.raw||el.textContent))'), 'the conversation is still in the document');
+    console.log('PASS its × closes it');
+
+    /* ------------------------------------------------ closed as a window (⌘⇧W): gone from the app too; the app's page reloaded: it goes */
+    const popOut = async () => {
+      outWin = null;
+      await press(1);
+      await until(async () => (await windows()).length === 1, 'in the app again');
+      const b = await rect(wc, '[data-bart-window-bar]');
+      const f = { x: b.x + 60, y: b.y + 18 };
+      point('mouseMove', f.x, f.y); point('mouseDown', f.x, f.y);
+      for (let i = 1; i <= 8; i += 1) { point('mouseMove', f.x, Math.round(f.y + ((-30 - f.y) * i) / 8)); await pause(30); }
+      point('mouseUp', f.x, -30);
+      await until(() => outWin && js(outWin.webContents, '!!document.querySelector("[data-bart-window-out]")').catch(() => false), 'out again, past the top');
+      return outWin;
+    };
+    const second = await popOut();
+    second.close();
+    await until(() => second.isDestroyed(), 'closed as a window');
+    await pause(1200);
+    assert.equal(await js(wc, 'document.querySelectorAll("[data-bart-window]").length'), 0, 'closed as a window: not back in the app');
+    await press(1);
+    await until(async () => (await windows()).length === 1, 'opened again after, in the app as before');
+    console.log('PASS closed as a window, it is gone from the app too, and opens again as before');
+    const third = await popOut();
+    wc.reload();
+    await until(() => third.isDestroyed(), 'gone with the app\'s page');
+    console.log('PASS the app\'s page reloaded, its window goes');
     console.log('bart window smoke: ok');
   } catch (err) {
     failed = true;

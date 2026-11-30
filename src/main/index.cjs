@@ -99,6 +99,7 @@ const { createProcesses: createRunProcesses } = require('./build/run-processes.c
 const { createRunner: createBuildRunner, createFakeRunner: createFakeBuildRunner } = require('./build/runner.cjs');
 const { EDGES: WINDOW_EDGES, resizedBounds } = require('./window-edges.cjs');
 const { windowOpenRoute } = require('./window-open.cjs');
+const { isBartWindow, bartWindowOptions, attachBartWindow, moveBartWindow } = require('./bart-window-out.cjs');
 const { hasTestMode } = require('./developer.cjs');
 const { createRunLog } = require('./bart/runlog.cjs');
 const { createAgentMapWindow } = require('./agent-map/window.cjs');
@@ -449,6 +450,15 @@ function registerTerminalIpc() {
       // A send-only gesture is deliberately ignored when malformed.
     }
   });
+  // A Bart conversation's window dragged out of this one follows the pointer (./bart-window-out.cjs).
+  ipcMain.on('bart-window:move', (event, id, x, y) => {
+    try {
+      assertTrustedRenderer(event, APP_URL);
+      moveBartWindow(event.sender, String(id), Number(x), Number(y));
+    } catch {
+      // A send-only gesture is deliberately ignored when malformed.
+    }
+  });
   // A Stage starts (true) or stops (false) taking its window's new-window links; the window's open handler asks.
   ipcMain.on('stage:links', (event, on) => {
     try {
@@ -691,11 +701,20 @@ function openWindow({ place = null, bounds = null, from = null, fullScreen = fal
   // What the page would open in a new window or tab (a ⌘-click on a link): a new Stage tab while one of this window's
   // Stages listens, else the default browser; GitHub's sign-in pages always the default browser; untrusted schemes remain
   // closed (window-open.cjs).
-  win.webContents.setWindowOpenHandler(({ url }) => {
+  const openLink = (url) => {
     const route = windowOpenRoute(url, { stage: ctx.stageListeners > 0 });
     const sent = !!route && route.to === 'stage' && windows.send(ctx, 'stage:open-link', { url: route.url, newTab: true });
     if (route && !sent) void electronShell.openExternal(route.url).catch(() => {});
+  };
+  // A Bart conversation's window dragged out of this one (2026-11-30, ./bart-window-out.cjs) is the one window it opens.
+  win.webContents.setWindowOpenHandler((details) => {
+    if (isBartWindow(details)) return { action: 'allow', overrideBrowserWindowOptions: bartWindowOptions({ dark: appearanceDark }) };
+    openLink(details.url);
     return { action: 'deny' };
+  });
+  win.webContents.on('did-create-window', (child, details) => {
+    if (isBartWindow(details)) attachBartWindow(child, win.webContents, { name: details.frameName, openLink, headless: process.env.ENGELBART_HEADLESS === '1' });
+    else child.destroy(); // (none other is allowed)
   });
   win.webContents.on('will-navigate', (event, url) => {
     if (url !== win.webContents.getURL()) event.preventDefault();

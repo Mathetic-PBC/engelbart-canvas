@@ -637,7 +637,7 @@ export default class DocEditor extends React.Component {
     this.docListeners = {
       keydown: (e) => { if (!inEd(e)) return; this.held = false; if (inTitle(e)) { this.titleKey(e); return; } if (this.escapeShut(e)) return; if (inBuild(e)) this.buildKey(e); else if (inDiscover(e)) this.discoverKey(e); else if (inFollow(e)) this.followKey(e); else this.editorKey(e); },
       input: (e) => { if (!inEd(e)) return; if (inTitle(e)) { this.titleInput(e.target); return; } if (inBuild(e)) this.buildInput(e.target); else if (inDiscover(e)) this.discoverInput(e.target); else if (inFollow(e)) this.followInput(e.target); else this.editorInput(); },
-      beforeinput: (e) => { if (!inEd(e) || inFollow(e)) return; const sel = getSelection(); this.bulkDelete = /^delete/.test(e.inputType || '') && !!sel && !sel.isCollapsed; },
+      beforeinput: (e) => { if (!inEd(e) || inFollow(e)) return; const sel = this.hostSel(); this.bulkDelete = /^delete/.test(e.inputType || '') && !!sel && !sel.isCollapsed; },
       paste: (e) => { if (!inEd(e)) return; if (inBuild(e)) this.buildPaste(e); else if (inAsk(e)) this.followPaste(e); else if (!inFollow(e)) this.editorPaste(e); if (inFollow(e)) this.fieldPaste(e); },
       // A copy or a cut of the document is its markdown (editorCopy); in a field of its own it is the browser's, as a paste is.
       copy: (e) => { if (inEd(e) && !inFollow(e)) this.editorCopy(e, false); },
@@ -712,12 +712,15 @@ export default class DocEditor extends React.Component {
       compositionstart: () => { this.composing = true; },
       compositionend: (e) => { this.composing = false; if (inEd(e) && !inFollow(e)) this.editorInput(); },
     };
-    Object.entries(this.docListeners).forEach(([k, f]) => document.addEventListener(k, f));
-    document.addEventListener('scroll', this.buildScrolled, true); // a card's diff scrolls on its own; redraws put it back
-    document.addEventListener('keydown', this.touched, true); // replyArrived
-    document.addEventListener('scroll', this.streamScrolled, true); // so does an answer so far (placeStreams)
-    document.addEventListener('pointerdown', this.citeCardDown, true);
-    window.addEventListener('resize', this.fitFollows);
+    // On the document it is drawn in: the app's, or the window of its own a Bart conversation was dragged out to
+    // (2026-11-30, BartWindow.jsx), whose keys, presses, copies and selection are its own.
+    const doc = this.listenDoc = this.hostDoc();
+    Object.entries(this.docListeners).forEach(([k, f]) => doc.addEventListener(k, f));
+    doc.addEventListener('scroll', this.buildScrolled, true); // a card's diff scrolls on its own; redraws put it back
+    doc.addEventListener('keydown', this.touched, true); // replyArrived
+    doc.addEventListener('scroll', this.streamScrolled, true); // so does an answer so far (placeStreams)
+    doc.addEventListener('pointerdown', this.citeCardDown, true);
+    (doc.defaultView || window).addEventListener('resize', this.fitFollows);
     this.syncEditor();
     this.needMade();
     Promise.resolve().then(() => this.runClock());
@@ -802,12 +805,13 @@ export default class DocEditor extends React.Component {
     this.mounted = false; clearTimeout(this.pickerT); clearTimeout(this.peekT); clearTimeout(this.viewT); clearInterval(this.clock);
     if (this.scrollRef.current && this.scrollRef.current.removeEventListener) this.scrollRef.current.removeEventListener('wheel', this.noZoom);
     if (this.resizeObs) this.resizeObs.disconnect();
-    window.removeEventListener('resize', this.fitFollows);
-    Object.entries(this.docListeners || {}).forEach(([k, f]) => document.removeEventListener(k, f));
-    document.removeEventListener('scroll', this.buildScrolled, true);
-    document.removeEventListener('keydown', this.touched, true);
-    document.removeEventListener('scroll', this.streamScrolled, true);
-    document.removeEventListener('pointerdown', this.citeCardDown, true);
+    const doc = this.listenDoc || document;
+    (doc.defaultView || window).removeEventListener('resize', this.fitFollows);
+    Object.entries(this.docListeners || {}).forEach(([k, f]) => doc.removeEventListener(k, f));
+    doc.removeEventListener('scroll', this.buildScrolled, true);
+    doc.removeEventListener('keydown', this.touched, true);
+    doc.removeEventListener('scroll', this.streamScrolled, true);
+    doc.removeEventListener('pointerdown', this.citeCardDown, true);
     clearTimeout(this.citeCardT);
     for (const id of this.timers) clearTimeout(id);
     this.timers.clear();
@@ -1032,7 +1036,7 @@ export default class DocEditor extends React.Component {
     return true;
   }
   caretRect() {
-    const sel = getSelection(); if (!sel || !sel.rangeCount) return null;
+    const sel = this.hostSel(); if (!sel || !sel.rangeCount) return null;
     const r = sel.getRangeAt(0).getBoundingClientRect(); return { left: r.left, right: r.right, top: r.top, bottom: r.bottom };
   }
   // Where the @ menu hangs now: the document's caret, or the caret of the follow-up field it was opened in.
@@ -1066,6 +1070,9 @@ export default class DocEditor extends React.Component {
   // Each line read in place (a line inside a code block is code). Kept per array, so a loop over one array reads it once.
   parsedOf(ls) { let ps = this.parsedCache.get(ls); if (!ps) { ps = parseLines(ls); this.parsedCache.set(ls, ps); } return ps; }
   editorEl() { return this.edRef.current; }
+  /** The document the editor is drawn in (the app's, or a Bart conversation's window of its own), and its selection. */
+  hostDoc() { const el = this.scrollRef.current || this.edRef.current; return (el && el.ownerDocument) || document; }
+  hostSel() { const doc = this.hostDoc(), view = doc !== document && doc.defaultView; return view && typeof view.getSelection === 'function' ? view.getSelection() : getSelection(); }
   // Lines the person cannot type in: an @bart line once something stands under it, a run at work, the closing line of an
   // answer (it is the card's foot), an answer folded away, the lines of an @brainstorm card. Every line of an agent's answer
   // too (2026-10-16, Hudson: an answer is what the agent said, read and copied, not typed over; it was editable from
@@ -2782,7 +2789,7 @@ export default class DocEditor extends React.Component {
     if (!found || !found.turn.answered || found.turn.pending || found.thread.turns[found.thread.turns.length - 1] !== found.turn) return;
     const { from, to } = found.thread, act = document.activeElement, ed = this.editorEl();
     const caretHere = () => {
-      const sel = typeof getSelection === 'function' ? getSelection() : null, node = sel && sel.anchorNode;
+      const sel = this.hostSel(), node = sel && sel.anchorNode;
       const el = node && (node.nodeType === 1 ? node : node.parentElement), row = el && el.closest ? el.closest('[data-line]') : null;
       const n = row ? Number(row.dataset.line) : -1; return n >= from && n <= to;
     };
@@ -3127,7 +3134,7 @@ export default class DocEditor extends React.Component {
     const pane = this.scrollRef.current; if (this.pressed || !pane || Date.now() - this.wheelAt < 400) return null;
     const act = document.activeElement; let el = null;
     if (act === ed) {
-      const sel = getSelection(), n = sel && sel.rangeCount ? sel.focusNode : null, at = n && (n.nodeType === 1 ? n : n.parentElement);
+      const sel = this.hostSel(), n = sel && sel.rangeCount ? sel.focusNode : null, at = n && (n.nodeType === 1 ? n : n.parentElement);
       el = at && at.closest ? at.closest('[data-line]') : null;
     } else if (act && act !== ed && ed.contains(act) && act.matches && act.matches('textarea, input')) el = act;
     if (!el || !ed.contains(el) || !rows.some((d) => d.compareDocumentPosition(el) & 4)) return null; // 4: it follows the row
@@ -3275,10 +3282,10 @@ export default class DocEditor extends React.Component {
   setSelection(line, a, b) {
     const ed = this.editorEl(); if (!ed) return; const d = ed.querySelector(`[data-line="${line}"]`); const t = d && d.querySelector('.t'); if (!t) return;
     const s = this.edgeOfPicture(t, a) || this.posIn(t, this.rawToDisplay(t, a)), e = this.edgeOfPicture(t, b) || this.posIn(t, this.rawToDisplay(t, b));
-    getSelection().setBaseAndExtent(s.node, s.offset, e.node, e.offset);
+    this.hostSel().setBaseAndExtent(s.node, s.offset, e.node, e.offset);
   }
   caretInfo() {
-    const sel = getSelection(); if (!sel || !sel.rangeCount) return null; const ed = this.editorEl(); if (!ed || !ed.contains(sel.anchorNode)) return null;
+    const sel = this.hostSel(); if (!sel || !sel.rangeCount) return null; const ed = this.editorEl(); if (!ed || !ed.contains(sel.anchorNode)) return null;
     const anchor = this.caretAt(sel.anchorNode, sel.anchorOffset), focus = this.caretAt(sel.focusNode, sel.focusOffset) || anchor;
     return anchor ? { anchor, focus } : null;
   }
@@ -3305,7 +3312,7 @@ export default class DocEditor extends React.Component {
   // at the start of the next line (the start) or the end of the line before (the end): select all puts both ends on the
   // editor itself, and a drag can end on an answer's foot or start in a row's margin.
   selEnds() {
-    const sel = getSelection(), ed = this.editorEl(); if (!sel || !sel.rangeCount || !ed) return null;
+    const sel = this.hostSel(), ed = this.editorEl(); if (!sel || !sel.rangeCount || !ed) return null;
     const range = sel.getRangeAt(0); if (!ed.contains(range.startContainer) || !ed.contains(range.endContainer)) return null;
     const ls = this.lines(), ps = this.parsedOf(ls), rows = [...ed.querySelectorAll('[data-line]')];
     const lineEnd = (d) => { const i = Number(d.dataset.line); return { line: i, offset: lineText(ps[i] || parseLine(''), ls[i] ?? '').length }; };
@@ -3323,13 +3330,13 @@ export default class DocEditor extends React.Component {
 
   /* ---------------------------------------------------------------- events */
   multiLine() {
-    const sel = getSelection(); if (!sel || sel.isCollapsed || !sel.rangeCount) return false;
+    const sel = this.hostSel(); if (!sel || sel.isCollapsed || !sel.rangeCount) return false;
     const r = sel.getRangeAt(0), lineOf = (n) => { const el = n.nodeType === 1 ? n : n.parentElement; return el && el.closest('[data-line]'); };
     const a = lineOf(r.startContainer), b = lineOf(r.endContainer); return !!(a || b) && a !== b;
   }
   // The first and last line a selection touches; null when either end is outside the lines (select all starts on the root).
   selLines() {
-    const sel = getSelection(); if (!sel || !sel.rangeCount) return null;
+    const sel = this.hostSel(); if (!sel || !sel.rangeCount) return null;
     const r = sel.getRangeAt(0), lineOf = (n) => { const el = n.nodeType === 1 ? n : n.parentElement, d = el && el.closest('[data-line]'); return d ? Number(d.dataset.line) : null; };
     const a = lineOf(r.startContainer), b = lineOf(r.endContainer); return a == null || b == null ? null : [Math.min(a, b), Math.max(a, b)];
   }
@@ -3349,7 +3356,7 @@ export default class DocEditor extends React.Component {
     }
     const line = ls[c.anchor.line] ?? '', p = this.parsedOf(ls)[c.anchor.line] || parseLine(line);
     if (p.type === 'img' && a === b) {
-      const sel = getSelection(), box = sel && sel.anchorNode && sel.anchorNode.nodeType === 3 ? sel.anchorNode.parentNode.querySelector('[data-img-line]') : null;
+      const sel = this.hostSel(), box = sel && sel.anchorNode && sel.anchorNode.nodeType === 3 ? sel.anchorNode.parentNode.querySelector('[data-img-line]') : null;
       if (!box || (sel.anchorNode !== box.previousSibling && sel.anchorNode !== box.nextSibling)) { this.setSelection(c.anchor.line, a, a); return; }
     }
     const key = p.type === 'img' || isCode(p) || isFence(p) ? '' : this.openIdx(tokensOf(p, line), a, b, this.linksShut(p)).join(',');
@@ -3798,7 +3805,7 @@ export default class DocEditor extends React.Component {
   // browser's to copy. Cut then deletes the selection as Backspace does, through the input path (bulkDelete is what
   // beforeinput sets for Backspace), so the document, the caret and undo are Backspace's.
   editorCopy(e, cut) {
-    const sel = getSelection(); if (!sel || sel.isCollapsed || !e.clipboardData) return;
+    const sel = this.hostSel(); if (!sel || sel.isCollapsed || !e.clipboardData) return;
     const ends = this.selEnds(); if (!ends) return;
     const ls = this.lines(); if (ends.start.line === ends.end.line && this.cardsOf(ls).lines.has(ends.start.line)) return;
     const text = selectionMarkdown(ls, ends.start, ends.end); if (!text) return;
@@ -3818,7 +3825,7 @@ export default class DocEditor extends React.Component {
   // (a word, a line) is the browser's, and so is a press on what is selected already (it drags that text). With Shift,
   // the selection is taken from where it began to the press. → whether the press was taken.
   lockedDrag(e) {
-    const ed = this.editorEl(), sel = getSelection();
+    const ed = this.editorEl(), sel = this.hostSel();
     if (!ed || !sel || e.detail > 1 || typeof document.caretPositionFromPoint !== 'function') return false;
     const inside = (node) => !!node && ed.contains(node) && !(node.nodeType === 1 ? node : node.parentElement).closest('textarea, input');
     const lockedAt = (node) => { const el = node && (node.nodeType === 1 ? node : node.parentElement); return !!(el && el.closest && el.closest('[data-line][data-readonly]')); };
@@ -3995,7 +4002,7 @@ export default class DocEditor extends React.Component {
     // The space under a card, with a row under it (2026-10-13), puts the caret on a line there (gapAt); the space between
     // two other rows is the browser's, which puts the caret on the nearer one.
     if (e.target === this.editorEl()) {
-      if (!this.downOnRoot || !getSelection().isCollapsed) return;
+      if (!this.downOnRoot || !this.hostSel().isCollapsed) return;
       this.cancelEdit();
       // Level with a picture alone on its line (2026-10-15): the caret goes before it or after it, the side nearer the press.
       const pictured = [...(e.target.querySelectorAll ? e.target.querySelectorAll('[data-line]') : [])].find((row) => { const r = row.getBoundingClientRect(); return r.height && r.top <= e.clientY && e.clientY < r.bottom; });
@@ -4011,7 +4018,7 @@ export default class DocEditor extends React.Component {
       return;
     }
     // A heading's space above its text, right under a card: the same, when the press was there too.
-    if (this.downGap && !this.downOnRoot && getSelection().isCollapsed) {
+    if (this.downGap && !this.downOnRoot && this.hostSel().isCollapsed) {
       const pressed = this.downGap; this.downGap = null;
       if (this.editing) this.cancelEdit();
       const gap = this.gapAt(e.target, e.clientY);
@@ -4209,7 +4216,7 @@ export default class DocEditor extends React.Component {
     return sections.length ? sections : null;
   }
   // The page past the editor: the same rule as the editor's own empty space, for a drag released below or beside the text.
-  docClick = (e) => { if (e.target !== e.currentTarget || !this.downOnPage || !getSelection().isCollapsed) return; this.docClickInternal(); };
+  docClick = (e) => { if (e.target !== e.currentTarget || !this.downOnPage || !this.hostSel().isCollapsed) return; this.docClickInternal(); };
   docClickInternal() {
     const ed = this.editorEl(); if (!ed) return;
     const ls = this.lines(), last = ls.length - 1, p = parseLine(ls[last]);
@@ -4743,7 +4750,7 @@ export default class DocEditor extends React.Component {
   // The selection, once the mouse is up, is no longer inside the question being edited (an arrow, a click on another line,
   // select all): it goes back.
   leftEdit() {
-    const sel = getSelection(), ed = this.editorEl(); if (!sel || !sel.rangeCount || !ed) return;
+    const sel = this.hostSel(), ed = this.editorEl(); if (!sel || !sel.rangeCount || !ed) return;
     const row = ed.querySelector(`[data-line="${this.editing.q}"]`), r = sel.getRangeAt(0);
     if (!row || !row.contains(r.startContainer) || !row.contains(r.endContainer)) this.cancelEdit();
   }
@@ -5234,7 +5241,7 @@ export default class DocEditor extends React.Component {
   /* ---------------------------------------------------------------- render */
   // The @ menu, a mention's card and the model selector hang over the whole window, placed by the viewport (usePlaced): in
   // a strip of panes (MATH-23) the pane after this one would otherwise cover them. A post-it's stay in its card.
-  overPage(node) { return this.props.compact || typeof document === 'undefined' || !document.body ? node : createPortal(node, document.body); }
+  overPage(node) { const doc = typeof document === 'undefined' ? null : this.hostDoc(); return this.props.compact || !doc || !doc.body ? node : createPortal(node, doc.body); }
   pickerView() {
     const pk = this.state.picker, models = this.props.models;
     if (pk && pk.kind === 'via') return <AgentChoice current={(() => { const ls = this.lines(), found = this.findTurn(ls, pk.i); return found ? this.turnAgent(found.thread, found.turn) : agentOf(parseLine(ls[pk.i] || '')); })()} anchor={pk} onPick={this.pickVia} onEnter={this.stayPicker} onLeave={this.leavePicker} />;
@@ -5265,7 +5272,7 @@ export default class DocEditor extends React.Component {
     return (
       <>
         <style>{RISE_CSS + CARD_CSS + CITE_CSS}</style>
-        {lightbox && createPortal(lightbox, document.body)}
+        {lightbox && createPortal(lightbox, this.hostDoc().body)}
         {this.props.emptyHint && <style>{emptyHintCss(this.props.emptyHint)}</style>}
         {/* Past the last line the page keeps going for about half a window (2026-09-22), so the end of a document can be read and written mid-screen. */}
         <div ref={this.scrollRef} onClick={this.docClick} onScroll={this.onScroll} onWheel={this.paneWheel} onPointerDown={this.stopSettling} onKeyDown={this.stopSettling} style={compact ? { flex: 'none', overflow: 'visible', padding: '0 0 2px', cursor: 'grab' } : { flex: 1, minHeight: 0, overflow: 'auto', padding: '28px clamp(12px, 4%, 40px) max(120px, calc(50vh - 40px))', cursor: 'text' }}>

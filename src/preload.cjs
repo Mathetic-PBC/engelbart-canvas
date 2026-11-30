@@ -38,6 +38,8 @@ ipcRenderer.on('window:focus', (_event, on) => { windowFocused = !!on; });
 // Wider resize edges: App.jsx's strips report press / move / release; main reads the cursor itself.
 contextBridge.exposeInMainWorld('engelbartWindow', Object.freeze({
   edgeResize: (phase, edge) => ipcRenderer.send('window:edge-resize', String(phase), edge == null ? null : String(edge)),
+  // a Bart conversation's window dragged out of this one, following the pointer (main/bart-window-out.cjs)
+  moveBartWindow: (id, x, y) => ipcRenderer.send('bart-window:move', String(id), Number(x), Number(y)),
 }));
 
 // Experimental Terminal bridge, v1 — unchanged contract (see docs in that repo).
