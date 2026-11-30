@@ -11,6 +11,7 @@ import { KindGlyph, SEARCH, FOLDER, Expand, Collapse } from '../ui/Icons.jsx';
 import { kindOf, stripScheme, copiedAddress, OPEN_IN_BROWSER } from '../model/address.js';
 import { CLOSED_MAX, closedEntry, SAVE_LABEL, TAB_ICON_SIDE_W, tabLook, tabWidth, WAKE_RETRY_MS, addressKey, afterClose, landTab, landingFinds, linkPlan, looksLikePlace, onStage, placeTab, previewName, previewWait, restoreTabs, keepsCopy, opensAtAddress, copyRowAt, stageRows, stageSnapshot, tabKey, tabPlace, parseTable, withPassage, withFoundSections, tabSource, sourceKey, sameSource } from '../model/stage.js';
 import { markdownBlocks, inlineRuns } from '../model/markdown.js';
+import { ZOOMS, fileZoomKey, pinchZooms, pinchZoom, zoomAfter, anchoredScroll, fileZooms } from '../model/file-zoom.js';
 import PaperView from '../pdf/PaperView.jsx';
 import { withAsk } from '../pdf/canvas.js';
 import { ComposeIcon } from '../ui/SidebarIcons.jsx';
@@ -480,6 +481,23 @@ const Stage = React.forwardRef(function Stage({ projectId, visible, full, onFull
   const activeIndex = tabs.indexOf(tab);
   const pdf = tab.pdf || null; // { url, input, name, under, seq, loading, bytes, error, marks (undefined until read), rowId }
   const view = !pdf && tab.file && VIEWS.has(tab.file.kind) ? tab.file : null; // a file drawn here
+  // A Markdown, text or table file's zoom (2026-11-30, Hudson: "allow me to zoom in on md files as well"): ⌘+ ⌘− ⌘0 while
+  // the Stage has the keyboard and a pinch over the file, as a web page on the Stage zooms (main's views.cjs), by the same
+  // steps; kept by the file's path while the app runs (model/file-zoom.js), as Chromium keeps a site's.
+  const zoomable = view && ZOOMS.has(view.kind) ? view : null;
+  const [, setZoomDrawn] = React.useState(0);
+  const zoomed = () => setZoomDrawn((n) => n + 1);
+  const fileZoom = zoomable ? fileZooms.get(zoomable.path) : 1;
+  const zoomScroll = React.useRef(null); // { path, top }: where the pane scrolls once the file is drawn at its new zoom
+  const zoomFile = (to, at) => {
+    const host = viewRef.current;
+    if (!zoomable) return;
+    const from = fileZooms.get(zoomable.path);
+    if (Math.abs(to - from) < 0.001) return;
+    zoomScroll.current = host ? { path: zoomable.path, top: anchoredScroll(host.scrollTop, at == null ? host.clientHeight / 2 : at, from, to) } : null;
+    fileZooms.set(zoomable.path, to);
+    zoomed();
+  };
   const k = kindOf(tab.url); // under a pdf: the page that led to it
   const page = !pdf && !view && (isPage(k) || !!tab.opened);
   const blank = !pdf && !view && !page && k.kind === 'blank' && !tab.restore; // (a tab given back shows nothing while it opens)
@@ -1393,6 +1411,9 @@ const Stage = React.forwardRef(function Stage({ projectId, visible, full, onFull
   const docHas = () => !!(toDoc.current && toDoc.current());
   keys.current = {
     tabId: tab.id,
+    zoomKind: zoomable ? zoomable.kind : null,
+    zoom: (command) => { if (zoomable) zoomFile(zoomAfter(fileZooms.get(zoomable.path), command)); },
+    pinch: (by, at) => { if (zoomable && by) zoomFile(pinchZoom(fileZooms.get(zoomable.path), by), at); },
     finding,
     findText,
     openInput,
@@ -1415,6 +1436,10 @@ const Stage = React.forwardRef(function Stage({ projectId, visible, full, onFull
       const key = event.key.toLowerCase();
       const inside = rootRef.current && event.target && rootRef.current.contains(event.target);
       const take = () => { event.preventDefault(); event.stopPropagation(); };
+      // ⌘+ ⌘− ⌘0 on a Markdown, text or table file in front, while the Stage has the keyboard (a web page takes them in
+      // main only while it has it): with the middle canvas clicked last they stay its own.
+      const zoom = fileZoomKey(event, { stageKeys: visible && !docHas(), terminal: inTerminal(event.target), kind: keys.current.zoomKind });
+      if (zoom) { take(); keys.current.zoom(zoom); return; }
       if (key === 't' && event.shiftKey) {
         if (inTerminal(event.target) || docHas() || !visible) return;
         take();
@@ -1435,6 +1460,27 @@ const Stage = React.forwardRef(function Stage({ projectId, visible, full, onFull
     window.addEventListener('keydown', onKey, true);
     return () => window.removeEventListener('keydown', onKey, true);
   }, [visible]);
+
+  // The file drawn at its new zoom: the point it was zoomed about (the pointer, or the pane's middle) stays near where it was.
+  React.useLayoutEffect(() => {
+    const want = zoomScroll.current, host = viewRef.current;
+    zoomScroll.current = null;
+    if (want && host && zoomable && want.path === zoomable.path) host.scrollTop = want.top;
+  }, [fileZoom, zoomable && zoomable.path]); // eslint-disable-line react-hooks/exhaustive-deps
+  // A pinch over the file (a ⌃ wheel, as it reaches a web page) zooms it instead of scrolling. A native listener: React's
+  // wheel listener is passive and cannot keep the pane from scrolling.
+  React.useEffect(() => {
+    const host = viewRef.current;
+    if (!host || !zoomable || typeof host.addEventListener !== 'function') return undefined;
+    const onWheel = (event) => {
+      if (!pinchZooms(event)) return;
+      event.preventDefault();
+      const k = keys.current;
+      if (k && k.pinch) k.pinch(event.deltaY, event.clientY - host.getBoundingClientRect().top);
+    };
+    host.addEventListener('wheel', onWheel, { passive: false });
+    return () => host.removeEventListener('wheel', onWheel);
+  }, [zoomable && zoomable.kind, zoomable && zoomable.path, tab.id]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // A link in a markdown file opens here too.
   const onViewClick = (event) => {
@@ -1794,9 +1840,15 @@ const Stage = React.forwardRef(function Stage({ projectId, visible, full, onFull
         )}
         {view && (
           <div ref={viewRef} onClick={onViewClick} data-stage-view={view.kind} style={{ flex: 1, minHeight: 0, overflow: 'auto', background: view.kind === 'md' || view.kind === 'text' ? '#fff' : '#fafafa' }}>
-            {view.kind === 'md' && <MarkdownView text={view.text} />}
-            {view.kind === 'table' && <TableView text={view.text} delimiter={view.delimiter} truncated={view.truncated} />}
-            {view.kind === 'text' && <pre style={{ margin: 0, padding: '14px 16px', font: '12.5px/1.7 var(--font-mono)', color: '#171717', whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{view.text}</pre>}
+            {zoomable && (
+              // A Markdown, text or table file at its zoom (model/file-zoom.js): CSS zoom, so the text reflows to the pane as a
+              // web page's does at its zoom.
+              <div data-stage-zoom={fileZoom} style={{ zoom: fileZoom }}>
+                {view.kind === 'md' && <MarkdownView text={view.text} />}
+                {view.kind === 'table' && <TableView text={view.text} delimiter={view.delimiter} truncated={view.truncated} />}
+                {view.kind === 'text' && <pre style={{ margin: 0, padding: '14px 16px', font: '12.5px/1.7 var(--font-mono)', color: '#171717', whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{view.text}</pre>}
+              </div>
+            )}
             {view.kind === 'image' && <ImageView file={view} />}
             {view.kind === 'folder' && <Plain title={view.name} detail={view.path} />}
             {view.kind === 'unsupported' && <Plain title={view.name} detail={view.path} />}

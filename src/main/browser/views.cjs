@@ -591,16 +591,9 @@ function joinSession(browsing, member) {
   return shared;
 }
 
-// A page's zoom (2026-11-11): the steps ⌘+ and ⌘− move through, as Chrome's, and a pinch's continuous change, between
-// a quarter and five times.
-const ZOOM_STEPS = Object.freeze([0.25, 0.33, 0.5, 0.67, 0.75, 0.8, 0.9, 1, 1.1, 1.25, 1.5, 1.75, 2, 2.5, 3, 4, 5]);
-/** The zoom after `now`: `step` +1 / −1 to the next step up or down; `by` a pinch's wheel distance (negative zooms in). */
-function nextZoom(now, { step = 0, by = 0 } = {}) {
-  const lo = ZOOM_STEPS[0], hi = ZOOM_STEPS[ZOOM_STEPS.length - 1], at = Math.max(lo, Math.min(hi, Number(now) || 1));
-  if (step > 0) return ZOOM_STEPS.find((z) => z > at + 0.005) || hi;
-  if (step < 0) return [...ZOOM_STEPS].reverse().find((z) => z < at - 0.005) || lo;
-  return Math.round(Math.max(lo, Math.min(hi, at * Math.exp(-(Number(by) || 0) * 0.01))) * 1000) / 1000;
-}
+// A page's zoom (2026-11-11): the steps ⌘+ and ⌘− move through and a pinch's change, shared with a Markdown file drawn on
+// the Stage (2026-11-30; shared/page-zoom.cjs).
+const { ZOOM_STEPS, nextZoom, zoomCommand } = require('../../shared/page-zoom.cjs');
 
 function createBrowserViews({ electron, getWindow, send, appName, fileRoot, onLayerChange = () => {}, pdfDir = path.join(os.tmpdir(), 'engelbart-pdf'), partition = PARTITION, pageMarks = null, pageTheirs = null, saveLink = null, pageText = null, mention = null, newId = randomUUID, nextShortcut = () => null }) {
   const { WebContentsView, session, Menu, clipboard, dialog, shell, screen = null } = electron;
@@ -1894,9 +1887,8 @@ function createBrowserViews({ electron, getWindow, send, appName, fileRoot, onLa
       if (input.type !== 'keyDown' || input.alt || !(process.platform === 'darwin' ? input.meta : input.control)) return;
       const key = String(input.key).toLowerCase();
       // ⌘+ (and ⌘=), ⌘− and ⌘0 zoom the page, as in a browser (2026-11-11)
-      if (key === '=' || key === '+') command(id, 'zoom-in');
-      else if (key === '-' || key === '_') command(id, 'zoom-out');
-      else if (key === '0' && !input.shift) command(id, 'zoom-reset');
+      const zoom = zoomCommand(key, input.shift);
+      if (zoom) command(id, zoom);
       else if (key === 'r') command(id, 'reload');
       else if (key === 'l') focusAddress();
       else if (key === '[') command(id, 'back');
