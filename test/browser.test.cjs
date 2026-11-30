@@ -107,6 +107,7 @@ function fakeElectron() {
         loadURL(url) { this.loaded.push(url); this.url = url; return Promise.resolve(); },
         getURL() { return this.url; }, getTitle: () => 'Title', isLoading: () => false, isDestroyed() { return this.closed; },
         close() { this.closed = true; }, reload() { this.reloaded = (this.reloaded || 0) + 1; }, stop() {},
+        captures: [], capturePage(rect, opts) { this.captures.push(opts || null); return Promise.resolve({ isEmpty: () => false, toJPEG: () => Buffer.from(this.url) }); },
         finds: [], findInPage(text, options) { this.finds.push([text, options]); return this.finds.length; }, stopFindInPage(action) { this.finds.push(['stop', action]); },
         focused: false, isFocused() { return this.focused; }, focus() { for (const other of made) other.webContents.focused = false; this.focused = true; },
         setWindowOpenHandler(handler) { this.windowOpen = handler; },
@@ -658,4 +659,75 @@ test('savePage: the page a tab shows, saved complete into a folder; not a tab th
   contents.emit('did-navigate');
   contents.savePage = async () => { throw new Error('Failed to save the page'); };
   await assert.rejects(() => views.savePage('t', '/d'), /Failed to save/);
+});
+
+test('views: a page whose process went loads again, in front at once and behind when it comes forward (2026-11-30)', () => {
+  const fake = fakeElectron();
+  const sent = [];
+  const views = createBrowserViews({ electron: fake.electron, getWindow: () => fake.win, send: (channel, payload) => sent.push([channel, payload]), appName: 'Engelbart' });
+  const state = (id) => sent.filter(([channel, payload]) => channel === 'browser:state' && payload.id === id).at(-1)[1];
+  const rect = { x: 0, y: 0, width: 300, height: 200 };
+  views.open('a', 'https://example.com/a');
+  views.open('b', 'https://example.com/b');
+  const [a, b] = fake.made.map((view) => view.webContents);
+  a.emit('did-navigate'); b.emit('did-navigate');
+  views.show('a', rect);
+
+  // The tab in front: its page is asked for again at once, and nothing stands in the tab.
+  a.emit('render-process-gone', {}, { reason: 'crashed', exitCode: 11 });
+  assert.deepEqual(a.loaded, ['https://example.com/a', 'https://example.com/a']);
+  assert.equal(state('a').error, null);
+
+  // Gone again straight after: it says so, with Retry, instead of going round.
+  a.emit('render-process-gone', {}, { reason: 'oom', exitCode: 0 });
+  assert.equal(a.loaded.length, 2, 'not loaded a third time on its own');
+  assert.deepEqual(state('a').error, { code: -1000, description: 'The page ran out of memory', url: 'https://example.com/a' });
+  views.command('a', 'reload'); // Retry
+  assert.equal(a.loaded.length, 3);
+  a.emit('did-navigate');
+  assert.equal(state('a').error, null);
+
+  // A tab behind: left as it is until it comes forward, then loaded again.
+  b.emit('render-process-gone', {}, { reason: 'killed', exitCode: 9 });
+  assert.equal(b.loaded.length, 1, 'nothing loads behind');
+  views.show('b', rect);
+  assert.deepEqual(b.loaded, ['https://example.com/b', 'https://example.com/b']);
+  assert.equal(fake.made[1].visible, true);
+  views.show('a', rect);
+  views.show('b', rect);
+  assert.equal(b.loaded.length, 2, 'once');
+
+  // The tab closing (its process ending as it goes) is no page lost.
+  a.emit('render-process-gone', {}, { reason: 'clean-exit', exitCode: 0 });
+  views.show('a', rect);
+  assert.equal(a.loaded.length, 3);
+  views.closeAll();
+});
+
+test('views: under something over the Stage, the tab in front is pictured even when its page never showed (2026-11-30)', async () => {
+  const fake = fakeElectron();
+  const views = createBrowserViews({ electron: fake.electron, getWindow: () => fake.win, send: () => {}, appName: 'Engelbart' });
+  const rect = { x: 10, y: 20, width: 300, height: 200 };
+  views.open('a', 'https://example.com/a');
+  views.open('b', 'https://example.com/b');
+  const [a, b] = fake.made;
+  views.show('a', rect);
+
+  // The page showing is pictured as before, and hidden.
+  assert.equal(await views.hide({ snapshot: true, tab: 'a', rect }), `data:image/jpeg;base64,${Buffer.from('https://example.com/a').toString('base64')}`);
+  assert.deepEqual(a.webContents.captures, [null]);
+  assert.equal(a.visible, false);
+
+  // A tab that came forward under it, never shown: its own page, laid out where the Stage keeps it, and kept hidden.
+  assert.equal(await views.hide({ snapshot: true, tab: 'b', rect }), `data:image/jpeg;base64,${Buffer.from('https://example.com/b').toString('base64')}`);
+  assert.deepEqual(b.webContents.captures, [{ stayHidden: true }]);
+  assert.deepEqual(b.bounds, { x: 20, y: 40, width: 600, height: 400 });
+  assert.equal(b.visible, false);
+
+  // No picture asked for, or a tab whose load failed: nothing.
+  assert.equal(await views.hide({ snapshot: false, tab: 'b', rect }), null);
+  b.webContents.emit('did-fail-load', {}, -105, 'ERR_NAME_NOT_RESOLVED', 'https://example.com/b', true);
+  assert.equal(await views.hide({ snapshot: true, tab: 'b', rect }), null);
+  assert.equal(await views.hide({ snapshot: true, tab: 'nope', rect }), null);
+  views.closeAll();
 });

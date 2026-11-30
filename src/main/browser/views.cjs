@@ -103,7 +103,10 @@ const DEV_PARTITION = 'persist:browser-dev';
 /** The Stage's partition for this copy: `packaged` is app.isPackaged. */
 const stagePartition = (packaged) => (packaged ? PARTITION : DEV_PARTITION);
 const ERR_ABORTED = -3;
+const ERR_GONE = -1000; // not Chromium's: the page's process went twice running (render-process-gone)
+const GONE_AGAIN_MS = 15000;
 const SNAPSHOT_TIMEOUT_MS = 250;
+const HIDDEN_SNAPSHOT_TIMEOUT_MS = 1000; // a hidden page draws a frame for the picture first
 const ALLOWED_PERMISSIONS = new Set(['clipboard-sanitized-write']);
 const WEB_PREFERENCES = Object.freeze({ partition: PARTITION, nodeIntegration: false, contextIsolation: true, sandbox: true, webSecurity: true });
 const LOGIN_TIMEOUT_MS = 5 * 60 * 1000;
@@ -1513,7 +1516,7 @@ function createBrowserViews({ electron, getWindow, send, appName, fileRoot, onLa
     const contents = entry.view.webContents;
     if (contents.isDestroyed()) return false;
     entry.sections = clean.length ? { url: contents.getURL(), list: clean } : null;
-    contents.send(PAGE.CHANNELS.sections, clean);
+    try { contents.send(PAGE.CHANNELS.sections, clean); } catch { return false; } // a page whose process went: kept, and given again when it loads
     return true;
   }
 
@@ -1863,6 +1866,23 @@ function createBrowserViews({ electron, getWindow, send, appName, fileRoot, onLa
       emit(id);
     });
     contents.on('did-navigate', () => { entry.error = null; entry.pending = ''; entry.found = ''; entry.drawn = true; emit(id); });
+    // The page's process went (2026-11-30, Hudson: "Sometimes websites don't load in the browser and I have to reload the
+    // window"): a crash, the system ending it for memory, a kill. The view stays as it was, blank, and Chromium says
+    // nothing more, so until now only reloading the window (which makes every view again) brought the page back. The
+    // tab in front loads its page again at once; one behind does when it comes forward (show). One that goes again
+    // within GONE_AGAIN_MS of being brought back says so, with Retry, instead of going round.
+    contents.on('render-process-gone', (_event, details) => {
+      if (entries.get(id) !== entry || contents.isDestroyed()) return;
+      const reason = String((details && details.reason) || '');
+      if (reason === 'clean-exit') return; // the tab closing, not a page lost
+      const again = entry.revivedAt && Date.now() - entry.revivedAt < GONE_AGAIN_MS;
+      entry.gone = { reason, url: goneUrl(entry, contents) };
+      if (again) {
+        entry.error = { code: ERR_GONE, description: reason === 'oom' ? 'The page ran out of memory' : 'The page stopped working', url: entry.gone.url };
+        entry.pending = '';
+      } else if (entry.view.getVisible()) revive(id, entry);
+      emit(id);
+    });
     contents.on('did-stop-loading', () => {
       // The tab's first load stopped with no page and nothing else on the way (2026-10-04): cancelled (a 204, a sandbox
       // waking), it would leave the tab blank for good, with Chromium saying nothing. A pdf turned into a download is the
@@ -1986,6 +2006,23 @@ function createBrowserViews({ electron, getWindow, send, appName, fileRoot, onLa
     send('browser:shortcut', { name, tab });
   }
 
+  /** Where a tab whose page went was: the page it showed, else where it was headed. */
+  function goneUrl(entry, contents) {
+    let url = '';
+    try { url = contents.getURL(); } catch { url = ''; }
+    return url && url !== 'about:blank' ? url : entry.requested || entry.pending || '';
+  }
+
+  /** A tab whose page's process went, loaded again (a crashed webContents makes a new process for it). */
+  function revive(id, entry) {
+    const gone = entry.gone;
+    if (!gone || entries.get(id) !== entry || entry.view.webContents.isDestroyed()) return;
+    entry.gone = null;
+    entry.revivedAt = Date.now();
+    if (gone.url) load(entry, gone.url);
+    else entry.view.webContents.reload();
+  }
+
   // A retry keeps the failure on screen until a page actually arrives (did-navigate clears it).
   function load(entry, href, keepError) {
     if (!keepError) entry.error = null;
@@ -2024,6 +2061,7 @@ function createBrowserViews({ electron, getWindow, send, appName, fileRoot, onLa
     entry.seq += 1;
     entry.view.setBounds(bounds);
     entry.view.setVisible(true);
+    if (entry.gone && !entry.error) { revive(id, entry); emit(id); } // its page went while it was behind
     if (keyboard && !entry.view.webContents.isDestroyed()) entry.view.webContents.focus();
     if (layer.tab && layer.tab !== id) endBox(false);
     else if (layer.tab === id && layer.view) layer.view.setBounds(bounds);
@@ -2033,12 +2071,12 @@ function createBrowserViews({ electron, getWindow, send, appName, fileRoot, onLa
     return true;
   }
 
-  async function capture(entry) {
+  async function capture(entry, hidden = false) {
     let timer;
     try {
       const image = await Promise.race([
-        entry.view.webContents.capturePage(),
-        new Promise((resolve) => { timer = setTimeout(() => resolve(null), SNAPSHOT_TIMEOUT_MS); }),
+        hidden ? entry.view.webContents.capturePage(undefined, { stayHidden: true }) : entry.view.webContents.capturePage(),
+        new Promise((resolve) => { timer = setTimeout(() => resolve(null), hidden ? HIDDEN_SNAPSHOT_TIMEOUT_MS : SNAPSHOT_TIMEOUT_MS); }),
       ]);
       if (!image || image.isEmpty()) return null;
       return `data:image/jpeg;base64,${image.toJPEG(82).toString('base64')}`;
@@ -2050,7 +2088,11 @@ function createBrowserViews({ electron, getWindow, send, appName, fileRoot, onLa
   }
 
   /** Hides whatever shows. With `snapshot`, the page's picture comes back first, so the renderer
-   *  can keep it on screen under a menu or a modal that the native view would have covered. */
+   *  can keep it on screen under a menu or a modal that the native view would have covered.
+   *  `tab` (2026-11-30): the tab the Stage has in front. When no page was showing to be pictured (a tab opened, brought
+   *  forward or gone to another page while something lay over the Stage: a chat window left over it, mostly), its own
+   *  page is pictured where it stands hidden, laid out at `rect` (the place the Stage keeps for it), so the Stage shows
+   *  that page and not nothing or the page before. */
   async function hide(options) {
     endBox(false);
     hideCard();
@@ -2060,6 +2102,16 @@ function createBrowserViews({ electron, getWindow, send, appName, fileRoot, onLa
       const seq = entry.seq;
       if (options && options.snapshot) picture = await capture(entry);
       if (entry.seq === seq) entry.view.setVisible(false);
+    }
+    const tab = options && options.snapshot && typeof options.tab === 'string' ? entries.get(options.tab) : null;
+    if (!picture && tab && !tab.view.getVisible() && !tab.view.webContents.isDestroyed() && !tab.error) {
+      const seq = tab.seq;
+      if (options.rect) {
+        const win = getWindow();
+        try { tab.view.setBounds(boundsFrom(options.rect, win && !win.isDestroyed() ? win.webContents.getZoomFactor() : 1)); } catch { /* no place given: as it was */ }
+      }
+      const got = await capture(tab, true);
+      if (tab.seq === seq) picture = got; // shown meanwhile: the page itself is there
     }
     return picture;
   }
@@ -2080,7 +2132,10 @@ function createBrowserViews({ electron, getWindow, send, appName, fileRoot, onLa
     const contents = entry.view.webContents;
     if (name === 'back') { if (contents.navigationHistory.canGoBack()) contents.navigationHistory.goBack(); }
     else if (name === 'forward') { if (contents.navigationHistory.canGoForward()) contents.navigationHistory.goForward(); }
-    else if (name === 'reload') { if (entry.error) load(entry, entry.error.url || entry.requested, true); else contents.reload(); }
+    else if (name === 'reload') {
+      entry.gone = null;
+      if (entry.error) load(entry, entry.error.url || entry.requested, true); else contents.reload();
+    }
     else if (name === 'stop') contents.stop();
     else if (name === 'devtools') contents.openDevTools({ mode: 'detach' });
     else if (name === 'zoom-in' || name === 'zoom-out') zoomTo(contents, nextZoom(contents.getZoomFactor() || 1, { step: name === 'zoom-in' ? 1 : -1 }));

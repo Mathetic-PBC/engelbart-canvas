@@ -1171,21 +1171,37 @@ const Stage = React.forwardRef(function Stage({ projectId, visible, full, onFull
     return () => { observer.disconnect(); clearTimeout(timer); };
   }, [visible, page, tab.id]);
 
+  // Where the page goes, in the window: the placeholder, short of the window's right and bottom edges, where the resize
+  // strips are (WindowEdges.jsx). null when there is no place for it.
+  const slotRect = () => {
+    const slot = slotRef.current;
+    if (!slot) return null;
+    const r = slot.getBoundingClientRect();
+    if (r.width < 1 || r.height < 1) return null;
+    return { x: r.left, y: r.top, width: Math.min(r.width, window.innerWidth - WINDOW_EDGE - r.left), height: Math.min(r.height, window.innerHeight - WINDOW_EDGE - r.top) };
+  };
+  // Something over the page (a chat window left over the Stage, a menu): the page gives way to a picture of itself.
+  const under = visible && page && !failed && !wait && occluded;
+  const frontUrl = (web && web.url) || tab.url;
+  const snapUrl = React.useRef(''); // the page the picture shown is of
   // The view follows the placeholder; one page shows at a time, and none when there is no place for it.
   React.useLayoutEffect(() => {
     let cancelled = false;
     if (!showing) {
-      quiet(api.browserHide({ snapshot: visible && page && !failed && !wait && occluded }).then((picture) => { if (!cancelled) setSnapshot(picture || null); }));
+      const url = frontUrl;
+      quiet(api.browserHide(under ? { snapshot: true, tab: tab.id, rect: slotRect() } : { snapshot: false }).then((picture) => {
+        if (cancelled) return;
+        setSnapshot(picture || null);
+        snapUrl.current = picture ? url : '';
+      }));
       return () => { cancelled = true; };
     }
-    const slot = slotRef.current;
     const place = () => {
-      const r = slot.getBoundingClientRect();
-      if (r.width < 1 || r.height < 1) { quiet(api.browserHide()); return; }
-      // The page stops short of the window's right and bottom edges, where the resize strips are (WindowEdges.jsx).
-      const width = Math.min(r.width, window.innerWidth - WINDOW_EDGE - r.left), height = Math.min(r.height, window.innerHeight - WINDOW_EDGE - r.top);
-      quiet(api.browserShow(tab.id, { x: r.left, y: r.top, width, height }).then(() => { if (!cancelled) setSnapshot(null); }));
+      const at = slotRect();
+      if (!at) { quiet(api.browserHide()); return; }
+      quiet(api.browserShow(tab.id, at).then(() => { if (!cancelled) setSnapshot(null); }));
     };
+    const slot = slotRef.current;
     const observer = new ResizeObserver(place);
     observer.observe(slot);
     if (slot.parentElement) observer.observe(slot.parentElement);
@@ -1193,6 +1209,24 @@ const Stage = React.forwardRef(function Stage({ projectId, visible, full, onFull
     place();
     return () => { cancelled = true; observer.disconnect(); window.removeEventListener('resize', place); };
   }, [showing, visible, page, !!failed, occluded, tab.id, finding, full]);
+
+  // A page that arrives while something lies over the Stage (2026-11-30, Hudson: "Sometimes websites don't load in the
+  // browser and I have to reload the window"): a tab opened, brought forward or gone to another page under a chat
+  // window was never shown, so the Stage had no picture of it and showed nothing, or kept the picture of the page before
+  // (the address saying one page, the picture another), until the window was reloaded and the chat window with it. Once
+  // the page in front has stopped loading, main pictures it where it stands hidden (views.cjs hide's `tab`); a picture
+  // of another page is never left standing for it.
+  const settled = !!web && !web.loading;
+  React.useEffect(() => {
+    if (!under || !settled) return undefined;
+    let cancelled = false;
+    const url = frontUrl;
+    quiet(api.browserHide({ snapshot: true, tab: tab.id, rect: slotRect() }).then((picture) => {
+      if (cancelled) return;
+      if (picture) { setSnapshot(picture); snapUrl.current = url; } else if (snapUrl.current && snapUrl.current !== url) { setSnapshot(null); snapUrl.current = ''; }
+    }));
+    return () => { cancelled = true; };
+  }, [under, settled, frontUrl, tab.id]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // A local server that is not up yet: keep knocking while its tab is in front.
   React.useEffect(() => {
