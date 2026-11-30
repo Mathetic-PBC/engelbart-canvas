@@ -6,8 +6,8 @@
 // kind shows none; the notes drawn there have left Sources; New note makes one in the project you are in and its row
 // comes into sight; + on a project still makes a project; and the section is as long as the sidebar has room for (more
 // than ten rows in a tall window, ten in a short one). Since 2026-11-30, in a project the tree is only the way down to it
-// and what it holds: the projects above draw neither their notes nor their other projects, the other level-2 projects
-// are behind the section's More, and nothing is drawn in their place.
+// and what it holds: the projects above draw neither their notes nor their other projects, and nothing is drawn in
+// their place; the level-2 shortlist stays, the others folded.
 // ENGELBART_NOTES_SHOTS=<dir> saves pictures.
 const { app, BrowserWindow } = require('electron');
 const assert = require('node:assert/strict');
@@ -48,6 +48,7 @@ const section = (wc) => js(wc, `(()=>{const list=document.querySelector('[data-s
   return [...list.querySelectorAll('.sb-row')].map((el)=>({
     kind: el.dataset.sbProjectRow ? 'project' : el.dataset.sbTreeNote ? 'note' : 'more',
     id: el.dataset.sbProjectRow || el.dataset.sbTreeNote || el.dataset.sbMore || null,
+    level: el.dataset.level || null,
     under: el.dataset.sbNoteIn || null,
     icon: !!el.querySelector('[data-sb-row-icon], :scope > span > svg'),
     name: (el.textContent||'').trim(),
@@ -102,16 +103,17 @@ app.whenReady().then(async () => {
     assert.ok(at(icons) > at(sidebar) && at(icons) < at(inSidebar[0]), 'its project before its notes');
     assert.equal(rows.find((row) => row.id === icons).icon, true, 'beside notes, the project shows its icon');
     assert.ok(rows.filter((row) => row.under === sidebar).every((row) => row.icon), 'and so does each note');
-    // Above where you are (2026-11-30): User Interface draws only Sidebar, not its note or Popups; the other level-2
-    // projects are behind the section's More; the one row on User Interface's level draws no icon.
-    assert.deepEqual(rows.slice(0, 2).map((row) => row.id), [ui, sidebar], `the way down first: ${JSON.stringify(rows)}`);
+    // Above where you are (2026-11-30): User Interface draws only Sidebar, not its note or Popups; the one row on User
+    // Interface's level draws no icon. The level-2 shortlist stays, the others folded.
+    assert.equal(at(sidebar), at(ui) + 1, `Sidebar right under User Interface: ${JSON.stringify(rows)}`);
     assert.deepEqual(under(ui), [], 'User Interface\'s note is not drawn');
     assert.equal(drawn(popups), false, 'nor Popups');
-    assert.equal(rows.filter((row) => row.kind === 'project' && row.id !== ui && row.id !== sidebar && row.id !== icons).length, 0, `no other project drawn: ${JSON.stringify(rows)}`);
+    assert.equal(rows.filter((row) => row.kind === 'project' && row.level !== '2' && row.id !== sidebar && row.id !== icons).length, 0, `below level 2, only the way down and what Sidebar holds: ${JSON.stringify(rows)}`);
+    assert.ok(rows.filter((row) => row.kind === 'project' && row.level === '2').length >= 3, 'the level-2 shortlist');
     assert.equal(rows.find((row) => row.id === sidebar).icon, false, 'alone on its level: no icon');
-    // Room: the window is tall, so the section is past ten rows; the only More is the section's.
+    // Room: the window is tall, so the section is past ten rows and nothing is behind a More.
     assert.ok(rows.length > 10, `more than ten rows in a tall window: ${rows.length}`);
-    assert.deepEqual(rows.filter((row) => row.kind === 'more').map((row) => row.id), ['projects'], `only the section's More: ${JSON.stringify(rows.filter((row) => row.kind === 'more'))}`);
+    assert.equal(rows.some((row) => row.kind === 'more'), false, `nothing behind More: ${JSON.stringify(rows.filter((row) => row.kind === 'more'))}`);
     const fits = await js(wc, '(()=>{const s=document.querySelector("[data-sb-scroll]");return s.scrollHeight<=s.clientHeight+1;})()');
     assert.equal(fits, true, 'and the sidebar does not scroll for it');
     // Sources: the project's folder no longer lists the notes made here.

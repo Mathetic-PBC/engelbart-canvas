@@ -98,10 +98,10 @@ app.whenReady().then(async () => {
     assert.deepEqual(await mine(), ['Alpha', 'Beta', 'Gamma'], 'turns change nothing');
     console.log('PASS the last three worked in stay for weeks; ⌘J goes round them');
 
-    // Gone to by a click (a row of the sidebar's Projects More: in a project, the sidebar's tree draws only the way down
-    // to it, 2026-11-30): still not one of them, and ⌘J goes to the first of the three.
-    await click(wc, await until(() => spot(wc, '[data-sb-more="projects"]'), 'the Projects More'));
-    await click(wc, await until(() => spot(wc, `[data-sb-panel="projects"] [data-tree-project="${e}"]`), 'Epsilon in the Projects panel'));
+    // Gone to by a click (a row of the sidebar): still not one of them, and ⌘J goes to the first of the three.
+    const rows = await js(wc, '[...document.querySelectorAll("[data-sb-project-row]")].filter((el)=>el.getBoundingClientRect().width).map((el)=>el.dataset.sbProjectRow)');
+    assert.ok(rows.includes(e), `Epsilon's row among ${JSON.stringify(rows.map(nameOf))}`);
+    await click(wc, await spot(wc, `[data-sb-project-row="${e}"]`));
     await until(async () => (await here(wc)) === e, 'the clicked workspace open');
     await pause(600);
     assert.deepEqual(await mine(), ['Alpha', 'Beta', 'Gamma'], 'clicked on: not among ⌘J\'s');

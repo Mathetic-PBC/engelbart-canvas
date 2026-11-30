@@ -458,17 +458,15 @@ export function heldBy(index, notesBy, id) {
 const heldKey = (entry) => `${entry.kind}:${entry.id}`;
 
 /**
- * The section's rows when notes are in the tree. `slots`: the level-2 projects shown at the top-level project
- * (projectSlots); `expanded`: what is open; `rows`: the lines there is room for.
+ * The section's rows when notes are in the tree. `slots`: the level-2 projects always shown (projectSlots); `expanded`: what is open; `rows`: the lines there is room for.
  * In a project (`hereId`), the tree is only the way down to it and what it holds (2026-11-30, Hudson: "These notes should
  * be hidden because I'm on the Why I Created Engelbart… they should show when I'm on the Human Flourishing, but when I'm
  * on these child projects, they shouldn't show. Just like the Philosopher Builder shouldn't show when I'm on Human
  * Flourishing"): each project above it draws only the next step down, never its own notes or its other projects, and
- * has no More; the other level-2 projects are behind the section's More. At the top-level project (no `hereId`), the
- * shortlist and what is open under it show as before.
+ * has no More. The level-2 shortlist stays as it was (the other level-2 projects, folded, a way to go between them).
  * Always shown: the way down, and on every level drawn whole the projects open. The lines left are dealt one at a time,
- * turn by turn: to each level drawn whole, the one you are in first, then the deepest first, then, at the top-level
- * project, to the level-2 projects left out, the one worked in last first. A level takes its projects and its notes
+ * turn by turn: to each level drawn whole, the one you are in first, then the deepest first, then to the level-2
+ * projects left out, the one worked in last first. A level takes its projects and its notes
  * alternately, so a level that holds both shows both; what a level has no line for is behind its More, which costs a
  * line. A level whose last hidden row would take its More's line gets the row. Nothing fills the lines a project above
  * you no longer draws: the section is shorter.
@@ -483,7 +481,7 @@ export function treePlan({ index, notesBy = new Map(), slots = [], recency = new
   const here = hereId && index.get(hereId) ? index.get(hereId) : null;
   const onWay = new Set(here ? here.path : []);
   const above = (id) => onWay.has(id) && id !== hereId; // a project on the way down to where you are
-  const roots = new Set(here ? [here.path[0]] : slots.filter((id) => index.has(id)));
+  const roots = new Set(slots.filter((id) => index.has(id)));
   const groups = [];
   const reach = (id) => {
     if (!isOpen(id)) return;
@@ -510,7 +508,7 @@ export function treePlan({ index, notesBy = new Map(), slots = [], recency = new
     add: (entry) => group.shown.add(heldKey(entry)),
     drop: (entry) => group.shown.delete(heldKey(entry)),
   }));
-  if (!here) turns.push({
+  turns.push({
     queue: tops.map((id, i) => ({ id, i, at: recency.get(id) || 0 })).filter((entry) => !roots.has(entry.id)).sort((a, b) => b.at - a.at || a.i - b.i),
     add: (entry) => roots.add(entry.id),
     drop: (entry) => roots.delete(entry.id),

@@ -319,7 +319,7 @@ test('the tree\'s rows at the top-level project: lines dealt a turn at a time, t
 // Hudson's own tree (~/.engelbart/exploration, read 2026-11-30): Cosmos Institute > Human Flourishing Grant > Why I
 // Created Engelbart, Learning Embedded within devices, Specification is the bottleneck; The Philosopher-Builder is a note
 // of Cosmos Institute, the grant essay and the outline notes of Human Flourishing Grant.
-test('in a project, the tree is the way down to it and what it holds: no notes or other projects of the ones above (Hudson, 2026-11-30)', async () => {
+test('in a project, the tree is the way down to it and what it holds: no notes or other projects of the ones above; the level-2 shortlist stays (Hudson, 2026-11-30)', async () => {
   const { indexTree, notesByProject, openPath, treePlan } = await load();
   const roots = [
     node('cosmos', [node('hfg', [node('why', [node('deeper')]), node('learning'), node('spec')])]),
@@ -333,30 +333,31 @@ test('in a project, the tree is the way down to it and what it holds: no notes o
 
   // "These notes should be hidden because I'm on the Why I Created Engelbart": the grant's notes and its other projects go.
   const why = at('why');
-  assert.deepEqual(why.order, ['cosmos'], 'the other level-2 projects are behind the section\'s More');
-  assert.deepEqual(why.hidden, ['reading', 'small']);
+  assert.deepEqual(why.order, ['cosmos', 'reading', 'small'], 'the level-2 shortlist stays, the others folded');
+  assert.deepEqual(why.hidden, []);
+  assert.deepEqual([...why.groups.keys()].sort(), ['cosmos', 'hfg', 'why'], 'nothing open in the other level-2 projects');
   assert.deepEqual(keys(why.groups.get('cosmos').shown), ['hfg'], 'not The Philosopher-Builder');
   assert.deepEqual(keys(why.groups.get('cosmos').hidden), [], 'and no More for it');
   assert.deepEqual(keys(why.groups.get('hfg').shown), ['why'], 'not Learning Embedded, Specification, the essay or the outline');
   assert.deepEqual(keys(why.groups.get('hfg').hidden), []);
   assert.deepEqual(keys(why.groups.get('why').shown), ['deeper', 'why-note'], 'what Why I Created Engelbart holds');
   assert.deepEqual([why.groups.get('cosmos').mixed, why.groups.get('hfg').mixed, why.groups.get('why').mixed], [false, false, true]);
-  assert.equal(why.rows, 6, 'cosmos, More, hfg, why, and its two: no line given to anything hidden');
+  assert.equal(why.rows, 7, 'the three level-2, hfg, why, and its two: no line given to anything hidden');
   assert.equal(why.guide, 'why');
 
   // "they should show when I'm on the Human Flourishing": its projects and notes; "Just like the Philosopher Builder
   // shouldn't show when I'm on Human Flourishing".
   const hfg = at('hfg');
-  assert.deepEqual(hfg.order, ['cosmos']);
+  assert.deepEqual(hfg.order, ['cosmos', 'reading', 'small']);
   assert.deepEqual(keys(hfg.groups.get('cosmos').shown), ['hfg']);
   assert.deepEqual(keys(hfg.groups.get('hfg').shown), ['why', 'learning', 'spec', 'essay', 'outline']);
   assert.equal(hfg.groups.get('hfg').mixed, true);
-  assert.equal(hfg.rows, 8);
+  assert.equal(hfg.rows, 9);
 
-  // At a level-2 project: what it holds, The Philosopher-Builder included; its siblings are behind More.
+  // At a level-2 project: what it holds, The Philosopher-Builder included; the shortlist as before.
   const cosmos = at('cosmos');
-  assert.deepEqual(cosmos.order, ['cosmos']);
-  assert.deepEqual(cosmos.hidden, ['reading', 'small']);
+  assert.deepEqual(cosmos.order, ['cosmos', 'reading', 'small']);
+  assert.deepEqual(cosmos.hidden, []);
   assert.deepEqual(keys(cosmos.groups.get('cosmos').shown), ['hfg', 'philosopher']);
 
   // At the top-level project, the shortlist as before; a level-2 project opened by its chevron shows all it holds.
@@ -365,21 +366,22 @@ test('in a project, the tree is the way down to it and what it holds: no notes o
   assert.deepEqual(keys(top.groups.get('cosmos').shown), ['hfg', 'philosopher']);
 
   // Short of room, the way down still shows; only the project you are in gives up rows (to its More).
-  const tight = at('hfg', 5);
+  const tight = at('hfg', 6);
+  assert.deepEqual(tight.order, ['cosmos', 'reading', 'small']);
   assert.deepEqual(keys(tight.groups.get('cosmos').shown), ['hfg']);
   assert.deepEqual(keys(tight.groups.get('hfg').shown), ['why']);
   assert.deepEqual(keys(tight.groups.get('hfg').hidden), ['learning', 'spec', 'essay', 'outline']);
-  assert.equal(tight.rows, 5);
+  assert.equal(tight.rows, 6);
 
-  // The last hidden row takes its More's line: hfg's five in seven lines would be four and More; in eight, all five.
-  assert.deepEqual(keys(at('hfg', 7).groups.get('hfg').shown), ['why', 'learning', 'essay']);
-  assert.equal(at('hfg', 8).groups.get('hfg').hidden.length, 0);
+  // The last hidden row takes its More's line: hfg's five in eight lines are three and More; in nine, all five.
+  assert.deepEqual(keys(at('hfg', 8).groups.get('hfg').shown), ['why', 'learning', 'essay']);
+  assert.equal(at('hfg', 9).groups.get('hfg').hidden.length, 0);
 
   // A project above you that you folded draws nothing under it; what you open under where you are shows what it holds.
   const folded = at('why', 40, new Set(['cosmos']));
   assert.deepEqual([...folded.opened], ['cosmos'], 'the grant folded: cosmos shows it, and nothing under it');
   assert.equal(folded.groups.has('hfg'), false);
-  assert.equal(folded.rows, 3);
+  assert.equal(folded.rows, 4);
   const opened = at('hfg', 40, new Set(['cosmos', 'hfg', 'why']));
   assert.deepEqual(keys(opened.groups.get('why').shown), ['deeper', 'why-note']);
   assert.deepEqual(keys(opened.groups.get('cosmos').shown), ['hfg']);
