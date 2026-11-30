@@ -8,13 +8,16 @@
 //        running, type, focusAsk (the answer clicked), maxHeight (the page's, CSS px) }. The selection's card of
 //        2026-10-18 (mode 'selection', save, cancel, `typed`) is gone: a page's notes are drawn in the page.
 //   out: ready(), note(text) (a box's, saved as typed), ask(question), stop(askId), remove(), size({ height, width }); for
-//        the popup's answers copy(text), continue(askId) (Continue in project), deleteAsk(askId), and close()
+//        the popup's answers copy(text), continue(askId) (Continue in project), deleteAsk(askId), and close(); and a link
+//        or citation clicked in an answer, openLink(href) (2026-11-30): the card's page never follows one, main hands it to
+//        the window's Stage
 // Sandboxed and isolated: the card's page gets `window.boxCardAPI` and nothing else.
 
 const CHANNELS = Object.freeze({
   state: 'box-card:state', ready: 'box-card:ready', note: 'box-card:note', ask: 'box-card:ask',
   stop: 'box-card:stop', remove: 'box-card:remove', size: 'box-card:size',
   mention: 'box-card:mention', copy: 'box-card:copy', continue: 'box-card:continue', deleteAsk: 'box-card:delete-ask', close: 'box-card:close',
+  openLink: 'box-card:open-link',
 });
 
 function runInCard() {
@@ -35,6 +38,7 @@ function runInCard() {
     continueAsk: (askId) => ipcRenderer.send(CHANNELS.continue, String(askId)),
     deleteAsk: (askId) => ipcRenderer.send(CHANNELS.deleteAsk, String(askId)),
     close: () => ipcRenderer.send(CHANNELS.close),
+    openLink: (href) => ipcRenderer.send(CHANNELS.openLink, String(href)),
     size: ({ height, width } = {}) => ipcRenderer.send(CHANNELS.size, { height: Number(height), width: Number(width) }),
   }));
 }

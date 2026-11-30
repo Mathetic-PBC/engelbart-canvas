@@ -213,6 +213,15 @@ const CARD_MIN_H = 64; // its height until it says how tall it is
 // than the page; its answers scroll inside past that.
 const THREAD_W = 560;
 const THREAD_VIEW_W = THREAD_W + 2 * SEL.CARD_SHADE.side;
+/**
+ * A link clicked in a card's answer (box-card-preload openLink) as the Stage may be asked to open it: a web address, a
+ * file:// address, or an absolute path (a citation of a project's document or a note is its file, #find=…&cite=…), at
+ * most 8192 characters with no control character; anything else (javascript:, data:, the app's own pages) → null.
+ */
+function cardLink(href) {
+  if (typeof href !== 'string' || !href || href.length > 8192 || /[\u0000-\u001f\u007f]/.test(href)) return null;
+  return /^(https?:\/\/|file:\/\/)/i.test(href) || (href.startsWith('/') && !href.startsWith('//')) ? href : null;
+}
 const THREAD_MIN_H = 160;
 const THREAD_SETTLE_MS = 400; // the popup's own opening can blur it once: a blur this soon after does not close it
 /** What a note asks Bart: the words after a leading @bart, or null for a note that asks nothing (pdf/canvas.js noteQuestion). */
@@ -1288,6 +1297,13 @@ function createBrowserViews({ electron, getWindow, send, appName, fileRoot, onLa
       contents.ipc.on(CARD.CHANNELS.continue, (event, askId) => { if (fromCard(event) && typeof askId === 'string' && askId.length <= 64) void continueAsk(askId); });
       contents.ipc.on(CARD.CHANNELS.deleteAsk, (event, askId) => { if (fromCard(event) && typeof askId === 'string' && askId.length <= 64) void deleteAsk(askId); });
       contents.ipc.on(CARD.CHANNELS.close, (event) => { if (fromCard(event) && card.mode === 'thread') closeThread(true); });
+      // a link or a citation clicked in an answer (2026-11-30, Hudson: "the hyperlkinks when i open up abrt whn annotating a
+      // document dont work"): the card's page never follows one, so it is handed to the window's renderer, whose Stage
+      // opens it in a tab of its own as a link in a pdf note's popup opens (Stage.jsx openAnswerLink)
+      contents.ipc.on(CARD.CHANNELS.openLink, (event, href) => {
+        const url = cardLink(href);
+        if (fromCard(event) && url && card.tab) send('browser:card-link', { tab: card.tab, url });
+      });
       contents.ipc.on(CARD.CHANNELS.size, (event, value) => {
         const height = value && typeof value === 'object' ? Number(value.height) : NaN;
         const width = value && typeof value === 'object' ? Number(value.width) : NaN;
@@ -2269,4 +2285,4 @@ function registerBrowserIpc({ ipcMain, trustedHandler, viewsFor = null, views = 
   }
 }
 
-module.exports = { nextZoom, ZOOM_STEPS, PAGE_PRELOAD, BOX_LAYER_PRELOAD, BOX_CARD_PRELOAD, BOX_CARD_URL, CARD_W, CARD_HIDE_WHILE_SCROLLING, boxViewInput, boxResizeInput, boxAsksInput, cardAsks, MARK_CSS, SELECTION_TIMEOUT_MS, SHOT_MAX_EDGE, fileablePage, quoteInput, selectionInput, marksForPage, forPage, patchInput, sectionsInput, askTitle, runningLabel, paintCss, caveatFaces, PAGE_TYPES, THREAD_W, boxReplyInput, boxReportInput, PARTITION, DEV_PARTITION, stagePartition, parseBrowserUrl, parseFileUrl, passageLink, externalScheme, isLoopback, cleanUserAgent, boundsFrom, pdfAddress, pdfAsDownload, pdfName, createBrowserViews, registerBrowserIpc };
+module.exports = { cardLink, nextZoom, ZOOM_STEPS, PAGE_PRELOAD, BOX_LAYER_PRELOAD, BOX_CARD_PRELOAD, BOX_CARD_URL, CARD_W, CARD_HIDE_WHILE_SCROLLING, boxViewInput, boxResizeInput, boxAsksInput, cardAsks, MARK_CSS, SELECTION_TIMEOUT_MS, SHOT_MAX_EDGE, fileablePage, quoteInput, selectionInput, marksForPage, forPage, patchInput, sectionsInput, askTitle, runningLabel, paintCss, caveatFaces, PAGE_TYPES, THREAD_W, boxReplyInput, boxReportInput, PARTITION, DEV_PARTITION, stagePartition, parseBrowserUrl, parseFileUrl, passageLink, externalScheme, isLoopback, cleanUserAgent, boundsFrom, pdfAddress, pdfAsDownload, pdfName, createBrowserViews, registerBrowserIpc };

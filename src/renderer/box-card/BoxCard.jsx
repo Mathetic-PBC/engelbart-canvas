@@ -83,8 +83,17 @@ const answerHtml = (text) => {
   const sources = citationSources(String(text || ''));
   return answerParas(text).map((inside) => `<p>${inside}</p>`).join('') + (sources.length ? `<div data-cite-sources="1" style="margin-top:10px;font:12px/1.5 var(--font-sans)">${citationSourcesHtml(sources)}</div>` : '');
 };
-// a link in an answer never takes the card's page anywhere (main refuses it too)
-const noFollow = (event) => { if (openCitationRun(event.target) || (event.target.closest && event.target.closest('a[href]'))) event.preventDefault(); };
+// A link in an answer never takes the card's page anywhere (main refuses it too): a citation's circle, a number or a
+// name in its Sources, or a plain link is handed to main, and the window's Stage opens it in a tab of its own, as a link
+// in a pdf note's popup opens (2026-11-30, Hudson: "the hyperlkinks when i open up abrt whn annotating a document dont
+// work"; it was only refused here, so a click did nothing). A folded run's "…" opens the run.
+const openLink = (event) => {
+  if (openCitationRun(event.target)) { event.preventDefault(); return; }
+  const link = event.target.closest && event.target.closest('a[href]');
+  if (!link) return;
+  event.preventDefault();
+  api.openLink(link.getAttribute('href'));
+};
 
 /** The card's width: ASK_W once it has answers or one is coming, else as wide as the note's longest line `noteW` (its
  *  ink, measured) and the field's room, from MIN_W to ASK_W. */
@@ -125,7 +134,7 @@ function Answer({ ask, note, divided, looks = looksOf(null) }) {
   return (
     <div data-ask={ask.id} style={{ ...(divided ? GAP : {}), flex: 'none', display: 'flex', flexDirection: 'column', ...looks.answer }}>
       {asked && <div title={asked} style={{ flex: 'none', padding: '0 6px 6px', ...looks.soft, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{asked}</div>}
-      <div data-ask-body="1" onClick={noFollow} style={{ flex: 'none', maxHeight: ANSWER_MAX, overflow: 'auto', padding: '0 6px 2px', overflowWrap: 'anywhere' }} dangerouslySetInnerHTML={{ __html: answerHtml(ask.answer) }} />
+      <div data-ask-body="1" onClick={openLink} style={{ flex: 'none', maxHeight: ANSWER_MAX, overflow: 'auto', padding: '0 6px 2px', overflowWrap: 'anywhere' }} dangerouslySetInnerHTML={{ __html: answerHtml(ask.answer) }} />
     </div>
   );
 }
@@ -144,7 +153,7 @@ function Running({ run, note, divided, looks = looksOf(null), max = ANSWER_MAX }
       </div>
       {asked && <div title={asked} style={{ flex: 'none', padding: '0 6px 6px', ...looks.soft, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{asked}</div>}
       {failed && <div style={{ flex: 'none', padding: '0 6px 8px', color: ERROR_INK, overflowWrap: 'anywhere' }}>{run.error || 'The run failed.'}</div>}
-      {lines.length > 0 && <div data-run-body="1" onClick={noFollow} style={{ flex: 'none', maxHeight: max, overflow: 'auto', padding: '0 6px 8px', ...looks.soft, overflowWrap: 'anywhere' }} dangerouslySetInnerHTML={{ __html: answerHtml(lines.join('\n')) }} />}
+      {lines.length > 0 && <div data-run-body="1" onClick={openLink} style={{ flex: 'none', maxHeight: max, overflow: 'auto', padding: '0 6px 8px', ...looks.soft, overflowWrap: 'anywhere' }} dangerouslySetInnerHTML={{ __html: answerHtml(lines.join('\n')) }} />}
     </div>
   );
 }
@@ -267,7 +276,7 @@ function ThreadAnswer({ ask, note, looks, continueIn }) {
   return (
     <div data-thread-ask={ask.id} style={{ ...GAP, flex: 'none', display: 'flex', flexDirection: 'column', ...looks.answer }}>
       {asked && <div style={{ flex: 'none', padding: '0 6px 6px', ...looks.soft, overflowWrap: 'anywhere' }}>{asked}</div>}
-      <div data-ask-body="1" onClick={noFollow} style={{ flex: 'none', padding: '0 6px 2px', overflowWrap: 'anywhere' }} dangerouslySetInnerHTML={{ __html: answerHtml(ask.answer) }} />
+      <div data-ask-body="1" onClick={openLink} style={{ flex: 'none', padding: '0 6px 2px', overflowWrap: 'anywhere' }} dangerouslySetInnerHTML={{ __html: answerHtml(ask.answer) }} />
       <div data-acts="1" style={{ flex: 'none', display: 'flex', flexWrap: 'wrap', gap: 2, padding: '2px 0 0' }}>
         <button type="button" data-act="continue" onClick={() => { api.continueAsk(ask.id); say('continue'); }}>{said === 'continue' ? 'Added' : continueIn === 'note' ? 'Continue in note' : 'Continue in project'}</button>
         <button type="button" data-act="copy" onClick={() => { api.copy(ask.answer || ''); say('copy'); }}>{said === 'copy' ? 'Copied' : 'Copy'}</button>

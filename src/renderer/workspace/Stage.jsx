@@ -989,7 +989,10 @@ const Stage = React.forwardRef(function Stage({ projectId, visible, full, onFull
   }, []);
   // A box's card (MATH-70 build 2): its asks and Stops, through what the workspace gave; what runs goes back to main.
   const boxHandlers = React.useRef(null);
-  boxHandlers.current = { onAsk, onStopAsk, onDismissAsk, pendingAsks, onContinueAsk, onOpenItem, library };
+  // A link in a note's answer, in a pdf's popup or a web page's (main's card): a citation of a project's document or a note
+  // goes beside the document (Workspace openCited), anything else to a tab of its own here, the page with its notes kept.
+  const openAnswerLink = (href) => { if (!(onOpenCited && onOpenCited(href))) openInput(href, { newTab: true }); };
+  boxHandlers.current = { onAsk, onStopAsk, onDismissAsk, pendingAsks, onContinueAsk, onOpenItem, library, openAnswerLink };
   // Where Continue goes, for a web note's popup to say (main's browser views; a pdf's popup takes the prop).
   React.useEffect(() => { if (typeof api.browserContinueIn === 'function') api.browserContinueIn(continueIn === 'note' ? 'note' : 'project').catch(() => {}); }, [continueIn]);
   React.useEffect(() => {
@@ -1014,7 +1017,9 @@ const Stage = React.forwardRef(function Stage({ projectId, visible, full, onFull
       const h = boxHandlers.current, row = (h.library || []).find((r) => r && r.id === id);
       if (row && h.onOpenItem) h.onOpenItem(row);
     }) : () => {};
-    return () => { offAsk(); offStop(); offContinue(); offItem(); };
+    // a link or citation clicked in an answer in a page note's popup or a box's card (main's browser/views.cjs `browser:card-link`)
+    const offLink = api.onBrowserCardLink ? api.onBrowserCardLink(({ url }) => { if (typeof url === 'string' && url) boxHandlers.current.openAnswerLink(url); }) : () => {};
+    return () => { offAsk(); offStop(); offContinue(); offItem(); offLink(); };
   }, []);
   const boxAsks = React.useMemo(() => (pendingAsks || []).filter((p) => p && p.source === 'web' && p.askId && p.markId), [pendingAsks]);
   React.useEffect(() => { if (api.browserBoxAsks) quiet(api.browserBoxAsks(boxAsks)); }, [boxAsks]);
@@ -1857,7 +1862,7 @@ const Stage = React.forwardRef(function Stage({ projectId, visible, full, onFull
               continueIn={continueIn}
               onCopyText={onCopyText}
               // a citation of the person's own workspace or note opens beside the document (Workspace openIfCited)
-              onOpenLink={(href) => { if (!(onOpenCited && onOpenCited(href))) openInput(href, { newTab: true }); }}
+              onOpenLink={openAnswerLink}
               onMarksChange={(marks) => {
                 const { seq, url, rowId } = pdf, where = pdfWhere(pdf);
                 // Every other tab holding this pdf takes the ink as it is now: brought forward, it must not save what it read before.
