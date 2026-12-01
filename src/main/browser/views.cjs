@@ -267,6 +267,29 @@ function parseFileUrl(value, root) {
 const isFileUrl = (value) => /^file:/i.test(String(value || ''));
 /** The file a file: address names, without its ?query and #fragment; '' when it cannot be read. */
 const diskPath = (value) => { try { return new URL(String(value)).pathname; } catch { return ''; } };
+// What Chromium shows as a page of its own when a page on disk links to it; any other file on disk (a note, a text file,
+// a folder) is Engelbart's to open (2026-12-01).
+const DISK_PAGE = /\.(?:x?html?|shtml)$/i;
+
+/**
+ * A file: address as a link in a document spells it (2026-12-01): its path, and the passage it points at as
+ * `#find=…&cite=you` (../../shared/passage-link.cjs). The passage is a text fragment's first words (`#:~:text=`, prefix,
+ * end and suffix let go), or Engelbart's own `#find=` kept as it came; an ordinary anchor is no passage. The words are
+ * the person's: a page that links into their notes quotes them.
+ */
+function passageLink(url) {
+  const at = new URL(url);
+  const file = fileURLToPath(new URL(at.href.split('#')[0]));
+  const fragment = at.hash.slice(1);
+  if (/^(?:find|cite)=/.test(fragment)) return `${file}#${fragment}`;
+  const text = /(?:^|:~:|&)text=([^&]*)/.exec(fragment.includes(':~:') ? fragment.slice(fragment.indexOf(':~:')) : '');
+  if (!text) return file;
+  const terms = text[1].split(',');
+  if (terms.length > 1 && terms[0].endsWith('-')) terms.shift(); // prefix-,
+  let words = '';
+  try { words = decodeURIComponent(terms[0] || '').replace(/\s+/g, ' ').trim(); } catch { words = ''; }
+  return words ? `${file}#find=${encodeURIComponent(words)}&cite=you` : file;
+}
 
 /** `slack://…`, `mailto:…`: an address some other app owns. */
 function externalScheme(value) {
@@ -1691,10 +1714,13 @@ function createBrowserViews({ electron, getWindow, send, appName, fileRoot, onLa
     const guard = (event, url) => {
       if (isGithubSignIn(url)) { event.preventDefault(); void shell.openExternal(url).catch(() => {}); return; }
       if (allowed(url, contents)) {
+        if (!(isFileUrl(url) && tab && tabOf(contents) === tab)) return;
         // a page on disk linking to a pdf on disk: the viewer reads it, as when it is typed
-        if (!(isFileUrl(url) && pdfAddress(url) && tab && tabOf(contents) === tab)) return;
-        event.preventDefault();
-        openPdfFile(tab, new URL(url));
+        if (pdfAddress(url)) { event.preventDefault(); openPdfFile(tab, new URL(url)); return; }
+        // ... to a note or any other file on disk that is not a page (2026-12-01: an outline Bart made, whose every
+        // source was a note, opened each as raw markdown in the outline's own tab): opened as a link in a document is,
+        // at the passage it points to (Workspace's openLink: a note in the middle, a library row in a tab of its own)
+        if (!DISK_PAGE.test(diskPath(url)) && send('stage:open-link', { url: passageLink(url), newTab: true }) !== false) event.preventDefault();
         return;
       }
       event.preventDefault();
@@ -2196,4 +2222,4 @@ function registerBrowserIpc({ ipcMain, trustedHandler, viewsFor = null, views = 
   }
 }
 
-module.exports = { nextZoom, ZOOM_STEPS, PAGE_PRELOAD, BOX_LAYER_PRELOAD, BOX_CARD_PRELOAD, BOX_CARD_URL, CARD_W, CARD_HIDE_WHILE_SCROLLING, boxViewInput, boxResizeInput, boxAsksInput, cardAsks, MARK_CSS, SELECTION_TIMEOUT_MS, SHOT_MAX_EDGE, fileablePage, quoteInput, selectionInput, marksForPage, forPage, patchInput, sectionsInput, askTitle, runningLabel, paintCss, caveatFaces, PAGE_TYPES, THREAD_W, boxReplyInput, boxReportInput, PARTITION, DEV_PARTITION, stagePartition, parseBrowserUrl, parseFileUrl, externalScheme, isLoopback, cleanUserAgent, boundsFrom, pdfAddress, pdfAsDownload, pdfName, createBrowserViews, registerBrowserIpc };
+module.exports = { nextZoom, ZOOM_STEPS, PAGE_PRELOAD, BOX_LAYER_PRELOAD, BOX_CARD_PRELOAD, BOX_CARD_URL, CARD_W, CARD_HIDE_WHILE_SCROLLING, boxViewInput, boxResizeInput, boxAsksInput, cardAsks, MARK_CSS, SELECTION_TIMEOUT_MS, SHOT_MAX_EDGE, fileablePage, quoteInput, selectionInput, marksForPage, forPage, patchInput, sectionsInput, askTitle, runningLabel, paintCss, caveatFaces, PAGE_TYPES, THREAD_W, boxReplyInput, boxReportInput, PARTITION, DEV_PARTITION, stagePartition, parseBrowserUrl, parseFileUrl, passageLink, externalScheme, isLoopback, cleanUserAgent, boundsFrom, pdfAddress, pdfAsDownload, pdfName, createBrowserViews, registerBrowserIpc };

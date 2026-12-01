@@ -7,7 +7,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { EventEmitter } = require('node:events');
 const { pathToFileURL } = require('node:url');
-const { parseBrowserUrl, isLoopback, cleanUserAgent, boundsFrom, pdfAddress, pdfAsDownload, pdfName, createBrowserViews, stagePartition, PARTITION, DEV_PARTITION } = require('../src/main/browser/views.cjs');
+const { parseBrowserUrl, isLoopback, cleanUserAgent, boundsFrom, pdfAddress, pdfAsDownload, pdfName, createBrowserViews, stagePartition, PARTITION, DEV_PARTITION, passageLink } = require('../src/main/browser/views.cjs');
 
 const address = () => import(pathToFileURL(path.join(__dirname, '../src/renderer/model/address.js')).href);
 
@@ -459,6 +459,37 @@ test('views: a tab\'s pdf is saved aside and sent to the viewer; other downloads
   b.emit('will-navigate', link, disk);
   assert.equal(link.prevented, true);
   assert.deepEqual([sent.at(-1)[1].id, sent.at(-1)[1].url], ['b', disk]);
+});
+
+test('passageLink: a file: address and its passage, as a document\'s link spells them (2026-12-01)', () => {
+  assert.equal(passageLink('file:///Users/h/My%20Notes/Cosmos%20Outline.md#:~:text=a%20workspace%20with'), '/Users/h/My Notes/Cosmos Outline.md#find=a%20workspace%20with&cite=you', 'a text fragment is the passage, in the person\'s own words');
+  assert.equal(passageLink('file:///Users/h/a.md#:~:text=pre-,well%2Dknown%20words,the%20end,-suf'), '/Users/h/a.md#find=well-known%20words&cite=you', 'its prefix, end and suffix let go; an encoded dash is a dash');
+  assert.equal(passageLink('file:///Users/h/a.md#find=x%20y&cite=other'), '/Users/h/a.md#find=x%20y&cite=other', 'a passage already in Engelbart\'s own spelling is kept as it is');
+  assert.equal(passageLink('file:///Users/h/How%20Might%20We%20Learn%3F.md'), '/Users/h/How Might We Learn?.md', 'no passage: the path');
+  assert.equal(passageLink('file:///Users/h/a.md#section-2'), '/Users/h/a.md', 'an ordinary anchor is no passage');
+});
+
+test('views: a page on disk linking to a note on disk opens it as a document\'s link does, not as raw text (2026-12-01)', () => {
+  const home = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'engelbart-links-')));
+  const fake = fakeElectron();
+  const sent = [];
+  let take = true; // whether a window took what was sent
+  const views = createBrowserViews({ electron: fake.electron, getWindow: () => fake.win, send: (channel, payload) => { sent.push([channel, payload]); return take; }, appName: 'Engelbart', fileRoot: () => home });
+  const outline = pathToFileURL(path.join(home, 'outline.html')).href;
+  views.open('a', outline);
+  const a = fake.made[0].webContents;
+  a.url = outline;
+  const click = (url) => { const event = { prevented: false, preventDefault() { this.prevented = true; } }; a.emit('will-navigate', event, url); return event.prevented; };
+  const note = pathToFileURL(path.join(home, 'Cosmos Outline.md')).href;
+
+  assert.equal(click(`${note}#:~:text=a%20workspace`), true, 'the tab stays on the page that linked');
+  assert.deepEqual(sent.at(-1), ['stage:open-link', { url: `${path.join(home, 'Cosmos Outline.md')}#find=a%20workspace&cite=you`, newTab: true }]);
+  const n = sent.length;
+  assert.equal(click(pathToFileURL(path.join(home, 'transcript.html')).href + '#c1309'), false, 'a page on disk is still the page\'s to open');
+  assert.equal(click('https://example.com/'), false, 'and a web page is');
+  assert.equal(sent.length, n);
+  take = false;
+  assert.equal(click(note), false, 'with no window to take it, the page opens it as before');
 });
 
 test('views: the keyboard goes with the page shown (2026-11-15): a page hidden for another hands it over; one that did not have it gives none', () => {
