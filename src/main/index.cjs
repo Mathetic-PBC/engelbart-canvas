@@ -451,10 +451,10 @@ function registerTerminalIpc() {
     }
   });
   // A Bart conversation's window dragged out of this one follows the pointer (./bart-window-out.cjs).
-  ipcMain.on('bart-window:move', (event, id, x, y) => {
+  ipcMain.on('bart-window:move', (event, id, x, y, h) => {
     try {
       assertTrustedRenderer(event, APP_URL);
-      moveBartWindow(event.sender, String(id), Number(x), Number(y));
+      moveBartWindow(event.sender, String(id), Number(x), Number(y), h == null ? null : Number(h));
     } catch {
       // A send-only gesture is deliberately ignored when malformed.
     }
@@ -712,8 +712,19 @@ function openWindow({ place = null, bounds = null, from = null, fullScreen = fal
     openLink(details.url);
     return { action: 'deny' };
   });
+  // A right-click on a word spellcheck underlined (2026-12-07, a note with spellcheck on: renderer/model/spelling.js): its
+  // guesses, and Learn Spelling. The page puts a guess in itself (its editor keeps the document), so it is sent there.
+  // Anywhere else a right-click shows nothing, as before.
+  win.webContents.on('context-menu', (_event, params) => {
+    if (!params.isEditable || !params.misspelledWord) return;
+    const word = params.misspelledWord;
+    const items = (params.dictionarySuggestions || []).slice(0, 6).map((guess) => ({ label: guess, click: () => windows.send(ctx, 'spelling:replace', { word, with: guess }) }));
+    if (!items.length) items.push({ label: 'No Guesses Found', enabled: false });
+    items.push({ label: 'Learn Spelling', click: () => { try { win.webContents.session.addWordToSpellCheckerDictionary(word); } catch { /* not kept */ } windows.send(ctx, 'spelling:learned', { word }); } });
+    Menu.buildFromTemplate(items).popup({ window: win });
+  });
   win.webContents.on('did-create-window', (child, details) => {
-    if (isBartWindow(details)) attachBartWindow(child, win.webContents, { name: details.frameName, openLink, headless: process.env.ENGELBART_HEADLESS === '1' });
+    if (isBartWindow(details)) attachBartWindow(child, win.webContents, { name: details.frameName, openLink, headless: process.env.ENGELBART_HEADLESS === '1', quitting: () => quitReady });
     else child.destroy(); // (none other is allowed)
   });
   win.webContents.on('will-navigate', (event, url) => {

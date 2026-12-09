@@ -3005,7 +3005,14 @@ export default class PaperView extends React.Component {
           </>
         ) : null}
         <div style={{ position: 'relative', flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column' }}>
-          <div ref={this.host} data-pdf="1" style={{ flex: 1, minHeight: 0, overflow: 'auto', border: 0, borderTop: title ? '1px solid #eaeaea' : 0, borderRadius: 0, background: CARD_GROUND, padding: 0, colorScheme: 'light' /* a dark window's paper stays paper (2026-11-17) */ }} />
+          {/* isolation (2026-12-06, Hudson: "when i click on the bottom paragraphs ... it like goes black", with the CS197
+              slides open): every page's highlights ([data-hl], multiply) blend over the page's canvas, which the GPU draws, so
+              each page's svg was a layer of its own, and under the page card's rounded corner each such layer got a mask the
+              size of the whole card. Twenty pages near the view made twenty masks, past the 512 MB of tiles Chromium gives
+              the window: parts of the window (the note, the sidebar) were left undrawn, black. Blended inside this one
+              group, the pages add no mask of their own (scripts/probe-black-note.cjs, the window 1728×1117, 53 slides, a
+              highlight on every page: 78 layers and 16 of 16 tile assignments short of memory before, 52 and 0 after). */}
+          <div ref={this.host} data-pdf="1" style={{ flex: 1, minHeight: 0, overflow: 'auto', border: 0, borderTop: title ? '1px solid #eaeaea' : 0, borderRadius: 0, background: CARD_GROUND, padding: 0, colorScheme: 'light' /* a dark window's paper stays paper (2026-11-17) */, isolation: 'isolate' }} />
           {note
             ? <span style={{ position: 'absolute', left: 0, right: 0, top: 14, textAlign: 'center', font: '12px/1.5 var(--font-sans)', color: '#8f8f8f', pointerEvents: 'none' }}>{note}</span>
             : null}

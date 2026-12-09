@@ -10,6 +10,12 @@
 // screen"): its bar taken past the app window's edge makes it a window of its own (hidden here, as the app's is), under the
 // pointer where the bar was held, following it until let go; it shows the conversation with the app's styles, takes dark
 // mode as the app does, opens a link on the app's Stage, and closes with its ×, or with the app's page.
+// Kept in the sidebar (2026-11-30, Hudson: "allow me to drag these windows into the sidebar ... a new section should
+// appear that says Windows, and then I can drag each one there or drag it back out"): held over the sidebar, a window is
+// its bar alone and the Windows section shows with a place for it; let go there, it is a row; the row pressed puts it back
+// where it was, dragged off the sidebar it is a window under the pointer that goes on following it; a window of its own
+// dragged onto the app's sidebar is kept too, and comes back out where it was; kept rows outlast a reload; a row's ×
+// closes it.
 // ENGELBART_SHOTS=<folder>: the window as drawn, to look at.
 const { app, BrowserWindow } = require('electron');
 const assert = require('node:assert/strict');
@@ -88,9 +94,10 @@ app.whenReady().then(async () => {
     if (process.env.ENGELBART_SHOTS) { fs.mkdirSync(process.env.ENGELBART_SHOTS, { recursive: true }); await pause(300); fs.writeFileSync(path.join(process.env.ENGELBART_SHOTS, 'bart-window.png'), (await wc.capturePage(undefined, { stayHidden: true, stayAwake: true })).toPNG()); }
 
     /* ------------------------------------------------ dragged by its bar, over the sidebar; sized by its corner */
+    // (held by its bar's right end, so the pointer is let go right of the sidebar: let go over it, it would be kept there)
     const before = await rect(wc, '[data-bart-window]');
     const bar = await rect(wc, '[data-bart-window-bar]');
-    await drag(wc, { x: bar.x + 60, y: bar.y + 18 }, { x: -(before.x - 40), y: 120 });
+    await drag(wc, { x: bar.x + bar.w - 50, y: bar.y + 18 }, { x: -(before.x - 40), y: 120 });
     const moved = await rect(wc, '[data-bart-window]');
     assert.deepEqual([moved.x, moved.y, moved.w, moved.h], [40, before.y + 120, before.w, before.h], 'moved by exactly what the pointer moved, the same size');
     const sidebar = await rect(wc, 'aside[aria-label="Sidebar"]');
@@ -214,10 +221,136 @@ app.whenReady().then(async () => {
     await press(1);
     await until(async () => (await windows()).length === 1, 'opened again after, in the app as before');
     console.log('PASS closed as a window, it is gone from the app too, and opens again as before');
-    const third = await popOut();
+    /* ------------------------------------------------ kept in the sidebar */
+    const kept = () => js(wc, '[...document.querySelectorAll("[data-sb-window]")].map((el)=>el.textContent.trim())');
+    const section = () => js(wc, '!!document.querySelector("[data-sb-section=windows]")');
+    const stored = () => js(wc, `(JSON.parse(localStorage.getItem("engelbart.keptWindows")||"{}")[${JSON.stringify(pid)}]||[]).filter((w)=>w.kept).map((w)=>w.title)`);
+    const side = await rect(wc, 'aside[aria-label="Sidebar"]');
+    const hold = async (c, from, to, steps = 8, global = null) => {
+      const ev = (type, x, y) => mouse(c, type, x, y, global ? { globalX: global.x + x, globalY: global.y + y } : {});
+      ev('mouseMove', from.x, from.y); ev('mouseDown', from.x, from.y);
+      for (let i = 1; i <= steps; i += 1) { ev('mouseMove', Math.round(from.x + ((to.x - from.x) * i) / steps), Math.round(from.y + ((to.y - from.y) * i) / steps)); await pause(30); }
+      await pause(150);
+      return () => { ev('mouseUp', to.x, to.y); return pause(300); };
+    };
+    assert.equal(await section(), false, 'no Windows section while nothing is kept');
+    await press(1);
+    await until(async () => (await windows()).length === 1, 'the conversation in the app');
+    const home = await rect(wc, '[data-bart-window]');
+    let b0 = await rect(wc, '[data-bart-window-bar]');
+    let release = await hold(wc, { x: b0.x + 60, y: b0.y + 18 }, { x: side.x + 120, y: side.y + Math.round(side.h / 2) });
+    assert.equal(await section(), true, 'held over the sidebar, the Windows section shows');
+    assert.equal(await js(wc, '!!document.querySelector("[data-sb-window-slot]")'), true, 'with a place for it');
+    assert.equal(await js(wc, '!!document.querySelector("[data-bart-window-keeping]")'), true, 'and the window is its bar alone');
+    assert.ok((await rect(wc, '[data-bart-window]')).h <= 40, 'its bar\'s height');
+    if (process.env.ENGELBART_SHOTS) { await pause(200); fs.writeFileSync(path.join(process.env.ENGELBART_SHOTS, 'windows-held.png'), (await wc.capturePage(undefined, { stayHidden: true, stayAwake: true })).toPNG()); }
+    await release();
+    assert.equal((await windows()).length, 0, 'let go there: gone from over the app');
+    assert.deepEqual(await kept(), ['and at sunset?'], 'a row of the Windows section, named for its conversation');
+    assert.equal(await js(wc, '!!document.querySelector("[data-sb-window-slot]")'), false, 'the place for one goes when nothing is held');
+    await until(async () => JSON.stringify(await stored()) === '["and at sunset?"]', 'remembered as kept');
+    console.log('PASS held over the sidebar it is its bar and the Windows section shows; let go there, it is a row');
+    if (process.env.ENGELBART_SHOTS) { await pause(200); fs.writeFileSync(path.join(process.env.ENGELBART_SHOTS, 'windows-section.png'), (await wc.capturePage(undefined, { stayHidden: true, stayAwake: true })).toPNG()); }
+
+    // pressed: back where it was before it was dragged in
+    let row = await rect(wc, '[data-sb-window]');
+    await click(wc, row.x + 40, row.y + row.h / 2);
+    await until(async () => (await windows()).length === 1, 'back over the app');
+    const back = await rect(wc, '[data-bart-window]');
+    assert.deepEqual([back.x, back.y, back.w, back.h], [home.x, home.y, home.w, home.h], 'where it was before the drag');
+    assert.equal(await section(), false, 'nothing kept: no section');
+    await until(async () => (await stored()).length === 0, 'nor remembered as kept');
+    console.log('PASS its row pressed, it is back where it was');
+
+    // dragged off the sidebar: a window under the pointer, following it until let go
+    b0 = await rect(wc, '[data-bart-window-bar]');
+    release = await hold(wc, { x: b0.x + 60, y: b0.y + 18 }, { x: side.x + 100, y: side.y + 300 });
+    await release();
+    assert.deepEqual(await kept(), ['and at sunset?'], 'kept again');
+    row = await rect(wc, '[data-sb-window]');
+    const end = { x: 760, y: 420 };
+    release = await hold(wc, { x: row.x + 40, y: row.y + row.h / 2 }, end, 12);
+    assert.equal((await windows()).length, 1, 'off the sidebar it is a window again, still held');
+    assert.equal(await section(), false);
+    await release();
+    const pulled = await rect(wc, '[data-bart-window]');
+    assert.deepEqual([pulled.x, pulled.y, pulled.w, pulled.h], [end.x - 60, end.y - 19, home.w, home.h], `under the pointer by its bar, where it was let go, its size kept (${JSON.stringify(pulled)})`);
+    console.log('PASS its row dragged off the sidebar is a window under the pointer, following it until let go');
+
+    // a window of its own, dragged onto the app's sidebar: kept; pressed after a reload, it is back out where it was
+    outWin = null;
+    b0 = await rect(wc, '[data-bart-window-bar]');
+    release = await hold(wc, { x: b0.x + 60, y: b0.y + 18 }, { x: b0.x + 60, y: -30 }, 8, at0);
+    await release();
+    await until(() => outWin && js(outWin.webContents, '!!document.querySelector("[data-bart-window-out]")').catch(() => false), 'out past the top');
+    const own = outWin, ownAt = own.getBounds();
+    const sideOnScreen = { x: at0.x + side.x + 140, y: at0.y + side.y + 260 };
+    release = await hold(own.webContents, { x: 60, y: 18 }, { x: sideOnScreen.x - ownAt.x, y: sideOnScreen.y - ownAt.y }, 10, ownAt);
+    assert.equal(own.getBounds().height, 38, 'over the app\'s sidebar, its own window is its bar alone');
+    assert.equal(await js(wc, '!!document.querySelector("[data-sb-window-slot]")'), true, 'and the app\'s sidebar shows the place for it');
+    await release();
+    await until(() => own.isDestroyed(), 'its own window gone, kept');
+    assert.deepEqual(await kept(), ['and at sunset?']);
+    console.log('PASS a window of its own dragged onto the app\'s sidebar is kept there');
     wc.reload();
-    await until(() => third.isDestroyed(), 'gone with the app\'s page');
-    console.log('PASS the app\'s page reloaded, its window goes');
+    await until(async () => (await here(wc).catch(() => null)) === first, 'the page back');
+    await until(async () => JSON.stringify(await kept().catch(() => [])) === '["and at sunset?"]', 'still kept after a reload');
+    await until(() => js(wc, '!!document.querySelector("[data-sb-window][data-ready=\'1\']")'), 'its row ready (its conversation read)');
+    await pause(600);
+    outWin = null;
+    row = await rect(wc, '[data-sb-window]');
+    await click(wc, row.x + 40, row.y + row.h / 2);
+    await until(() => outWin && js(outWin.webContents, '!!document.querySelector("[data-bart-window-out]")').catch(() => false), 'pressed: out again');
+    const again = outWin.getBounds();
+    assert.deepEqual([again.x, again.y, again.width, again.height], [ownAt.x, ownAt.y, ownAt.width, ownAt.height], `back out where it was (${JSON.stringify(again)} vs ${JSON.stringify(ownAt)})`);
+    console.log('PASS kept rows outlast a reload; pressed, one that came from the desktop is back out where it was');
+
+    // a row's ×: gone for good
+    const back2 = outWin;
+    const ownNow = back2.getBounds();
+    release = await hold(back2.webContents, { x: 60, y: 18 }, { x: sideOnScreen.x - ownNow.x, y: sideOnScreen.y - ownNow.y }, 10, ownNow);
+    await release();
+    await until(() => back2.isDestroyed(), 'kept again');
+    await js(wc, 'document.querySelector("[data-sb-window-close]").click()');
+    await until(async () => !(await section()), 'its × closes it: no row, no section');
+    await until(async () => (await stored()).length === 0, 'nor remembered as kept (written a moment after)');
+    assert.equal((await windows()).length, 0, 'and it is not back over the app');
+    console.log('PASS a row\'s × closes its window for good');
+
+    /* ------------------------------------------------ the next start: every window opens again where it was */
+    // (Hudson, 2026-11-30: "ensures windows reopen when i run eng-dev"; a reload of the page is the same start, quicker)
+    const third = await popOut();
+    const thirdAt = third.getBounds();
+    await press(0);
+    await until(async () => (await windows()).length === 1, 'the other conversation in the app');
+    b0 = await rect(wc, '[data-bart-window-bar]');
+    await drag(wc, { x: b0.x + 60, y: b0.y + 18 }, { x: 900 - b0.x, y: 260 - b0.y });
+    const inAt = await rect(wc, '[data-bart-window]');
+    await pause(400); // (written a moment after it rests)
+    outWin = null;
+    wc.reload();
+    await until(() => third.isDestroyed(), 'its own window goes with the app\'s page');
+    await until(() => outWin && !outWin.isDestroyed() && js(outWin.webContents, '!!document.querySelector("[data-bart-window-out]")').catch(() => false), 'and opens again once the page is back');
+    const reopened = outWin.getBounds();
+    assert.deepEqual([reopened.x, reopened.y, reopened.width, reopened.height], [thirdAt.x, thirdAt.y, thirdAt.width, thirdAt.height], `on the desktop where it was (${JSON.stringify(reopened)} vs ${JSON.stringify(thirdAt)})`);
+    assert.equal((await outView()).title, 'and at sunset?', 'the same conversation');
+    await until(async () => (await windows()).length === 1, 'the one in the app, back');
+    const inBack = await rect(wc, '[data-bart-window]');
+    assert.deepEqual([inBack.x, inBack.y, inBack.w, inBack.h], [inAt.x, inAt.y, inAt.w, inAt.h], 'in the app where it was');
+    assert.equal((await windows())[0].title, 'why is the sky blue?');
+    console.log('PASS at the next start every window opens again where it was, on the desktop and in the app');
+    // closed by the person (as ⌘⇧W does), it is forgotten: the next start does not bring it back
+    const closedOne = outWin;
+    closedOne.close();
+    await until(() => closedOne.isDestroyed(), "closed as a window");
+    await pause(600);
+    outWin = null;
+    wc.reload();
+    await until(async () => (await here(wc).catch(() => null)) === first, 'the page back');
+    await until(async () => (await windows()).length === 1, 'the one in the app, back again');
+    await pause(1500);
+    assert.equal(outWin, null, 'the one closed as a window does not come back');
+    console.log('PASS a window closed by the person is forgotten');
     console.log('bart window smoke: ok');
   } catch (err) {
     failed = true;

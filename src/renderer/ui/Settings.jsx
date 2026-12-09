@@ -15,7 +15,8 @@ import { api, errorMessage } from '../api.js';
 import { EFFORT_LABELS } from '../../main/bart/question.cjs';
 import { shownProviders, defaultProvider, defaultStep, patchOf } from '../model/intelligence.js';
 import { ConnectionsPage, TOOL_CONNECTIONS, TOOL_NAME } from '../workspace/Connections.jsx';
-import { Group, Row, BUTTON, text } from './SettingsRows.jsx';
+import { Group, Row, BUTTON, SWITCH, KNOB, text } from './SettingsRows.jsx';
+import { SpellingPage } from './SpellingPage.jsx';
 import { startGuidedSetup } from './GuidedSetup.jsx';
 import { ShortcutsPage } from './Shortcuts.jsx';
 
@@ -112,8 +113,6 @@ export function IntelligenceLevels({ initial = null }) {
 // It is kept by main (store/appearance.cjs) and takes at once, in every window: main pins the app's theme, each window's
 // page marks <html data-theme> from it (preload.cjs), and every colour, written with its dark twin by the build
 // (scripts/theme-colors.cjs), follows with nothing drawn again. A pdf's pages stay as on paper.
-const SWITCH = { position: 'relative', flex: 'none', width: 36, height: 22, padding: 0, border: 0, borderRadius: 999, cursor: 'pointer', transition: 'background 140ms' };
-const KNOB = { position: 'absolute', top: 3, left: 3, width: 16, height: 16, borderRadius: '50%', background: '#fff', transition: 'transform 140ms' };
 export function Appearance({ initial = null }) {
   const [dark, setDark] = React.useState(initial); // null until main says
   const [error, setError] = React.useState('');
@@ -188,6 +187,7 @@ const BLOCKS_ICON = icon(<><rect width="7" height="7" x="14" y="3" rx="1" /><pat
 const ADD_ICON = icon(<><circle cx="12" cy="12" r="10" /><path d="M8 12h8" /><path d="M12 8v8" /></>);
 const KEY_ICON = icon(<><path d="m15.5 7.5 2.3 2.3a1 1 0 0 0 1.4 0l2.1-2.1a1 1 0 0 0 0-1.4L19 4" /><path d="m21 2-9.6 9.6" /><circle cx="7.5" cy="15.5" r="5.5" /></>);
 // Lucide's "moon".
+const SPELL_ICON = icon(<><path d="m6 16 6-12 6 12" /><path d="M8 12h8" /><path d="m16 20 2 2 4-4" /></>);
 const MOON_ICON = icon(<path d="M20.985 12.486a9 9 0 1 1-9.473-9.472c.405-.022.617.46.402.803a6 6 0 0 0 8.268 8.268c.344-.215.825-.004.803.401" />);
 // Lucide's "keyboard": Keyboard shortcuts.
 const KEYBOARD_ICON = icon(<><path d="M10 8h.01M12 12h.01M14 8h.01M16 12h.01M18 8h.01M6 8h.01M7 16h10M8 12h.01" /><rect width="20" height="16" x="2" y="4" rx="2" /></>);
@@ -203,6 +203,9 @@ export const PAGES = Object.freeze([
     keywords: ['GitHub', 'Zotero', 'accounts', 'sign in', 'sign out', ...TOOL_CONNECTIONS.map((id) => TOOL_NAME[id])] },
   { id: 'appearance', section: 'Settings', title: 'Appearance', icon: MOON_ICON, Body: () => <Appearance />,
     keywords: ['dark', 'dark mode', 'light', 'theme', 'night', 'colour', 'color'] },
+  // Spelling (2026-12-07, ./SpellingPage.jsx): spellcheck on or off for the note in front, and Accept all.
+  { id: 'spelling', section: 'Settings', title: 'Spelling', icon: SPELL_ICON, Body: () => <SpellingPage />,
+    keywords: ['spellcheck', 'spell check', 'spelling', 'typo', 'typos', 'misspelled', 'accept all', 'dictionary', 'note'] },
   { id: 'guided-setup', section: 'Settings', title: 'Import context', icon: ADD_ICON, run: startImport,
     keywords: ['onboarding', 'setup', 'guided setup', 'import', 'context', 'walkthrough', 'getting started', 'welcome', 'library'] },
   { id: 'import-signins', section: 'Settings', title: 'Import sign-ins', icon: KEY_ICON, run: startSignins, shown: isMac,

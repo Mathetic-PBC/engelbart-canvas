@@ -9,7 +9,7 @@ import { BART_ITEM, CHAT_ITEM, BRAINSTORM_ITEM, DISCOVER_ITEM, CREATE_ITEM, askS
 import DocPane from '../workspace/DocPane.jsx';
 import DocEditor from '../workspace/DocEditor.jsx';
 import BartWindow from '../workspace/BartWindow.jsx';
-import { threadAt, threadLines, placeWindow } from '../model/bart-window.js';
+import { threadAt, threadLines, placeWindow, pulledBox, within, readWindows, writeWindows, refOfKey, WINDOWS_KEY } from '../model/bart-window.js';
 import GettingStarted from '../workspace/GettingStarted.jsx';
 import { EMPTY_HINT, discoverPapers, stepsHere } from '../model/getting-started.js';
 import RightPane, { RIGHT_MODES } from '../workspace/RightPane.jsx';
@@ -39,6 +39,7 @@ import { findAskLine, findBuildLine } from '../model/askLine.js';
 import { openBeside, closePane, panesFor, withPanes } from '../model/panes.js';
 import { citedDoc, passageLine } from '../model/cite-open.js';
 import { createSideTracker, docClose, docHasKeys } from '../model/key-side.js';
+import { spellKeyOf, spellOn, subscribeSpelling, spellingVersion, addFrontNote } from '../model/spelling.js';
 import DocFind from '../workspace/DocFind.jsx';
 import { addDropped } from '../model/drop.js';
 import { addOrFind } from '../model/add-or-find.js';
@@ -145,6 +146,8 @@ const VIEW_SAVE_DELAY = 400;
 const PANE_MIN = 240; // px: a column too narrow for two of these side by side scrolls sideways instead (MATH-23)
 const NO_PANES = [];
 const noChange = () => {}; // a Bart conversation's window is read, not written in (BartWindow.jsx)
+// what of a window is remembered (model/bart-window.js windowEntry), to know when to write it again
+const windowEntryKey = (win) => [win.id, win.docKey, win.found.anchor, win.found.nth, win.at, win.title, win.box, win.out, win.kept];
 const noView = () => null; // a document beside the one in front keeps no scroll position: it opens at its top
 const BESIDE_FIND = { right: 52 }; // ⌘F's card over the pane beside stops short of its × (DocPane)
 const POST_ITS_HIDDEN = 'engelbart.postIts.hidden';
@@ -780,7 +783,7 @@ export default function Workspace({ tree, library, initialWorkspaceId, initialTa
       if (out.welcome === 'result') handOff(key, askId);
       // What Create made (2026-10-16, David): saved to the library and this workspace, and opened in the Stage, without
       // its row's Save or name being clicked (madeLanded); the file opened is `made`, none if they have left.
-      if (!out.stopped && answered != null) madeLanded.current(madeIn(out.lines, askId), made);
+      if (!out.stopped && answered != null) madeLanded.current(madeIn(out.lines, out.ranAs || askId), made); // a line another agent passed to Create ran as its own run (main's bart/handoff.cjs)
     } catch (error) {
       place([`bart> **No answer.** ${errorMessage(error)}`]);
       if (later && !ownTopic) nameAs('');
@@ -1323,9 +1326,11 @@ export default function Workspace({ tree, library, initialWorkspaceId, initialTa
       const row = await api.saveCreated(project.id, made.askId, made.rel, topic ? topic.id : null);
       setMadeFiles((current) => ({ ...current, [key]: { ...(current[key] || { name: made.name }), saving: false, saved: { id: row.id, name: row.name } } }));
       reload();
+      return row; // the row it is (one saved already is that row, nothing new): a note on the file mentions it
     } catch (error) {
       setMadeFiles((current) => ({ ...current, [key]: { ...(current[key] || { name: made.name }), saving: false } }));
       onError(error);
+      return null;
     }
   }, [project.id, topic, reload, onError]);
   // The name, or Open in Stage: the file in a Stage tab (one already showing it comes to the front).
@@ -1359,8 +1364,8 @@ export default function Workspace({ tree, library, initialWorkspaceId, initialTa
   React.useEffect(() => { if (pageMade && !pageMadeFile) needMade([pageMade]); }); // eslint-disable-line react-hooks/exhaustive-deps
   const madeSave = pageMade && pageMadeFile && !pageMadeFile.missing && !pageMadeFile.error
     ? pageMadeFile.saved
-      ? { state: 'made-saved', crumb: `Library / Assets / ${pageMadeFile.saved.name}`, onSave: () => {} }
-      : { state: 'made', busy: !!pageMadeFile.saving, crumb: '', onSave: () => saveMade({ ...pageMade, name: pageMadeFile.name || pageMade.name }) }
+      ? { state: 'made-saved', crumb: `Library / Assets / ${pageMadeFile.saved.name}`, onSave: () => {}, onNote: topic ? () => noteOnMade({ ...pageMade, name: pageMadeFile.name || pageMade.name }) : null }
+      : { state: 'made', busy: !!pageMadeFile.saving, crumb: '', onSave: () => saveMade({ ...pageMade, name: pageMadeFile.name || pageMade.name }), onNote: topic ? () => noteOnMade({ ...pageMade, name: pageMadeFile.name || pageMade.name }) : null }
     : null;
 
   const openZoteroPdf = React.useCallback((file) => {
@@ -2133,7 +2138,20 @@ export default function Workspace({ tree, library, initialWorkspaceId, initialTa
     let row = pageKnown.row || null;
     if (!row) row = await savePageRow(openPage.title, true);
     else if (!railIds.has(row.id)) await linkIds([row.id]);
+    if (row) await noteOnRow(row, row.name);
+  };
+  // The same for a file @create made (2026-12-05, Hudson: "make a new note from an HTML, not just a website or a paper"):
+  // its Save first when it is not in the library yet (saveMade), into this workspace when it is somewhere else. The note
+  // is named as the Stage names the file, a page by its own title, since its row is named after the file
+  // ("10x-agency-second-pass" for the page "if i had 10x the agency: a second pass").
+  const noteOnMade = async (made) => {
+    if (!topic || !made) return;
+    const row = await saveMade(made);
     if (!row) return;
+    if (!railIds.has(row.id)) await linkIds([row.id]);
+    await noteOnRow(row, (openPage && openPage.title) || row.name);
+  };
+  const noteOnRow = async (row, name) => {
     const first = (text) => (String(text || '').split('\n').find((line) => line.trim()) || '');
     let note = null;
     for (const candidate of (tree.notes || []).filter((each) => each.workspaceId === topic.id)) {
@@ -2143,7 +2161,7 @@ export default function Workspace({ tree, library, initialWorkspaceId, initialTa
       if (first(text).includes(`](lib:${row.id})`)) { note = candidate; break; }
     }
     if (!note) {
-      note = await api.createNote(project.id, { name: row.name, workspaceId: topic.id });
+      note = await api.createNote(project.id, { name: name || row.name, workspaceId: topic.id });
       await api.writeDoc(project.id, { kind: 'note', id: note.id }, `${libMention(row.name, row.id)}\n`);
       await linkIds([note.id]);
     }
@@ -2214,6 +2232,20 @@ export default function Workspace({ tree, library, initialWorkspaceId, initialTa
   const docShown = React.useRef(null);
   docShown.current = { docShown: !!active && !stageFull, docFull };
   const keysToDoc = React.useCallback(() => docHasKeys(sides.current.side(), docShown.current), []);
+
+  // Spellcheck is per note (2026-12-07, model/spelling.js): each pane's editor checks its note when that note has it on,
+  // and Settings › Spelling switches it for the note in front, the pane last clicked (as ⌘F picks it), asked when it opens.
+  React.useSyncExternalStore(subscribeSpelling, spellingVersion);
+  const frontNoteRef = React.useRef(null);
+  frontNoteRef.current = () => {
+    if (!active) return null;
+    const at = Math.max(0, Math.min(sides.current.pane(), paneDocs.length - 1)), doc = paneDocs[at];
+    if (!doc || !doc.key || doc.archive) return null;
+    const pane = at ? beside[at - 1] : null, ws = pane && pane.kind === 'workspace' ? index.get(pane.id) : null;
+    const title = !pane ? docTitle : ws ? ws.node.name : pane.kind === 'workspace' ? pane.title : ((notesById.get(pane.id) || {}).name || pane.title);
+    return { key: spellKeyOf(doc.key, project.id), title: title || 'Untitled', editor: () => (editorRefs.current[at] || {}).current || null };
+  };
+  React.useEffect(() => addFrontNote(() => frontNoteRef.current && frontNoteRef.current()), []);
 
   // The middle canvas's ⌘T opens the +'s note menu, as the + does; ⌘W closes the pane beside when it was clicked last, else
   // the tab in front, never Workspace or the last tab (docClose); ⌘F opens find over the pane clicked last (DocFind.jsx),
@@ -2441,7 +2473,14 @@ export default function Workspace({ tree, library, initialWorkspaceId, initialTa
   // while the document is written in. Each window names its document and how to find the conversation in it; its lines
   // are read from the document as it is now, so an answer still being written goes on being written there. It closes
   // with its ×, or when its conversation or its document is gone. Where it was put and how large is kept for the next.
-  const [bartWindows, setBartWindows] = React.useState([]); // [{ id, docKey, found: { anchor, nth }, at, box, out }], the one in front last
+  // Kept in the sidebar (2026-11-30): `kept` { at, out } while it is a row of the sidebar's Windows section, not drawn; `out`
+  // there is where on the screen it was when it was dragged in from its own window. Every window, kept or open, is
+  // remembered per project and opens again at the next start (2026-11-30, Hudson: "ensures windows reopen when i run
+  // eng-dev"), each where it was: in the app (brought within reach of the window as it is now), or on the desktop.
+  const [bartWindows, setBartWindows] = React.useState(() => {
+    const view = { width: window.innerWidth || 1440, height: window.innerHeight || 900 };
+    return readWindows(readStored(WINDOWS_KEY), project.id).map((win) => ({ ...win, box: win.kept || win.out ? win.box : placeWindow(win.box, view) }));
+  }); // [{ id, docKey, found: { anchor, nth }, at, box, out, kept, title, carry }], the one in front last
   const openBartWindow = (docKey, q) => {
     const text = docsRef.current[docKey];
     if (typeof text !== 'string') return;
@@ -2449,7 +2488,9 @@ export default function Workspace({ tree, library, initialWorkspaceId, initialTa
     if (!found) return;
     setBartWindows((now) => {
       const open = now.find((win) => win.docKey === docKey && win.found.anchor === found.anchor && win.found.nth === found.nth);
-      if (open) return [...now.filter((win) => win !== open), open.out ? { ...open, raise: (open.raise || 0) + 1 } : open]; // open already: it comes to the front (out of the app: its own window does)
+      // open already: it comes to the front (out of the app: its own window does); kept in the sidebar: it is back where it was
+      if (open && open.kept) return [...now.filter((win) => win !== open), { ...open, kept: null, carry: null, out: open.kept.out || null, box: placeWindow(open.box, { width: window.innerWidth, height: window.innerHeight }) }];
+      if (open) return [...now.filter((win) => win !== open), open.out ? { ...open, raise: (open.raise || 0) + 1 } : open];
       const kept = readStored(BART_WINDOW_KEY), view = { width: window.innerWidth, height: window.innerHeight };
       const w = Number.isFinite(kept.w) ? kept.w : 460, h = Number.isFinite(kept.h) ? kept.h : 520, step = 28 * now.length;
       const box = placeWindow({ x: (Number.isFinite(kept.x) ? kept.x : view.width - w - 32) + step, y: (Number.isFinite(kept.y) ? kept.y : 96) + step, w, h }, view);
@@ -2459,21 +2500,79 @@ export default function Workspace({ tree, library, initialWorkspaceId, initialTa
   const moveBartWindow = (id, box) => { writeStored(BART_WINDOW_KEY, box); setBartWindows((now) => now.map((win) => (win.id === id ? { ...win, box } : win))); };
   const frontBartWindow = (id) => setBartWindows((now) => (now.length && now[now.length - 1].id === id ? now : [...now.filter((win) => win.id !== id), ...now.filter((win) => win.id === id)]));
   const closeBartWindow = (id) => setBartWindows((now) => now.filter((win) => win.id !== id));
+  // Kept in the sidebar: let go over it (`where` is where it was when the drag began: `box` in the app, `out` on the screen),
+  // it is a row of the Windows section; pressed, it is back there; dragged off the sidebar, a window under the pointer.
+  const sideRef = React.useRef(null);
+  const [keepOver, setKeepOver] = React.useState(false); // a window held over the sidebar
+  const keepAt = React.useCallback((point) => !!sideRef.current && within(point, sideRef.current.getBoundingClientRect()), []);
+  const keepBartWindow = (id, where = {}) => setBartWindows((now) => now.map((win) => (win.id !== id ? win : {
+    ...win, box: where.box || win.box, out: null, raise: 0, carry: null, kept: { at: Date.now(), out: where.out || null },
+  })));
+  const restoreBartWindow = (id) => setBartWindows((now) => {
+    const win = now.find((one) => one.id === id);
+    if (!win || !win.kept) return now;
+    const view = { width: window.innerWidth, height: window.innerHeight };
+    return [...now.filter((one) => one !== win), { ...win, kept: null, carry: null, out: win.kept.out || null, box: placeWindow(win.box, view) }];
+  });
+  const pullBartWindow = (id, point) => setBartWindows((now) => {
+    const win = now.find((one) => one.id === id);
+    if (!win || !win.kept) return now;
+    const view = { width: window.innerWidth, height: window.innerHeight };
+    const size = win.kept.out || win.box; // (the size it had where it was, its own window's when it came from the desktop)
+    return [...now.filter((one) => one !== win), { ...win, kept: null, out: null, box: pulledBox({ ...win.box, w: size.w, h: size.h }, point, view), carry: { n: ((win.carry && win.carry.n) || 0) + 1, x: point.x, y: point.y } }];
+  });
+  // where a window of its own went since it went out (moved by its bar, sized from its edges): remembered there
+  const placeOutBartWindow = (id, at) => setBartWindows((now) => now.map((win) => (win.id === id && win.out && !win.kept ? { ...win, out: at } : win)));
+  // Remembered: every window as it is, a moment after it changes (a drag writes once it rests), and at once when the page
+  // goes (a reload, a quit). A window of its own closed by the app going is not closed by the person, so it stays
+  // (main tells the page only of the closes that are the person's: BartWindow.jsx).
+  const windowsNow = JSON.stringify(bartWindows.map((win) => windowEntryKey(win)));
+  const windowsRef = React.useRef(bartWindows);
+  windowsRef.current = bartWindows;
+  const saveWindows = React.useCallback(() => { writeStored(WINDOWS_KEY, writeWindows(readStored(WINDOWS_KEY), project.id, windowsRef.current)); }, [project.id]);
+  React.useEffect(() => { const t = setTimeout(saveWindows, 250); return () => clearTimeout(t); }, [windowsNow, saveWindows]);
+  React.useEffect(() => {
+    window.addEventListener('beforeunload', saveWindows);
+    window.addEventListener('pagehide', saveWindows);
+    return () => { window.removeEventListener('beforeunload', saveWindows); window.removeEventListener('pagehide', saveWindows); };
+  }, [saveWindows]);
+  // A window's document is read when it is not already (at the next start its note may not be open): as a pane's is. One
+  // that can no longer be read (its note deleted) goes.
+  const windowDocs = JSON.stringify(bartWindows.map((win) => win.docKey));
+  React.useEffect(() => {
+    for (const win of bartWindows) {
+      const key = win.docKey, ref = refOfKey(key);
+      if (!ref || docs[key] !== undefined || reading.current.has(key)) continue;
+      reading.current.add(key);
+      const read = ref.kind === 'archive' ? api.readArchive(project.id, ref.workspaceId, ref.file).then((got) => got.text) : api.readDoc(project.id, ref);
+      read.then((text) => {
+        if (typeof text !== 'string') throw new Error('no text');
+        const moved = ref.kind === 'archive' ? { text, count: 0 } : migrateChatLines(text);
+        setDocs((current) => (current[key] === undefined ? { ...current, [key]: moved.text } : current));
+        if (moved.count) changeDocRef.current(key, ref, moved.text);
+      }).catch(() => { setBartWindows((now) => now.filter((one) => one.docKey !== key)); }).finally(() => { reading.current.delete(key); });
+    }
+  }, [windowDocs, docs, project.id]); // eslint-disable-line react-hooks/exhaustive-deps
   // dragged out of the app's window (2026-11-30): a window of its own on the desktop, `out` where it went; back in only
   // when that window could not be opened
   const outBartWindow = (id, at) => setBartWindows((now) => now.map((win) => (win.id === id ? { ...win, out: at } : win)));
   const inBartWindow = (id) => setBartWindows((now) => now.map((win) => (win.id === id ? { ...win, out: null } : win)));
   // each window's conversation as its document has it now; one whose conversation is gone closes, and one whose first
   // line was rewritten (its title, its question) is found by that line from then on
+  // (one whose document is still being read, at a start, waits for it; its name is the one it was remembered with till then)
   const bartShown = bartWindows.map((win) => ({ win, got: typeof docs[win.docKey] === 'string' ? threadLines(docs[win.docKey], win.found, win.at) : null }));
+  const waiting = (win) => docs[win.docKey] === undefined;
   React.useEffect(() => {
-    if (!bartShown.some(({ win, got }) => !got || got.anchor !== win.found.anchor || got.at !== win.at)) return;
+    if (!bartShown.some(({ win, got }) => (got ? got.anchor !== win.found.anchor || got.at !== win.at || got.title !== win.title : !waiting(win)))) return;
     setBartWindows((now) => now.flatMap((win) => {
       const text = docsRef.current[win.docKey], got = typeof text === 'string' ? threadLines(text, win.found, win.at) : null;
-      if (!got) return [];
-      return got.anchor !== win.found.anchor || got.at !== win.at ? [{ ...win, found: got.anchor !== win.found.anchor ? { anchor: got.anchor, nth: 0 } : win.found, at: got.at }] : [win];
+      if (!got) return text === undefined ? [win] : [];
+      return got.anchor !== win.found.anchor || got.at !== win.at || got.title !== win.title ? [{ ...win, found: got.anchor !== win.found.anchor ? { anchor: got.anchor, nth: 0 } : win.found, at: got.at, title: got.title }] : [win];
     }));
   }); // eslint-disable-line react-hooks/exhaustive-deps
+  const drawnWindows = bartShown.filter(({ win, got }) => got && !win.kept);
+  const keptWindows = bartShown.filter(({ win }) => win.kept).sort((a, b) => a.win.kept.at - b.win.kept.at)
+    .map(({ win, got }) => ({ id: win.id, title: (got && got.title) || win.title || 'Chat', ready: !!got }));
 
   // What every pane's editor is given; each pane adds its own document, its @bart and its notes beside.
   const editorProps = {
@@ -2699,6 +2798,12 @@ export default function Workspace({ tree, library, initialWorkspaceId, initialTa
           libraryRequest={libraryRequest}
           tourStep={tourStep != null && !tourPaused ? tourStep : null}
           onPanel={(kind) => { if (kind === 'library') tickWalk(1); }}
+          windows={keptWindows}
+          windowOver={keepOver}
+          onWindowOpen={restoreBartWindow}
+          onWindowPull={pullBartWindow}
+          onWindowClose={closeBartWindow}
+          sideRef={sideRef}
         />
 
         {railShown && <Separator bare onDown={railDown} onMove={railMove} onUp={pointerUp} onReset={() => setRailWidth(300)} />}
@@ -2707,9 +2812,11 @@ export default function Workspace({ tree, library, initialWorkspaceId, initialTa
 
         {/* Bart conversations opened in windows of their own (2026-11-22): over everything, the one pressed last in front;
             one dragged out of the app's window (2026-11-30) drawn in its own window on the desktop. */}
-        {active && bartShown.map(({ win, got }, i) => got && (
-          <BartWindow key={win.id} id={win.id} title={got.title} box={win.box} front={i === bartShown.length - 1} onBox={(box) => moveBartWindow(win.id, box)} onFront={() => frontBartWindow(win.id)} onClose={() => closeBartWindow(win.id)}
-            out={win.out || null} raise={win.raise || 0} onOut={(at) => outBartWindow(win.id, at)} onIn={() => inBartWindow(win.id)}>
+        {active && drawnWindows.map(({ win, got }, i) => (
+          <BartWindow key={win.id} id={win.id} title={got.title} box={win.box} front={i === drawnWindows.length - 1} onBox={(box) => moveBartWindow(win.id, box)} onFront={() => frontBartWindow(win.id)} onClose={() => closeBartWindow(win.id)}
+            out={win.out || null} raise={win.raise || 0} onOut={(at) => outBartWindow(win.id, at)} onIn={() => inBartWindow(win.id)}
+            keepAt={railShown ? keepAt : null} onKeepHover={setKeepOver} onKeep={(where) => keepBartWindow(win.id, where)} carry={win.carry || null}
+            onPlace={(at) => placeOutBartWindow(win.id, at)}>
             {/* (a line of the document's own before and after: the editor draws no document that starts or ends on a card) */}
             <DocEditor {...editorProps} docKey={`bartwin:${win.id}`} text={`\n${got.text}\n`} readOnly onChange={noChange} viewOf={noView} />
           </BartWindow>
@@ -2741,6 +2848,7 @@ export default function Workspace({ tree, library, initialWorkspaceId, initialTa
                 style={paneStyle(i)}
                 editor={{
                   ...editorProps,
+                  spellcheck: spellOn(spellKeyOf(doc.key, project.id)), // (model/spelling.js: per note)
                   onChange: (value) => onDocChange(doc.key, doc.ref, value),
                   // Conversations left open collapse when the document is shown again (DocEditor autoCollapse, 2026-10-13).
                   autoCollapse: true,

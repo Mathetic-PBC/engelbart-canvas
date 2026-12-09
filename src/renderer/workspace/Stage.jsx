@@ -1716,8 +1716,8 @@ const Stage = React.forwardRef(function Stage({ projectId, visible, full, onFull
         {saving && saveState === 'none' && <SaveCard key={pageInput} title={pageTitle || stripScheme(pageInput)} onSave={save.onSave} onClose={() => setSaving(false)} cardRef={saveCard} />}
         {/* A note on what is in front (2026-11-15, where the ⋮ menu was): named after it, its first line the item's
             mention; what the library does not hold yet is added to it first (the workspace's `save.onNote`). One made
-            for it already opens instead. */}
-        {saveState && !made && save.onNote && !typing && (
+            for it already opens instead. A file @create made has one too (2026-12-05: "a new note for that HTML"). */}
+        {saveState && save.onNote && !typing && (
           <button type="button" className="hov-wash" data-stage-note="1" disabled={noting} onClick={() => { setNoting(true); Promise.resolve(save.onNote()).catch((error) => { if (onError) onError(error); }).finally(() => setNoting(false)); }} aria-label="New note on this" title="New note on this" style={{ ...ICON_BUTTON, display: 'flex', alignItems: 'center', justifyContent: 'center', color: '#4d4d4d', opacity: noting ? 0.5 : 1 }}><ComposeIcon size={16} /></button>
         )}
         {listOpen && (

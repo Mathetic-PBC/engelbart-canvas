@@ -19,6 +19,22 @@ const sha256 = (file) => createHash('sha256').update(fs.readFileSync(file)).dige
 function page({ version, downloads, developerId, files }) {
   const command = `curl -fsSL ${downloads}install.sh | bash`;
   const links = ARCHES.map(({ arch, label, hint }) => `<a class="dl" href="${escape(files[arch].dmg)}"><span>${label}</span><small>${hint} · ${escape(files[arch].size)}</small></a>`).join('\n        ');
+  // A notarized build (2026-12-09, Hudson: "the thing where u drag the app into ur applications folder, not the thing
+  // where i need the CLI") leads with the .dmg, which then opens with no warning; an ad hoc one leads with the command,
+  // which a Gatekeeper warning does not stop.
+  const install = (heading) => `
+  <h2>${heading}</h2>
+  <p>Open Terminal (Applications › Utilities › Terminal), paste this line and press Return.</p>
+  <div class="command"><code id="command">${escape(command)}</code><button type="button" id="copy">Copy</button></div>
+  <p class="note">It downloads the version for your Mac, puts Engelbart in Applications and opens it. Running it again updates Engelbart; your projects and notes are kept.</p>
+`;
+  const download = (heading, row, warning) => `
+  <h2>${heading}</h2>
+  <div class="row">
+        ${row}
+  </div>
+  <p class="note">Not sure which Mac you have? Apple menu › About This Mac: it lists a Chip (Apple silicon) or a Processor (Intel). Open the download and drag Engelbart into Applications.${warning}</p>
+`;
   return `<!doctype html>
 <html lang="en">
 <head>
@@ -52,16 +68,7 @@ function page({ version, downloads, developerId, files }) {
   <div class="mark">Engelbart</div>
   <div class="meta">Version ${escape(version)} · for Macs with macOS 13 or later</div>
 
-  <h2>Install</h2>
-  <p>Open Terminal (Applications › Utilities › Terminal), paste this line and press Return.</p>
-  <div class="command"><code id="command">${escape(command)}</code><button type="button" id="copy">Copy</button></div>
-  <p class="note">It downloads the version for your Mac, puts Engelbart in Applications and opens it. Running it again updates Engelbart; your projects and notes are kept.</p>
-
-  <h2>Or download the app</h2>
-  <div class="row">
-        ${links}
-  </div>
-  <p class="note">Not sure which Mac you have? Apple menu › About This Mac: it lists a Chip (Apple silicon) or a Processor (Intel). Open the download and drag Engelbart into Applications.${developerId ? '' : ' The first time you open it, macOS says it could not verify Engelbart: click Done, then open System Settings › Privacy &amp; Security, scroll down, click Open Anyway and enter your password. The command above avoids this.'}</p>
+${developerId ? download('Download', links, '') + install('Or install from Terminal') : install('Install') + download('Or download the app', links, ' The first time you open it, macOS says it could not verify Engelbart: click Done, then open System Settings › Privacy &amp; Security, scroll down, click Open Anyway and enter your password. The command above avoids this.')}
 
   <h2>When it opens</h2>
   <p>Engelbart checks for Git, Claude Code and Codex. Git comes with Engelbart. If neither Claude Code nor Codex is on your Mac, Claude Code installs by itself; sign in with your Claude account when it asks (it opens your browser). Codex is one click away, with a ChatGPT sign-in.</p>

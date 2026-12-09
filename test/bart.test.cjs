@@ -2,6 +2,9 @@
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const { handoffRules } = require('../src/main/bart/handoff.cjs');
+const withPass = (prompt, agent) => `${prompt}\n\n${handoffRules(agent)}`; // every agent's instructions end with how to pass a line on (2026-12-05)
+
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
@@ -714,7 +717,7 @@ test('the real runner: command lines, private folders, the subscription, and a r
   assert.equal(calls[0].env.CODEX_HOME, codexHome);
   assert.equal(calls[0].cwd, path.join(runDirectory, project.id));
   assert.ok(!('OPENAI_API_KEY' in calls[0].env) && !('ANTHROPIC_API_KEY' in calls[0].env));
-  assert.equal(fs.readFileSync(path.join(codexHome, 'AGENTS.md'), 'utf8'), BART_SYSTEM_PROMPT);
+  assert.equal(fs.readFileSync(path.join(codexHome, 'AGENTS.md'), 'utf8'), withPass(BART_SYSTEM_PROMPT, 'bart'));
   assert.match(calls[0].input, /<question>\nwhy\?\n<\/question>$/);
   assert.match(calls[1].input, /You asked to move up, and you have\./);
   assert.ok(!fs.existsSync(calls[0].env.ENGELBART_BART_INPUT), 'the question does not stay on disk');
@@ -1325,12 +1328,12 @@ test('@brainstorm\'s system prompt (2026-10-14): the shared personality, then a 
   for (const phrase of ['# Your role: Brainstorm, in the Welcome walkthrough', 'ONE JSON object and nothing else', '<stage>: which card to write now: first or next.', 'title "What are you working on?"', 'title "What are your next steps?"']) assert.ok(WELCOME_SYSTEM_PROMPT.includes(phrase), phrase);
   assert.ok(!/`/.test(WELCOME_SYSTEM_PROMPT));
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'engelbart-prompt-'));
-  assert.deepEqual([loadSystemPrompt(root, 'brainstorm'), loadSystemPrompt(root, 'welcome')], [BRAINSTORM_SYSTEM_PROMPT, WELCOME_SYSTEM_PROMPT]);
+  assert.deepEqual([loadSystemPrompt(root, 'brainstorm'), loadSystemPrompt(root, 'welcome')], [withPass(BRAINSTORM_SYSTEM_PROMPT, 'brainstorm'), WELCOME_SYSTEM_PROMPT]);
   fs.mkdirSync(path.join(root, '.context'));
   fs.writeFileSync(path.join(root, '.context', 'brainstorm-system-prompt.md'), 'Mine.\n');
-  assert.deepEqual([loadSystemPrompt(root, 'brainstorm'), loadSystemPrompt(root, 'welcome'), loadSystemPrompt(root)], ['Mine.', WELCOME_SYSTEM_PROMPT, BART_SYSTEM_PROMPT], 'a file of their own replaces Brainstorm\'s alone: the walkthrough and @bart keep theirs');
+  assert.deepEqual([loadSystemPrompt(root, 'brainstorm'), loadSystemPrompt(root, 'welcome'), loadSystemPrompt(root)], [withPass('Mine.', 'brainstorm'), WELCOME_SYSTEM_PROMPT, withPass(BART_SYSTEM_PROMPT, 'bart')], 'a file of their own replaces Brainstorm\'s alone: the walkthrough and @bart keep theirs');
   fs.writeFileSync(path.join(root, '.context', 'brainstorm-welcome-system-prompt.md'), 'Welcome, mine.\n');
-  assert.deepEqual([loadSystemPrompt(root, 'brainstorm'), loadSystemPrompt(root, 'welcome')], ['Mine.', 'Welcome, mine.'], 'the walkthrough\'s has a file of its own');
+  assert.deepEqual([loadSystemPrompt(root, 'brainstorm'), loadSystemPrompt(root, 'welcome')], [withPass('Mine.', 'brainstorm'), 'Welcome, mine.'], 'the walkthrough\'s has a file of its own');
 });
 
 test('the real runner for @brainstorm (2026-10-14): file tools only, no web, its own Codex home and sessions; each turn the question and the conversation, no path, stage or card; its reply kept as prose, a copied foot dropped', async () => {
@@ -1355,7 +1358,7 @@ test('the real runner for @brainstorm (2026-10-14): file tools only, no web, its
   const first = await ask('b1', '');
   assert.match(calls[0].command, /-c 'tools\.web_search=false'/);
   assert.equal(calls[0].env.CODEX_HOME, `${codexHome}-brainstorm`);
-  assert.equal(fs.readFileSync(path.join(`${codexHome}-brainstorm`, 'AGENTS.md'), 'utf8'), BRAINSTORM_SYSTEM_PROMPT, 'its instructions reach Codex through its own file');
+  assert.equal(fs.readFileSync(path.join(`${codexHome}-brainstorm`, 'AGENTS.md'), 'utf8'), withPass(BRAINSTORM_SYSTEM_PROMPT, 'brainstorm'), 'its instructions reach Codex through its own file');
   assert.match(calls[0].input, /\n\n<level>You are running as Sol at medium effort, step 1 of 1\. No higher step exists\.<\/level>\n\n<question>\nStart from this workspace\.\n<\/question>$/);
   assert.ok(!/<path>|<stage>|<card>/.test(calls[0].input), 'no path, stage or card');
   assert.equal(body(first), 'What makes it feel slow to you: the wait itself, or not knowing whether it is still working?', 'prose, as it came');
@@ -2237,10 +2240,10 @@ test('@discover\'s system prompt is the one written for it, plus the resumed tur
   assert.ok(!/Not verified|say so at the end|already trust on this|which part of the person's problem it touches|Which of these should I start from|Card 2|select_all/.test(DISCOVER_SYSTEM_PROMPT), 'no "Not verified" group, no account of failures, no free card 2, no old Why');
   assert.ok(!/keeps in their library; fetch their own pages|not to find opinions/.test(DISCOVER_SYSTEM_PROMPT), 'essays no longer start only from people the person names or keeps');
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'engelbart-prompt-discover-'));
-  assert.equal(loadSystemPrompt(root, 'discover'), DISCOVER_SYSTEM_PROMPT);
+  assert.equal(loadSystemPrompt(root, 'discover'), withPass(DISCOVER_SYSTEM_PROMPT, 'discover'));
   fs.mkdirSync(path.join(root, '.context'));
   fs.writeFileSync(path.join(root, '.context', 'discover-system-prompt.md'), 'Mine.\n');
-  assert.deepEqual([loadSystemPrompt(root, 'discover'), loadSystemPrompt(root, 'brainstorm')], ['Mine.', BRAINSTORM_SYSTEM_PROMPT]);
+  assert.deepEqual([loadSystemPrompt(root, 'discover'), loadSystemPrompt(root, 'brainstorm')], [withPass('Mine.', 'discover'), withPass(BRAINSTORM_SYSTEM_PROMPT, 'brainstorm')]);
 });
 
 test('a discover reply is kept as a card when it is one, else as the guide it came as: a guide with braces in it stays a guide', () => {
@@ -2362,7 +2365,7 @@ test('search finds papers by meaning (2026-10-15): search.semantic alone, years 
   assert.equal(activity.paperTool('search', { query: 'tutor struggle', by: 'words' }), 'Searching papers for “tutor struggle”');
 });
 
-test('the real runner for @discover: file, web and paper tools, the paper server for both CLIs, its own Codex home, sessions and timeout; the direction handed back, and <mode> on the search turn alone (2026-10-14)', async () => {
+test('the real runner for @discover: file, web and paper tools, the paper server for both CLIs, its own Codex home, sessions and no time limit; the direction handed back, and <mode> on the search turn alone (2026-10-14)', async () => {
   const authFile = path.join(homeDir, 'auth-discover.json');
   fs.writeFileSync(authFile, JSON.stringify({ auth_mode: 'chatgpt', tokens: { access_token: 'x' } }));
   const calls = [];
@@ -2386,9 +2389,9 @@ test('the real runner for @discover: file, web and paper tools, the paper server
   assert.equal(calls[0].env.CODEX_HOME, home);
   // Settling the direction only talks (2026-10-15): no web and no paper tools until the research box searches.
   assert.match(calls[0].command, /-c 'tools\.web_search=false'/);
-  assert.notEqual(calls[0].timeout, 45 * 60_000, 'an ordinary step\'s time: it does not search');
+  assert.equal(calls[0].timeout, undefined, 'no time limit (2026-12-05): a run goes until it ends or is stopped');
   assert.deepEqual([calls[0].env.ENGELBART_BART_MODEL, /model_reasoning_effort="ultra"/.test(calls[0].command)], ['gpt-6-astra', true], 'deep: Astra ultra');
-  assert.equal(fs.readFileSync(path.join(home, 'AGENTS.md'), 'utf8'), DISCOVER_SYSTEM_PROMPT);
+  assert.equal(fs.readFileSync(path.join(home, 'AGENTS.md'), 'utf8'), withPass(DISCOVER_SYSTEM_PROMPT, 'discover'));
   assert.ok(!fs.readFileSync(path.join(home, 'config.toml'), 'utf8').includes('mcp_servers.papers'), 'no paper server');
   assert.ok(!calls[0].input.includes('<mode>') && !calls[0].input.includes('<search>'), 'settling the direction is no search');
   assert.match(calls[0].input, /\n\n<level>You are running as Astra at ultra effort, step 1 of 1\. No higher step exists\.<\/level>\n\n<question>\nagents\n<\/question>$/);
@@ -2404,7 +2407,7 @@ test('the real runner for @discover: file, web and paper tools, the paper server
   assert.match(calls[1].input, /^<mode>deep\.[^\n]*<\/mode>\n\n<search>The direction is settled[^\n]*<\/search>\n\n/, 'the resumed search still says how far to trace');
   assert.match(calls[1].input, /<question>\nwhy agents loop and how they are stopped\n<\/question>$/, 'the direction, without the flag');
   assert.equal(second.research, undefined, 'a search hands back no direction');
-  assert.deepEqual([calls[1].timeout, calls[1].env.ENGELBART_BART_MODEL], [45 * 60_000, 'gpt-6-astra'], 'and stays on the deep level');
+  assert.deepEqual([calls[1].timeout, calls[1].env.ENGELBART_BART_MODEL], [undefined, 'gpt-6-astra'], 'and stays on the deep level, with no time limit');
   assert.deepEqual(second.lines.slice(0, 3), ['bart> ## Start here', 'bart>', 'bart> **[A paper](https://arxiv.org/abs/2401.00001)** · A. Author · 2024 · arXiv']);
 
   await ask('d3', '--opus --research only after 2022', []);
@@ -2413,13 +2416,13 @@ test('the real runner for @discover: file, web and paper tools, the paper server
   assert.deepEqual(claude.mcp, { mcpServers: { papers: { command: '/Apps/Engelbart', args: ['/Apps/papers-mcp.cjs'], env: { ELECTRON_RUN_AS_NODE: '1' } } } });
   assert.equal(fs.existsSync(claude.env.ENGELBART_BART_MCP), false, 'the config goes with the run');
   assert.match(claude.input, /<mode>standard\./);
-  assert.equal(claude.timeout, 30 * 60_000, 'half an hour a standard step');
+  assert.equal(claude.timeout, undefined, 'no time limit on a search either');
   assert.equal(claude.env.ENGELBART_BART_MODEL, 'opus', 'a model flag picks for its line');
 
   replies.push(GUIDE);
   const quick = await ask('d4', '--quick --research agents', []);
   const fast = calls[3];
-  assert.deepEqual([fast.timeout, fast.env.ENGELBART_BART_MODEL, /model_reasoning_effort="medium"/.test(fast.command)], [30 * 60_000, 'gpt-6.1-sol', true], 'quick: Sol medium, half an hour');
+  assert.deepEqual([fast.timeout, fast.env.ENGELBART_BART_MODEL, /model_reasoning_effort="medium"/.test(fast.command)], [undefined, 'gpt-6.1-sol', true], 'quick: Sol medium, no time limit');
   assert.match(fast.input, /<mode>quick\. Up to two starting points;[^<]*at most five sources in the guide, of which up to two are essays when essays apply\.<\/mode>\n\n<search>[^\n]*<\/search>\n\n<level>You are running as Sol at medium effort/);
   assert.match(quick.lines[quick.lines.length - 1], /^bart> \*Discover · Sol · medium · \d+ s\*$/, 'its foot still names the model');
 

@@ -13,7 +13,8 @@
 
 const PENDING_RE = /^bart~> ?([\w-]*)$/;
 const REPLY_PREFIX = 'bart> ';
-const MAX_REPLY_CHARS = 12000;
+// No cap on an answer's length (2026-12-05, Hudson: "get rid of the response limit as well like now itll cut off long bart
+// responses"): it was cut at 12,000 characters, mid-sentence, with nothing to say so.
 
 const seconds = (ms) => `${Math.max(1, Math.round(ms / 1000))} s`;
 
@@ -26,10 +27,12 @@ const AGENT_NAMES = { bart: 'Chat', brainstorm: 'Brainstorm', discover: 'Discove
  * (2026-10-12), "Build" when Bart, the router, read the line as a request to build (the foot's Build is then drawn
  * highlighted); with no `agent`, none. The line says nothing of Bart: the title line keeps his pick (doc.js titleLine).
  */
-function attribution({ level, trail, ms, routed = null }, { model = true, agent = null } = {}) {
+function attribution({ level, trail, ms, routed = null, handed = null }, { model = true, agent = null } = {}) {
   const name = routed && routed.build ? 'Build' : AGENT_NAMES[agent] || null;
   const parts = [...(name ? [name] : []), ...(model ? [level.name, level.effort, seconds(ms)] : [seconds(ms)])];
   if (model && trail.length) parts.push(`moved up from ${trail.map((step) => `${step.name} ${step.effort}`).join(', then ')}`);
+  // A line another agent passed on (./handoff.cjs, 2026-12-05): "Create · Sol · high · 41 s · handed over by Discover".
+  if (handed && AGENT_NAMES[handed.from]) parts.push(`handed over by ${AGENT_NAMES[handed.from]}`);
   return `*${parts.join(' · ')}*`;
 }
 // What a closing line said after the model when Bart handed the line over, before 2026-10-12 (the editor still reads it).
@@ -44,7 +47,7 @@ const CLOSE_RE = /^ {0,3}(`{3,}|~{3,})\s*$/;
  * fence. Outside code, the block quotes it was told not to use are flattened and a run of blank lines is one.
  */
 function bodyLines(text) {
-  const lines = String(text || '').replace(/\r/g, '').slice(0, MAX_REPLY_CHARS).split('\n').map((line) => line.replace(/\s+$/, ''));
+  const lines = String(text || '').replace(/\r/g, '').split('\n').map((line) => line.replace(/\s+$/, ''));
   const out = [];
   let fence = null;
   for (const line of lines) {

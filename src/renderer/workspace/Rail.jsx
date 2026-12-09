@@ -41,6 +41,9 @@ import {
 //     project you are not in shows its chevron on hover; resting on a folded project shows what is in it; Ctrl+1–9 and ⌘J;
 //   Sources: this project's folder (its sources but the notes made in it, which are in Projects; five or four and More), then the person's own folders, the same in every
 //     project, and Create new; + adds to the project or, on a folder, to that folder;
+//   Windows (2026-11-30): Bart conversations' windows dragged onto the sidebar and kept there, one row each; the section
+//     shows while one is kept or one is held over the sidebar; a row pressed puts its window back where it was, dragged
+//     off the sidebar it is a window under the pointer again, its × closes it;
 //   the foot: the stickies shown or hidden, and the trash when it holds something.
 // Chevrons point down while open and up while folded. The sidebar folds away from the toggle in the title bar or ⌘\.
 
@@ -458,6 +461,10 @@ export default function Rail({
   postItsHidden = false, onTogglePostIts, postItTrash = null, workspaceTrash = null, trashFull = false, postItDrag = null, trashRef,
   libraryRequest = null, onPanel = () => {}, // the Welcome walkthrough (2026-10-09): a new { n, chip } opens Library on that tab; onPanel(kind) when one opens
   tourStep = null, // the sidebar tour's card (workspace/SidebarTour.jsx, 2026-10-14): 0 holds Library's popup open; 1 and 2 show Sources
+  // Windows (2026-11-30): the kept windows ({ id, title, ready }), whether one is held over the sidebar now, and what a row
+  // does: pressed (`onWindowOpen(id)`), dragged off the sidebar (`onWindowPull(id, point)`, the pointer still down), its ×.
+  // `sideRef`: the sidebar's element, where a window let go is kept.
+  windows = [], windowOver = false, onWindowOpen = () => {}, onWindowPull = () => {}, onWindowClose = () => {}, sideRef = null,
 }) {
   const [opened, setOpened] = useStored(OPEN_KEY, {});
   const [panel, setPanel] = React.useState(null); // { kind, anchor, key?, ... }: one beside the sidebar at a time
@@ -906,13 +913,54 @@ export default function Rail({
   const agentsSummary = React.useMemo(() => summarize(entries), [entries]); // the repositories' builds are among them (2026-10-16)
   const libraryTotal = React.useMemo(() => libraryCounts(library).all, [library]);
 
+  /* --------------------------------------------------------------- windows */
+  // A kept window's row: pressed, its window is back where it was; dragged off the sidebar (a press, a move, the pointer
+  // past the sidebar's edge), its window is under the pointer and the drag goes on moving it; let go on the sidebar, it
+  // stays a row.
+  const windowsOpen = isOpen('section:windows', true);
+  const pulling = React.useRef(null); // { id, from, moved } while a row is pressed
+  const windowRow = (one) => {
+    const press = (event) => {
+      if (event.button !== 0 || !one.ready || (event.target.closest && event.target.closest('button'))) return;
+      const p = { id: one.id, from: { x: event.clientX, y: event.clientY }, moved: false };
+      pulling.current = p;
+      const done = () => { window.removeEventListener('pointermove', move, true); window.removeEventListener('pointerup', up, true); window.removeEventListener('pointercancel', cancel, true); if (pulling.current === p) pulling.current = null; };
+      const move = (e) => {
+        if (!p.moved && Math.hypot(e.clientX - p.from.x, e.clientY - p.from.y) < 4) return;
+        p.moved = true;
+        const side = asideRef.current && asideRef.current.getBoundingClientRect();
+        if (side && e.clientX >= side.left && e.clientX < side.right && e.clientY >= side.top && e.clientY < side.bottom) return;
+        done();
+        onWindowPull(one.id, { x: e.clientX, y: e.clientY });
+      };
+      const up = () => { const click = !p.moved; done(); if (click) onWindowOpen(one.id); };
+      const cancel = () => done();
+      window.addEventListener('pointermove', move, true); window.addEventListener('pointerup', up, true); window.addEventListener('pointercancel', cancel, true);
+    };
+    return (
+      <Row
+        key={one.id}
+        data-sb-window={one.id}
+        data-ready={one.ready ? '1' : '0'}
+        icon={<I.ChatIcon />}
+        label={one.title}
+        title={`${one.title}: press to put it back, or drag it out`}
+        faint={!one.ready}
+        onPointerDown={press}
+        onKeyDown={(event) => { if ((event.key === 'Enter' || event.key === ' ') && event.target === event.currentTarget && one.ready) { event.preventDefault(); onWindowOpen(one.id); } }}
+        style={{ cursor: one.ready ? 'grab' : 'default', touchAction: 'none' }}
+        right={<RowAction label="Close window" data-sb-window-close={one.id} onClick={() => onWindowClose(one.id)}><I.CloseIcon size={14} /></RowAction>}
+      />
+    );
+  };
+
   const stickiesDrag = !!(postItDrag && postItDrag.active);
   const addPanel = panel && panel.kind === 'add' ? panel : null;
   const addFolder = addPanel && addPanel.folderId ? folders.find((one) => one.id === addPanel.folderId) || null : null;
   const addHas = React.useCallback((id) => (addFolder ? addFolder.items.includes(id) : inRail(id)), [addFolder, inRail]);
 
   return (
-    <aside ref={asideRef} aria-label="Sidebar" data-sidebar="1" onDragOverCapture={refuse} onDropCapture={refuse} style={{ flex: 'none', width, minHeight: 0, display: hidden ? 'none' : 'flex', flexDirection: 'column', position: 'relative', zIndex: 7, boxSizing: 'border-box', padding: '0 8px', background: '#fafafa' }}>
+    <aside ref={(element) => { asideRef.current = element; if (sideRef) sideRef.current = element; }} aria-label="Sidebar" data-sidebar="1" onDragOverCapture={refuse} onDropCapture={refuse} style={{ flex: 'none', width, minHeight: 0, display: hidden ? 'none' : 'flex', flexDirection: 'column', position: 'relative', zIndex: 7, boxSizing: 'border-box', padding: '0 8px', background: '#fafafa' }}>
       {/* The head: the top-level project, then Settings and New note. */}
       <div data-sb-head="project" style={{ flex: 'none', display: 'flex', alignItems: 'center', gap: 2, height: 36 }}>
         {renaming === 'project'
@@ -986,6 +1034,24 @@ export default function Rail({
           )}
         </section>
       </div>
+
+      {/* Windows: the conversations' windows kept here, above the foot, so it is in sight wherever the sidebar is scrolled to.
+          While one is held over the sidebar, it shows with a place for it at its end. */}
+      {(windows.length > 0 || windowOver) && (
+        <section data-sb-section="windows" data-window-over={windowOver ? '1' : '0'} style={{ flex: 'none', display: 'flex', flexDirection: 'column' }}>
+          <SectionHead label="Windows" open={windowsOpen || windowOver} onToggle={() => toggleStored('section:windows', true)} data-sb-head="windows" />
+          {(windowsOpen || windowOver) && (
+            <div data-sb-windows="1" style={{ display: 'flex', flexDirection: 'column', maxHeight: LINE * 6, overflowY: 'auto', scrollbarWidth: 'none' }}>
+              {windows.map(windowRow)}
+              {windowOver && (
+                <div data-sb-window-slot="1" style={{ flex: 'none', display: 'flex', alignItems: 'center', gap: 10, height: LINE, padding: '0 8px', borderRadius: 6, background: '#ececec', boxShadow: 'inset 0 0 0 1px #dedede', ...text(SIZE.row, '#4d4d4d') }}>
+                  <I.ChatIcon style={{ color: '#4d4d4d' }} />Let go to keep it here
+                </div>
+              )}
+            </div>
+          )}
+        </section>
+      )}
 
       {/* The foot: the stickies shown or hidden. A post-it held over it goes to the trash, which opens from here too. */}
       <div

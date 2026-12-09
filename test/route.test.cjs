@@ -870,7 +870,7 @@ test('a finished Create run opens its file in the Stage by itself (2026-10-16, D
   const workspace = fs.readFileSync(path.join(__dirname, '../src/renderer/screens/Workspace.jsx'), 'utf8');
   const asking = workspace.slice(workspace.indexOf('const askBart = React.useCallback'), workspace.indexOf('const routeLine = React.useCallback'));
   assert.match(asking, /const askedIn = topic\.id;/);
-  assert.match(asking, /place\(out\.stopped[^\n]*\n[\s\S]*?madeToOpen\(out, \{ askId, askedIn, here: hereRef\.current, active: hereRef\.current !== null, opened: madeOpened\.current \}\)[\s\S]*?madeLanded\.current\(madeIn\(out\.lines, askId\), made\)/);
+  assert.match(asking, /place\(out\.stopped[^\n]*\n[\s\S]*?madeToOpen\(out, \{ askId, askedIn, here: hereRef\.current, active: hereRef\.current !== null, opened: madeOpened\.current \}\)[\s\S]*?madeLanded\.current\(madeIn\(out\.lines, out\.ranAs \|\| askId\), made\)/); // a line passed to Create ran as its own run (bart/handoff.cjs)
   assert.ok(!/madeToOpen/.test(asking.slice(asking.lastIndexOf('} catch (error) {'))), 'nothing opened when the ask failed');
   assert.equal((workspace.match(/madeToOpen\(/g) || []).length, 1, 'only a run that just finished: no document load or redraw asks it');
   assert.match(workspace, /madeLanded\.current = \(list, open\) => \{[\s\S]*?for \(const made of list\) await saveMade\(made\);\s*if \(open\) await openMade\(open\);/, 'each file saved, then the one madeToOpen gave opened: not list[0] whatever happened');

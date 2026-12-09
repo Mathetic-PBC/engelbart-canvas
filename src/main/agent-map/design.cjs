@@ -8,13 +8,13 @@
 
 const fs = require('node:fs');
 const path = require('node:path');
-const { loadSystemPrompt, AGENTS, PROMPTS, CLAUDE_TOOLS, BRAINSTORM_TOOLS, CREATE_TOOLS, CREATE_CODEX, createRules, PAPER_TOOLS, STEP_TIMEOUT_MS, DISCOVER_TIMEOUT_MS, DEEP_DISCOVER_TIMEOUT_MS, MODE_LIMITS, WELCOME_CARDS } = require('../bart/ask.cjs');
+const { loadSystemPrompt, AGENTS, PROMPTS, CLAUDE_TOOLS, BRAINSTORM_TOOLS, CREATE_TOOLS, CREATE_CODEX, createRules, PAPER_TOOLS, MODE_LIMITS, WELCOME_CARDS } = require('../bart/ask.cjs');
 const { readQuestion, readBrainstorm, readDiscover, MODES } = require('../bart/models.cjs');
 const { SCOPED, ZOTERO_READERS, LIBRARY_READERS } = require('../bart/context.cjs');
 const { REPLY_BUDGET } = require('../bart/strip.cjs');
 const { ROUTE_SYSTEM_PROMPT } = require('../bart/route-system-prompt.cjs');
 const { routeModel, ROUTE_TIMEOUT_MS, SECTION_CHARS, SURE_ENOUGH } = require('../bart/route.cjs');
-const { CREATE_TIMEOUT_MS, MAX_CREATED, MAX_CREATED_BYTES } = require('../bart/create.cjs');
+const { MAX_CREATED, MAX_CREATED_BYTES } = require('../bart/create.cjs');
 const { buildChoices, resolveBuildChoice } = require('../bart/models.cjs');
 const { loadBuildPrompt } = require('../build/prompt.cjs');
 const { buildPolicy, claudeSettings } = require('../build/policy.cjs');
@@ -272,7 +272,6 @@ function agentDesign({ dataRoot, models, buildModels = models }) {
       prompt: promptOf(dataRoot, agent),
       tools: toolsOf(agent),
       models: agent === 'create' ? { ...stepsOf(agent, models), rule: '@chat\'s models and efforts (no setting of its own)' } : stepsOf(agent, models),
-      timeout: agent === 'discover' ? { quick: DISCOVER_TIMEOUT_MS, standard: DISCOVER_TIMEOUT_MS, deep: DEEP_DISCOVER_TIMEOUT_MS } : agent === 'create' ? { step: CREATE_TIMEOUT_MS } : { step: STEP_TIMEOUT_MS },
       context: contextOf(agent),
       ...(agent === 'create' ? createExtras() : {}),
     })),

@@ -9,6 +9,7 @@
 // is the Stage's, also once the app has the keyboard back. ⌘F in the document: the find card over the pane clicked last,
 // its matches painted with CSS highlights (the editor's DOM untouched), Enter, ⇧Enter and ⌘G stepping, Escape closing it
 // with the match selected in the editor; ⌘W in the pane beside closes that pane. The Stage's own ⌘F still opens its card.
+// ⌘⌥F in the document (2026-11-30) writes a footnote (model/footnote.js) and opens no find card, the document's or the Stage's.
 // Keys are sent with sendInputEvent, so they reach the page's keydown listeners and main's before-input-event, but not
 // the Edit menu's accelerators. ENGELBART_KEYS_SHOTS=<dir> saves pictures of the window with the find card open.
 const { app, BrowserWindow, webContents } = require('electron');
@@ -238,6 +239,18 @@ app.whenReady().then(async () => {
     await until(async () => (await count(wc, `${PANE(1)}`)) === 0, 'the pane beside closed');
     assert.deepEqual(await docTabs(wc), tabsNow, 'no tab closed');
     console.log('PASS with a pane beside, ⌘F searches the pane clicked last and ⌘W there closes that pane, not a tab');
+
+    /* ------------------------------------------------ ⌘⌥F in the document: a footnote, not find (2026-11-30) */
+    await press(wc, line(0));
+    await cmd(wc, 'F', ['alt']);
+    await until(() => js(wc, `!!document.querySelector('${PANE(0)} [data-editor] [data-footnote="1"]')`), 'the footnote\'s definition');
+    assert.equal(await count(wc, '[data-doc-find]'), 0, '⌘⌥F opens no find card');
+    assert.equal(await count(wc, '[data-stage] [data-find-bar]'), 0, 'nor the Stage\'s');
+    assert.equal(await count(wc, `${PANE(0)} [data-editor] [data-line="0"] sup[data-fnref="1"]`), 1, 'the reference in the line clicked');
+    await typeKeys(wc, 'Note');
+    const raw = await js(wc, `document.querySelector('${PANE(0)} [data-editor] [data-footnote="1"]').dataset.raw`);
+    assert.equal(raw, '[^1]: Note', 'the caret was in the definition');
+    console.log('PASS ⌘⌥F in the app writes a footnote with the caret in its definition; no find card, no Stage key');
   } catch (error) {
     console.error(error);
     process.exitCode = 1;

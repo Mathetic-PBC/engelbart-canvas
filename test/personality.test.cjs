@@ -6,6 +6,9 @@
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const { handoffRules } = require('../src/main/bart/handoff.cjs');
+const withPass = (prompt, agent) => `${prompt}\n\n${handoffRules(agent)}`; // every agent's instructions end with how to pass a line on (2026-12-05)
+
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
@@ -86,12 +89,12 @@ test('a custom prompt file still replaces the whole built-in prompt, personality
   fs.mkdirSync(path.join(root, '.context'));
   for (const agent of ['bart', 'brainstorm', 'discover', 'create']) {
     fs.writeFileSync(path.join(root, '.context', `${agent}-system-prompt.md`), `Mine, for ${agent}.\n`);
-    assert.equal(loadSystemPrompt(root, agent), `Mine, for ${agent}.`, agent);
+    assert.equal(loadSystemPrompt(root, agent), withPass(`Mine, for ${agent}.`, agent), agent);
   }
   fs.writeFileSync(path.join(root, '.context', 'build-system-prompt.md'), 'My build.\n');
   assert.equal(loadBuildPrompt(root), 'My build.');
   assert.equal(loadBuildPrompt(root, { quick: true }), `My build.\n\n${QUICK_PARAGRAPH}`);
   // An empty file is no custom prompt.
   fs.writeFileSync(path.join(root, '.context', 'bart-system-prompt.md'), '  \n');
-  assert.equal(loadSystemPrompt(root, 'bart'), BART_SYSTEM_PROMPT);
+  assert.equal(loadSystemPrompt(root, 'bart'), withPass(BART_SYSTEM_PROMPT, 'bart'));
 });

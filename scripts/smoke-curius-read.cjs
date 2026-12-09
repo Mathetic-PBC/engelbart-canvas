@@ -56,15 +56,16 @@ const HTML = `<!doctype html><html><head><meta charset="utf-8"><title>An essay</
 <p>The second paragraph ends on a thought.</p><p>The third begins with another and carries it further than the second did.</p>
 <p>Somewhere near the end there is a line made in Chrome by the reader.</p>
 </body></html>`;
+// highlight.networkByUrl's answer (2026-12-08, Curius's tRPC): the people, and every highlight in one list with its userId
 const NETWORK = {
-  id: 41,
-  users: [{ id: 7, firstName: 'Ada', lastName: 'L', userLink: 'ada' }, { id: 8, firstName: 'Bo', lastName: 'K', userLink: 'bo' }, { id: 9, firstName: 'Cy', lastName: 'M', userLink: 'cy' }],
+  users: [{ id: 7, name: 'Ada L', handle: 'ada' }, { id: 8, name: 'Bo K', handle: 'bo' }, { id: 9, name: 'Cy M', handle: 'cy' }],
   highlights: [
-    [{ id: 101, userId: 7, highlight: 'a line made in Chrome', rawHighlight: 'a line made in Chrome', leftContext: 'there is ', rightContext: ' by the reader', comment: null }],
-    [{ id: 102, userId: 8, highlight: 'a passage Bo liked', rawHighlight: 'a passage Bo liked', leftContext: 'thought are ', rightContext: ' and it goes', comment: { text: 'This is the crux.' } }],
-    [{ id: 103, userId: 9, highlight: 'ends on a thought. The third begins', rawHighlight: 'ends on a thought.\nThe third begins with another', leftContext: 'paragraph ', rightContext: ' and carries', comment: null }],
-    [{ id: 104, userId: 9, highlight: 'words that are not on this page', rawHighlight: 'words that are not on this page', leftContext: '', rightContext: '' }],
+    { id: 101, linkId: 41, userId: 7, text: 'a line made in Chrome', rawText: 'a line made in Chrome', contextBefore: 'there is ', contextAfter: ' by the reader', comment: null },
+    { id: 102, linkId: 41, userId: 8, text: 'a passage Bo liked', rawText: 'a passage Bo liked', contextBefore: 'thought are ', contextAfter: ' and it goes', comment: { text: 'This is the crux.' } },
+    { id: 103, linkId: 41, userId: 9, text: 'ends on a thought. The third begins', rawText: 'ends on a thought.\nThe third begins with another', contextBefore: 'paragraph ', contextAfter: ' and carries', comment: null },
+    { id: 104, linkId: 41, userId: 9, text: 'words that are not on this page', rawText: 'words that are not on this page', contextBefore: '', contextAfter: '' },
   ],
+  notes: [], pageMentions: [], requestedUserIds: [],
 };
 const calls = [];
 const json = (body, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
@@ -78,15 +79,19 @@ app.whenReady().then(async () => {
       const at = new URL(request.url);
       if (at.hostname === 'saved.example') return new Response(HTML, { headers: { 'content-type': 'text/html; charset=utf-8' } });
       if (at.hostname !== 'curius.app') return new Response('', { status: 404 });
-      let body = null;
-      try { body = await request.json(); } catch { body = null; }
-      calls.push({ path: at.pathname, url: body && body.url });
-      if (request.headers.get('authorization') !== 'Bearer smoke-token') return json({ error: 'no' }, 401);
-      if (at.pathname === '/api/user') return json({ user: { id: 7, firstName: 'Ada', lastName: 'L', userLink: 'ada' } });
-      if (at.pathname === '/api/links/url') return json({ link: null });
-      if (at.pathname === '/api/user/following/') return json({ following: [{ id: 8, firstName: 'Bo', lastName: 'K', userLink: 'bo' }] }); // Bo is followed; Cy is not
-      if (at.pathname === '/api/links/url/network') return json({ networkInfo: body && body.url === PAGE ? NETWORK : null });
-      return json({ error: 'not found' }, 404);
+      // tRPC, batched, as the extension (0.3.16) calls it: a query's input in the address, a mutation's as the body
+      const name = at.pathname.replace(/^\/trpc\//, '');
+      let input = null;
+      try { input = JSON.parse(request.method === 'GET' ? at.searchParams.get('input') : await request.text())['0']; } catch { input = null; }
+      calls.push({ path: name, url: input && input.url });
+      if (!at.pathname.startsWith('/trpc/') || at.searchParams.get('batch') !== '1') return json({ error: `Not found: ${at.pathname}` }, 404);
+      const data = (value) => json([{ result: { data: value } }]);
+      if (request.headers.get('authorization') !== 'Bearer smoke-token') return json([{ error: { message: 'UNAUTHORIZED', data: { code: 'UNAUTHORIZED', httpStatus: 401 } } }], 401);
+      if (name === 'user.me') return data({ id: 7, name: 'Ada L', handle: 'ada' });
+      if (name === 'bookmark.getByUrl') return data(null);
+      if (name === 'user.following') return data([{ id: 8, name: 'Bo K', handle: 'bo' }]); // Bo is followed; Cy is not
+      if (name === 'highlight.networkByUrl') return data(input && input.url === PAGE ? NETWORK : { users: [], highlights: [], notes: [], pageMentions: [], requestedUserIds: [] });
+      return json([{ error: { message: `No procedure found on path "${name}"`, data: { code: 'NOT_FOUND', httpStatus: 404 } } }], 404);
     });
     await stage.cookies.set({ url: 'https://curius.app', name: 'jwt', value: 'smoke-token' });
 
@@ -113,13 +118,13 @@ app.whenReady().then(async () => {
     const view = await until(() => webContents.getAllWebContents().find((w) => !w.isDestroyed() && w !== wc && w.getURL() === PAGE && !w.isLoading()), 'the page on the Stage');
     // what the page has tinted under Curius's name: each passage's words
     const theirs = () => view.executeJavaScript('(()=>{const h=CSS.highlights.get("engelbart-curius");return h?[...h].map((r)=>r.toString().replace(/\\s+/g," ")):[]})()', true);
-    const asked = () => calls.filter((c) => c.path === '/api/links/url/network').length;
+    const asked = () => calls.filter((c) => c.path === 'highlight.networkByUrl').length;
 
     /* ------------------------------------------------ what Curius has is drawn on the page: the people followed */
     await until(async () => (await theirs()).length === 2, 'Curius\'s highlights on the page');
     assert.deepEqual((await theirs()).sort(), ['a line made in Chrome', 'a passage Bo liked'].sort(), 'Bo\'s (followed) and the reader\'s own made elsewhere; Cy is not followed');
     assert.equal(asked(), 1, 'Curius was asked once for the page');
-    assert.equal(calls.find((c) => c.path === '/api/links/url/network').url, PAGE);
+    assert.equal(calls.find((c) => c.path === 'highlight.networkByUrl').url, PAGE);
     // tinted as the page's own marks are: the style its new marks get
     const paints = await view.executeJavaScript('[...CSS.highlights.entries()].filter(([name, h]) => name !== "engelbart-curius" && [...h].some((r) => r.toString().includes("Bo liked"))).map(([name]) => name)', true);
     assert.equal(paints.length, 1, `painted under one of the page's own styles (${paints})`);

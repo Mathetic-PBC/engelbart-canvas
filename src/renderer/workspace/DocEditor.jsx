@@ -58,7 +58,9 @@
 import React from 'react';
 import { createPortal } from 'react-dom';
 import { HAMMER_PATHS } from '../model/hammer.js';
-import { parseLine, parseLines, codeBlocks, todoLine, esc, tokShown, ATTACH_RE, mathBlockHtml, textMathHtml, tokensOf, rawOffset, replyRawOffset, inlineHtml, highlight, fenceShown, isFence, isCode, isAnswer, isMarked, isInset, insetLine, lineText, sameLine, replyLine, titleLine, canonicalLine, retypedRow, listMark, threads, turnText, holdsLink, isResearch, researchText, isRefine, refineLine, isAddress, sameAddress, madeMentionOf, madeKey, chatMention, mentionAt, folderPath, folderMentionAt, agentOf, answeredBy, askedNow, flattenPaste, selectionMarkdown, selectionHtml, withLinks, INLINE, AGENT_TOKEN, ATTRIBUTION_RE, BART_RE, FENCE_RE, BUILD_TOKEN, tokenOf, topicOfThread, whenShown } from '../model/doc.js';
+import { parseLine, parseLines, codeBlocks, todoLine, esc, tokShown, ATTACH_RE, mathBlockHtml, textMathHtml, tokensOf, rawOffset, replyRawOffset, inlineHtml, highlight, fenceShown, isFence, isCode, isAnswer, isMarked, isInset, insetLine, lineText, sameLine, replyLine, titleLine, canonicalLine, retypedRow, listMark, threads, turnText, holdsLink, isResearch, researchText, isRefine, refineLine, isAddress, sameAddress, madeMentionOf, madeKey, chatMention, mentionAt, folderPath, folderMentionAt, agentOf, answeredBy, askedNow, flattenPaste, selectionMarkdown, selectionHtml, withLinks, INLINE, AGENT_TOKEN, ATTRIBUTION_RE, BART_RE, FENCE_RE, BUILD_TOKEN, tokenOf, topicOfThread, whenShown, endsWhole } from '../model/doc.js';
+import { footnotes, insertFootnote, definitionAt, referenceAt } from '../model/footnote.js';
+import { spellMarked, unchecked, wordsOf, wordNear, withFixes, checkWords, forgetSpelling } from '../model/spelling.js';
 import { fieldRows, isVerbRow, isFolderRow, folderRows, firstPick, parentRel } from '../model/rail.js';
 import { readFlags, readQuestion, readDiscover, withChoice, withMode, discoverSpans, modelOf, effortOf, buildRequestOf, EFFORT_LABELS } from '../../main/bart/question.cjs';
 import { SKIPPED, MAP_GROUPS, isResultOffer, cardOfAnswer, questionOf, isChoice, answerLine, withWrap, readAnswer, recapLine, resultParts } from '../../main/bart/card.cjs';
@@ -196,7 +198,7 @@ const mentionBeside = (text, at, before) => {
   let acc = 0;
   for (const tok of text.split(INLINE)) {
     const end = acc + tok.length;
-    if (tok.startsWith('@[') && (before ? end === at : acc === at)) return [acc, end];
+    if (endsWhole(tok) && (before ? end === at : acc === at)) return [acc, end]; // a mention, or a footnote's reference (2026-11-30)
     acc = end;
   }
   return null;
@@ -622,6 +624,12 @@ export default class DocEditor extends React.Component {
   /* ---------------------------------------------------------------- lifecycle */
   componentDidMount() {
     this.mounted = true;
+    // A guess picked from a right-click on an underlined word (main/index.cjs): the editor with the selection puts it in.
+    const bridge = window.engelbartAPI;
+    this.spellOff = [
+      bridge && bridge.onSpellingReplace ? bridge.onSpellingReplace((m) => { if (m) this.replaceSpelling(m.word, m.with); }) : null,
+      bridge && bridge.onSpellingLearned ? bridge.onSpellingLearned((m) => { forgetSpelling(m && m.word); }) : null,
+    ].filter(Boolean);
     if (this.scrollRef.current && this.scrollRef.current.addEventListener) this.scrollRef.current.addEventListener('wheel', this.noZoom, { passive: false });
     this.autoCollapse();
     const inEd = (e) => e.target && e.target.closest && e.target.closest('[data-editor]') === this.editorEl();
@@ -667,7 +675,7 @@ export default class DocEditor extends React.Component {
         if (grip && e.button === 0) { e.preventDefault(); this.startResize(e, grip); return; }
         const pic = e.target.closest && e.target.closest('[data-img]');
         if (pic && e.button === 0 && !this.props.readOnly) { e.preventDefault(); this.startImgDrag(e, pic); return; }
-        if (e.target.closest('button[data-act], [data-build-icon][data-act], .bart-chip, a[data-link], [data-cite-more], [data-mention], [data-folded-row], .made-name, [data-made-folded]')) { e.preventDefault(); return; }
+        if (e.target.closest('button[data-act], [data-build-icon][data-act], .bart-chip, a[data-link], [data-cite-more], [data-mention], [data-folded-row], .made-name, [data-made-folded], [data-fnref], [data-fnback]')) { e.preventDefault(); return; }
         this.downGap = e.button === 0 && !inFollow(e) ? this.gapAt(e.target, e.clientY) : null;
         if (this.downGap && !this.downOnRoot) { e.preventDefault(); return; }
         const near = e.button === 0 && !inFollow(e) ? this.nearLink(e.target, e.clientX, e.clientY) : null;
@@ -798,6 +806,7 @@ export default class DocEditor extends React.Component {
   }
 
   componentWillUnmount() {
+    for (const off of this.spellOff || []) off();
     if (this.state.mention && this.props.onMentionOpen) this.props.onMentionOpen(false);
     if (this.lastKey === this.key()) this.reportView(this.props, true);
     this.dropEdit(this.props);
@@ -988,7 +997,7 @@ export default class DocEditor extends React.Component {
     this.applyView(pos);
     if (flash) {
       d.removeAttribute('data-ask-flash'); void d.offsetWidth; d.setAttribute('data-ask-flash', '');
-      setTimeout(() => { if (d.isConnected) d.removeAttribute('data-ask-flash'); }, 2400);
+      setTimeout(() => { if (d.isConnected) d.removeAttribute('data-ask-flash'); }, 2600); // solid yellow for 2 s (77% of 2.6 s), then it fades (Hudson, 2026-11-30)
     }
     return true;
   }
@@ -1196,6 +1205,72 @@ export default class DocEditor extends React.Component {
     if (caret) this.caret = caret;
   }
   setLines(fn, caret) { this.setDoc(fn(this.lines()).join('\n'), caret); }
+
+  /* ---------------------------------------------------------------- spellcheck (model/spelling.js) */
+  // The words underlined in this note: { line, from, to, word, guess }, `from` and `to` in the text the caret moves
+  // through on that line (lineText: a list item's or an indented paragraph's own text, else the whole line), and `guess`
+  // null when the Mac has none near enough. Only lines the person can type in, and in them only the text that is checked (spellMarked). The
+  // Mac is asked about each word once per window; the words are read from the page first and placed in the source after,
+  // each only if its line still holds it there.
+  async spellingSlips() {
+    const ed = this.editorEl(), bridge = window.engelbartAPI;
+    if (!ed || !this.props.spellcheck || this.props.readOnly || !bridge || !bridge.spellingMisspelled) return [];
+    const ls = this.lines(), ps = this.parsedOf(ls), found = [];
+    for (const row of ed.querySelectorAll('[data-line]')) {
+      const i = Number(row.dataset.line);
+      if (!ps[i] || ls[i] !== row.dataset.raw || this.lockedAt(ls, i) || row.closest('[spellcheck="false"], [contenteditable="false"]')) continue;
+      const t = row.querySelector('.t'); if (!t) continue;
+      const walk = (t.ownerDocument || document).createTreeWalker(t, 4 /* NodeFilter.SHOW_TEXT */);
+      for (let n = walk.nextNode(); n; n = walk.nextNode()) {
+        const mark = n.parentElement && n.parentElement.closest('[spellcheck], [contenteditable="false"]');
+        if (mark && mark !== ed && (mark.getAttribute('spellcheck') === 'false' || mark.getAttribute('contenteditable') === 'false')) continue;
+        for (const w of wordsOf(n.data)) found.push({ i, n, data: n.data, ...w });
+      }
+    }
+    const bad = await checkWords([...new Set(found.map((f) => f.word))], { misspelled: bridge.spellingMisspelled, guesses: bridge.spellingGuesses });
+    if (!this.mounted || !this.props.spellcheck) return [];
+    const now = this.lines(), nps = this.parsedOf(now), out = [];
+    for (const f of found) {
+      const hit = bad.get(f.word);
+      if (!hit || !f.n.isConnected || f.n.data !== f.data || now[f.i] == null) continue;
+      const a = this.caretAt(f.n, f.from), b = this.caretAt(f.n, f.to);
+      if (!a || !b || a.line !== f.i || b.line !== f.i || lineText(nps[f.i], now[f.i]).slice(a.offset, b.offset) !== f.word) continue;
+      out.push({ line: f.i, from: a.offset, to: b.offset, word: f.word, guess: hit.guess });
+    }
+    return out;
+  }
+  // Accept all: every underlined word that has a guess takes it, in one edit (one ⌘Z). → what changed, [{ word, guess }].
+  async acceptAllSpelling() {
+    if (this.props.readOnly) return [];
+    const slips = (await this.spellingSlips()).filter((s) => s.guess);
+    if (!slips.length || !this.mounted) return [];
+    const byLine = new Map();
+    for (const s of slips) { if (!byLine.has(s.line)) byLine.set(s.line, []); byLine.get(s.line).push({ from: s.from, to: s.to, word: s.word, fix: s.guess }); }
+    const done = [];
+    this.setLines((ls) => {
+      const ps = this.parsedOf(ls);
+      return ls.map((l, j) => {
+        if (!byLine.has(j) || this.lockedAt(ls, j)) return l;
+        const text = lineText(ps[j], l), fixes = byLine.get(j).filter((f) => text.slice(f.from, f.to) === f.word);
+        for (const f of fixes) done.push({ word: f.word, guess: f.fix });
+        return fixes.length ? sameLine(ps[j], withFixes(text, fixes)) : l;
+      });
+    });
+    return done;
+  }
+  // A guess picked for `word` (a right-click on it): put in where the caret is, if the caret is in this editor.
+  replaceSpelling(word, fix) {
+    if (!word || typeof fix !== 'string' || this.props.readOnly || !this.mounted) return false;
+    const c = this.caretInfo();
+    if (!c || c.anchor.line !== c.focus.line) return false;
+    const i = c.anchor.line, ls = this.lines();
+    if (ls[i] == null || this.lockedAt(ls, i)) return false;
+    const text = lineText(this.parsedOf(ls)[i], ls[i]), at = wordNear(text, word, Math.min(c.anchor.offset, c.focus.offset));
+    if (at < 0) return false;
+    this.wantFocus = true;
+    this.writeText(i, text.slice(0, at) + fix + text.slice(at + word.length), { line: i, offset: at + fix.length });
+    return true;
+  }
   writeText(i, text, caret) {
     this.setLines((ls) => { const ps = this.parsedOf(ls); return ls.map((l, j) => (j !== i ? l : sameLine(ps[j], text))); }, caret);
   }
@@ -1227,7 +1302,7 @@ export default class DocEditor extends React.Component {
   openIdx(tokens, a, b, shut = false) {
     const out = []; let acc = 0;
     // A pasted image's token never opens (2026-10-15, David): `![Attachment 1](img:<id>)` is no text to edit.
-    tokens.forEach((tok, k) => { const end = acc + tok.length, pre = tokShown(tok).pre && !ATTACH_RE.test(tok), touched = tok.startsWith('@[') ? a < end && b > acc : a <= end && b >= acc; if (pre && touched && !(shut && (holdsLink(tok) || tok === BUILD_TOKEN))) out.push(k); acc = end; });
+    tokens.forEach((tok, k) => { const end = acc + tok.length, pre = tokShown(tok).pre && !ATTACH_RE.test(tok), touched = endsWhole(tok) ? a < end && b > acc : a <= end && b >= acc; if (pre && touched && !(shut && (holdsLink(tok) || tok === BUILD_TOKEN))) out.push(k); acc = end; });
     return out;
   }
   // Whether line `p`'s links stay drawn with the caret on it: an answer's line, the caret put there by the mouse.
@@ -1240,7 +1315,8 @@ export default class DocEditor extends React.Component {
       if (marker && k === 0) return `<span data-src="${esc(tok)}" data-open="1" style="${marker}">${esc(tok)}</span>`;
       if (flags && flags.has(k)) return `<span data-src="${esc(tok)}" data-open="1" style="${FLAG_LOOK}">${esc(tok)}</span>`;
       const isOpen = !tokShown(tok).pre || open.includes(k);
-      return `<span data-src="${esc(tok)}" data-open="${isOpen ? 1 : 0}">${isOpen && !AGENT_TOKEN.test(tok) ? esc(tok) : inlineHtml(tok, opts)}</span>`;
+      const unspelled = this.props.spellcheck && unchecked(tok) ? ' spellcheck="false"' : ''; // a link's address, a mention, code (model/spelling.js)
+      return `<span data-src="${esc(tok)}" data-open="${isOpen ? 1 : 0}"${unspelled}>${isOpen && !AGENT_TOKEN.test(tok) ? esc(tok) : inlineHtml(tok, opts)}</span>`;
     }).join('');
   }
   // An @bart line in pieces: its recognised flags (src/main/bart/question.cjs reads them, as the run will) each a token of
@@ -1286,7 +1362,7 @@ export default class DocEditor extends React.Component {
     const segs = this.segs(t); if (!segs.length) return null; let accD = 0, accR = 0;
     for (const s of segs) {
       // The end of a drawn mention is the end of its source (MATH-56): a caret after it stays after it, not before its `]`.
-      if (disp <= accD + s.dl) { const d = disp - accD; if (s.open) return accR + d; const { pre, unit } = tokShown(s.src); if (unit) return accR + (d === 0 ? 0 : s.rl); return accR + (d === 0 ? 0 : d === s.dl && s.src.startsWith('@[') ? s.rl : Math.min(s.rl, pre + d)); }
+      if (disp <= accD + s.dl) { const d = disp - accD; if (s.open) return accR + d; const { pre, unit } = tokShown(s.src); if (unit) return accR + (d === 0 ? 0 : s.rl); return accR + (d === 0 ? 0 : d === s.dl && endsWhole(s.src) ? s.rl : Math.min(s.rl, pre + d)); }
       accD += s.dl; accR += s.rl;
     }
     return accR;
@@ -1303,6 +1379,12 @@ export default class DocEditor extends React.Component {
 
   // `at` says where a line of an @bart card stands in it (this.layout); every other line has none.
   lineHtml(i, line, p, active, first, at, locked) {
+    const html = this.lineHtmlOf(i, line, p, active, first, at, locked);
+    // With spellcheck on (model/spelling.js), what is not the person's own prose is marked not to be checked: a line they
+    // cannot type in, a Build, code, a picture, and within a line its links, mentions, code, math and footnote marks.
+    return this.props.spellcheck ? spellMarked(html, !!locked || ['build', 'img', 'title'].includes(p.type) || isCode(p) || isFence(p)) : html;
+  }
+  lineHtmlOf(i, line, p, active, first, at, locked) {
     const raw = `data-line="${i}" data-raw="${esc(line)}"`;
     // A collapsed conversation's lines are in the document, not on the page: its title's row stands for them.
     if (at && at.hidden) return `<div ${raw} contenteditable="false" data-readonly="1" style="display:none"></div>`;
@@ -1317,6 +1399,7 @@ export default class DocEditor extends React.Component {
       return `<div ${raw} style="display:flex;align-items:flex-start;gap:10px;padding:0 0 0 ${p.depth * 24}px;min-height:35px">${box}`
         + `<span class="t" style="flex:1;min-width:0;padding:4px 0;color:${done ? '#8f8f8f' : '#171717'};text-decoration:${done ? 'line-through' : 'none'}">${content || '<br>'}</span></div>`;
     }
+    if (p.type === 'fndef') return this.footnoteHtml(i, raw, line, p, active);
     if (p.type === 'list') {
       const content = active ? this.activeHtml(tokensOf(p, line)) : inlineHtml(p.text, this.mentionOpts);
       return `<div ${raw} style="display:flex;align-items:flex-start;gap:10px;padding:4px 0 4px ${p.depth * 24}px;min-height:35px">`
@@ -3383,6 +3466,8 @@ export default class DocEditor extends React.Component {
       // Typed into a fence still drawn as its language: the backticks are put back in front of what was typed.
       if (isFence(p) && Number(d.dataset.line) !== this.state.activeLine) txt = p.text.slice(0, p.text.length - fenceShown(p).length) + txt;
       if (p.type === 'reply') return sameLine(p, txt);
+      // A footnote's definition keeps its number (2026-11-30); the space after a `[^1]:` just typed is its own, as a marker's is.
+      if (p.type === 'fndef') { if (!p.text && /^ /.test(txt)) { const lead = txt.match(/^ +/)[0].length; strip += lead; txt = txt.slice(lead); } return sameLine(p, txt); }
       if (!isMarked(p.type)) return isInset(p) ? sameLine(p, txt) : txt; // a paragraph set in keeps its steps
       // A bulk deletion that empties a row leaves a plain empty line, as deleting everything should.
       if (bulk && !txt.trim()) { cleared = true; return ''; }
@@ -3507,6 +3592,11 @@ export default class DocEditor extends React.Component {
     if (mod && same && e.key.toLowerCase() === 'b') { e.preventDefault(); this.wrap(i, cur, a, b, '**'); return; }
     if (mod && same && e.key.toLowerCase() === 'i') { e.preventDefault(); this.wrap(i, cur, a, b, '*'); return; }
     if (mod && same && e.key.toLowerCase() === 'k') { e.preventDefault(); this.link(i, cur, a, b); return; }
+    // ⌘⌥F (2026-11-30): a footnote at the caret (after a selection), its definition at the end of the note, the caret in it.
+    // ⌥ turns F into ƒ in e.key on a Mac, so the key is read by its place on the keyboard too.
+    if (e.metaKey && e.altKey && !e.ctrlKey && !e.shiftKey && (e.code === 'KeyF' || String(e.key).toLowerCase() === 'f')) {
+      e.preventDefault(); if (same && !this.props.readOnly && !this.lockedAt(ls, i)) this.addFootnote(i, b); return;
+    }
     if (mod && e.key === 'Enter') { e.preventDefault(); return; }
     // Tab sets the caret's line a step in, Shift+Tab a step back (2026-11-21: a paragraph too, wherever the caret is in it;
     // a list row as before, under the row above it). The selection stays on the same characters.
@@ -3542,7 +3632,7 @@ export default class DocEditor extends React.Component {
       }
       // An empty paragraph set in steps back out, as an empty row does; one with text is continued at its depth (sameLine).
       if (isInset(p) && !p.text.trim()) { this.indent(i, -1); this.caret = { line: i, offset: 0 }; return; }
-      const head = cur.slice(0, a), tail = cur.slice(b), l1 = sameLine(p, head), l2 = p.type === 'todo' ? todoLine(p.depth, false, tail) : p.num != null ? sameLine({ ...p, num: p.num + 1 }, tail) : sameLine(p, tail);
+      const head = cur.slice(0, a), tail = cur.slice(b), l1 = sameLine(p, head), l2 = p.type === 'todo' ? todoLine(p.depth, false, tail) : p.type === 'fndef' ? tail : p.num != null ? sameLine({ ...p, num: p.num + 1 }, tail) : sameLine(p, tail);
       if (isInset(p)) this.heldInset = i + 1; // Enter from a paragraph set in: the line it makes is set in the same, empty or not
       this.setLines((x) => { const out = [...x]; out[i] = l1; out.splice(i + 1, 0, l2); return out; }, { line: i + 1, offset: 0 });
       this.setState({ activeLine: i + 1, mention: null }); return;
@@ -3579,6 +3669,7 @@ export default class DocEditor extends React.Component {
     if (e.key === 'Backspace' && collapsed && a === 0) {
       // At the start of a paragraph set in, it takes one step off, as it takes a nested row's.
       if (isInset(p)) { e.preventDefault(); this.indent(i, -1); this.caret = { line: i, offset: 0 }; return; }
+      if (p.type === 'fndef') { e.preventDefault(); this.setLines((x) => x.map((l, j) => (j === i ? p.text : l)), { line: i, offset: 0 }); this.setState({ activeLine: i, mention: null }); return; }
       if (isMarked(p.type)) {
         e.preventDefault();
         if (p.depth > 0) { this.indent(i, -1); this.caret = { line: i, offset: 0 }; } else this.setLines((x) => x.map((l, j) => (j === i ? p.text : l)), { line: i, offset: 0 });
@@ -4114,6 +4205,9 @@ export default class DocEditor extends React.Component {
       else if (k === 'remove') this.removeLine(i);
       return;
     }
+    // A footnote's reference goes to its definition; a definition's number back to its reference (2026-11-30).
+    const foot = e.target.closest && e.target.closest('[data-fnref], [data-fnback]');
+    if (foot) { e.preventDefault(); this.footJump(foot); return; }
     const a = e.target.closest('a[data-link]') || this.nearClick(e);
     if (a) {
       e.preventDefault();
@@ -5153,6 +5247,37 @@ export default class DocEditor extends React.Component {
     this.writeText(i, cur.slice(n), { line: i, sel: [Math.max(0, a - n), Math.max(0, b - n)] });
   }
   wrap(i, cur, st, en, mark) { this.writeText(i, cur.slice(0, st) + mark + cur.slice(st, en) + mark + cur.slice(en), { line: i, sel: [st + mark.length, en + mark.length] }); }
+  /* ---------------------------------------------------------------- footnotes (2026-11-30, model/footnote.js) */
+  // What the note's footnotes are (references and definitions by label), read again only when its text changes: every
+  // reference drawn asks whether it has a definition (mentionOpts.footDefined).
+  footOf() { const text = this.docText(); if (this.footKey !== text) { this.footKey = text; this.footInfo = footnotes(text.split('\n')); } return this.footInfo; }
+  // ⌘⌥F: the reference at the caret's offset `off` of line `i`, its definition at the end of the note, the caret in it.
+  addFootnote(i, off) {
+    const r = insertFootnote(this.lines(), { line: i, offset: off }); if (!r) return;
+    this.setLines(() => r.lines, r.def); this.wantFocus = true;
+    if (this.state.activeLine === r.def.line) this.forceUpdate(); else this.setState({ activeLine: r.def.line, mention: null });
+    this.revealRow(r.def.line);
+  }
+  // A click on a reference (data-fnref) puts the caret at the end of its definition's words; on a definition's number
+  // (data-fnback), right after its reference. Where there is nothing to go to, nothing happens.
+  footJump(el) {
+    const ls = this.lines(), back = el.dataset.fnback != null, label = back ? el.dataset.fnback : el.dataset.fnref;
+    const to = back ? referenceAt(ls, label, (j) => this.lockedAt(ls, j)) : definitionAt(ls, label); if (!to) return;
+    this.placeCaret({ line: to.line, sel: [to.offset, to.offset] });
+    this.revealRow(to.line);
+  }
+  // The row of line `i` brought into the pane's view, once it is drawn.
+  revealRow(i) { this.timer(() => { const ed = this.editorEl(), row = ed && ed.querySelector(`[data-line="${i}"]`); if (row && row.scrollIntoView) row.scrollIntoView({ block: 'nearest' }); }, 30); }
+  // A definition's row: its number (blue and a way back when a reference to it stands in the note, grey when none does)
+  // and its words, a size smaller, as a footnote reads at the foot of a page. The first of a run has room above it where
+  // the text before it is right above (no rule: the space sets it off).
+  footnoteHtml(i, raw, line, p, active) {
+    const content = active ? this.activeHtml(tokensOf(p, line)) : inlineHtml(p.text, this.mentionOpts);
+    const ls = this.lines(), above = i > 0 ? this.parsedOf(ls)[i - 1] : null, opens = !!above && above.type !== 'fndef' && String(ls[i - 1]).trim() !== '';
+    const has = this.footOf().refs.has(p.label);
+    const num = `<span contenteditable="false" data-fnback="${esc(p.label)}" style="user-select:none;flex:none;min-width:14px;text-align:right;font:500 12px/1.6 var(--font-sans);font-variant-numeric:tabular-nums;color:${has ? '#0070f3' : '#8f8f8f'};cursor:${has ? 'pointer' : 'default'}">${esc(p.label)}</span>`;
+    return `<div ${raw} data-footnote="${esc(p.label)}" style="display:flex;align-items:baseline;gap:8px;padding:${opens ? 18 : 2}px 0 2px;min-height:28px;font-size:14px;line-height:1.6;color:#4d4d4d">${num}<span class="t" style="flex:1;min-width:0">${content || '<br>'}</span></div>`;
+  }
   link(i, cur, st, en) { const sel = cur.slice(st, en) || 'link'; const a = st + sel.length + 3; this.writeText(i, cur.slice(0, st) + `[${sel}](url)` + cur.slice(en), { line: i, sel: [a, a + 3] }); }
   // An empty line keeps its indent only while the caret came onto it by a key that set it in (2026-11-22, Hudson: "When I
   // click on a new line, it should not auto-indent unless the line above it has and I hit enter from that line. But right
@@ -5210,6 +5335,8 @@ export default class DocEditor extends React.Component {
     // A citation's source (model/cite.js, 2026-10-21): the library's name for the paper, page or note it quotes, a file in a
     // library folder by the folder's name and its own; null when the library does not have it (a workspace's document).
     citeSource: (address) => libraryName(this.props.mentionable, address),
+    // A footnote's reference (2026-11-30): whether the note has its definition (a grey number when not).
+    footDefined: (label) => this.footOf().defs.has(label),
   };
   showPop(res, e) { const r = e.currentTarget.getBoundingClientRect(); this.setState({ pop: { res, anchor: { left: r.left, right: r.right, top: r.top, bottom: r.bottom } } }); }
   hidePop = () => { if (this.state.pop) this.setState({ pop: null }); };
@@ -5285,7 +5412,7 @@ export default class DocEditor extends React.Component {
               ref={this.edRef}
               contentEditable={!this.props.readOnly}
               suppressContentEditableWarning
-              spellCheck={false}
+              spellCheck={!!this.props.spellcheck && !this.props.readOnly}
               role="textbox"
               aria-multiline="true"
               aria-label={compact ? 'Sticky' : 'Document'}

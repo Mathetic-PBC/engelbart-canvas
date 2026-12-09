@@ -22,6 +22,10 @@ export function Group({ title, note, children, ...rest }) {
   );
 }
 
+// A row's switch (Appearance's dark mode, Spelling's spellcheck): the track, and the knob that slides 14px when it is on.
+export const SWITCH = { position: 'relative', flex: 'none', width: 36, height: 22, padding: 0, border: 0, borderRadius: 999, cursor: 'pointer', transition: 'background 140ms' };
+export const KNOB = { position: 'absolute', top: 3, left: 3, width: 16, height: 16, borderRadius: '50%', background: '#fff', transition: 'transform 140ms' };
+
 // A row's button (Reveal, Connect, Sign in…).
 export const BUTTON = { height: 30, boxSizing: 'border-box', padding: '0 12px', border: '1px solid #e4e4e4', borderRadius: 7, background: '#fff', boxShadow: '0 1px 1px #0000000a', cursor: 'pointer', flex: 'none', ...text(13, '#171717', 500) };
 

@@ -32,6 +32,8 @@
 // <overleaf_tabs> after <stage>. Both are in `now`. Started first: a download runs while the documents are read.
 // A question asked outside every project (2026-11-21, the quick capture bar; buildLibraryContext): no project and no
 // project's document, the note it was written in, and the whole library as Context.json, every project's items.
+// The person's days (2026-12-05, ./day-record.cjs): every Chat turn's <engelbart>, in a project or outside one, says what
+// time it is and where the quick notes and the voice recordings are, and the recordings' folder is granted.
 
 const fs = require('node:fs');
 const os = require('node:os');
@@ -52,6 +54,7 @@ const { saveShot } = require('./shots.cjs');
 const zoteroMirror = require('../zotero/mirror.cjs');
 const { overleafStageBlock, overleafTabsBlock } = require('../overleaf/stage.cjs');
 const { sourceTexts, noteTexts } = require('./source-text.cjs');
+const { dayRecord, withDirs } = require('./day-record.cjs');
 
 const HERE = '<<< this is the question being asked now >>>';
 // @bart's <stage> with nothing in front, and a resumed turn's <highlights> when the documents mention nothing highlighted.
@@ -176,6 +179,10 @@ const zoteroFiles = (seen) => [...seen].filter((key) => typeof key === 'string' 
 // @brainstorm opens the paper a line mentions (2026-10-05).
 const LIBRARY_READERS = new Set(['bart', 'brainstorm', 'discover', 'create']);
 const MAX_LIBRARY_DIRS = 24;
+// The agents told where the person's quick notes and voice recordings are (2026-12-05, ./day-record.cjs): Chat, which
+// answers about what the person has, and Create (2026-12-05, Hudson: "create should also be able to read omi"), which
+// makes things from it; Brainstorm and Discover work from the project.
+const DAY_READERS = new Set(['bart', 'create']);
 const within = (dir, root) => { const inside = path.relative(root, dir); return inside === '' || (!inside.startsWith('..') && !path.isAbsolute(inside)); };
 
 /**
@@ -319,7 +326,8 @@ function workspaceLines(project, workspace) {
 }
 
 /**
- * → { project, dirs, head, contextJson, mentionedFiles, files, documents, now, entries, workspaceName }. `head`,
+ * → { project, dirs, closed, head, contextJson, mentionedFiles, files, documents, now, entries, workspaceName }. `closed`:
+ * folders inside `dirs` that are not to be read (./day-record.cjs; none for the agents that are not told of them). `head`,
  * `mentionedFiles` (<mentioned_files>, MATH-22; '' with none) and the documents are text; the caller adds the level and
  * the question (./ask.cjs), which differ per step. `now`: @bart's <stage> and <highlights> alone, what a resumed turn is
  * sent ('' for the other agents). `entries` (the library as Context.json
@@ -406,6 +414,8 @@ async function buildContext(ctx, projectId, { ref, workspaceId, askId, agent = '
   const scope = { agent, workspace, own, madeIn };
   const entries = agent === 'bart' ? catalogEntries(project, rows, seen, scope, await sourceTexts(ctx, rows), await noteTexts(ctx, rows))
     : catalogEntries(project, rows, seen, scope);
+  // Chat's and Create's: the quick notes and the voice recordings, which are no project's (./day-record.cjs).
+  const days = DAY_READERS.has(agent) ? dayRecord({ dataRoot: ctx.dataRoot, rows, home: ctx.homeDir || os.homedir() }) : { lines: [], dirs: [], closed: [] };
   const head = [
     '<engelbart>',
     `project: ${project.name}`,
@@ -416,13 +426,15 @@ async function buildContext(ctx, projectId, { ref, workspaceId, askId, agent = '
     // Chat cites passages of workspaces by their documents' paths (2026-10-21, ./cite.cjs): this one's, and the project's others.
     ...(agent === 'bart' ? workspaceLines(project, workspace) : []),
     ...(ZOTERO_READERS.has(agent) && ctx.dataRoot ? [zoteroMirror.pointerLine(zoteroMirror.mirrorDir(ctx.dataRoot))].filter(Boolean) : []),
+    ...days.lines,
     '</engelbart>',
     instructionsBlock(ctx.dataRoot),
     ref.kind === 'project' ? '' : projects.projectPageBlock(project), // the project page, unless it is the document asked from
     memoryBlock(ctx.dataRoot), // MEMORY.md, when Connect your library wrote one (2026-10-07)
   ].filter(Boolean).join('\n');
   const granted = [project.directory, ctx.dataRoot].filter(Boolean);
-  const dirs = LIBRARY_READERS.has(agent) ? [...granted, ...libraryDirs(project, rows, granted, { seen, scope })] : granted;
+  // The recordings' folder is granted whatever the library's own folders come to (MAX_LIBRARY_DIRS).
+  const dirs = withDirs(LIBRARY_READERS.has(agent) ? [...granted, ...libraryDirs(project, rows, granted, { seen, scope })] : granted, days.dirs);
   // A pdf opened from disk that the library does not hold (the highlight's, the Stage's): its folder too, by the same rules
   // as the library's.
   for (const held of [paper, front && !front.id ? front : null, ...zoteroFiles(seen)]) {
@@ -432,7 +444,7 @@ async function buildContext(ctx, projectId, { ref, workspaceId, askId, agent = '
   }
   // The files inside library folders the documents point at (MATH-22): their folders are granted above, as library items.
   const files = mentionedFiles(rows, seen, ctx.homeDir || os.homedir());
-  return { project, dirs, head, contextJson: `<context_json>\n${JSON.stringify(entries, null, 1)}\n</context_json>`, mentionedFiles: mentionedFilesBlock(files), files, documents: documents.join('\n\n'), now, entries, workspaceName: workspace.name, topic };
+  return { project, dirs, closed: days.closed, head, contextJson: `<context_json>\n${JSON.stringify(entries, null, 1)}\n</context_json>`, mentionedFiles: mentionedFilesBlock(files), files, documents: documents.join('\n\n'), now, entries, workspaceName: workspace.name, topic };
 }
 
 // A question asked outside every project (2026-11-21). Hudson, of the quick capture bar's first two builds, which asked
@@ -544,6 +556,7 @@ async function buildLibraryContext(ctx, { ref = null, question = '', found = nul
   const about = file
     ? `library: the person's whole library, all ${entries.length} items of every project, is the file ${file}. None of it is listed here: query it. It is JSON, one item after another, one field to a line (name, type, tags, projects, path, url, summary, then text and notes where an item has them, lastEdited, mentioned). Before you answer, search that file with Grep for the question's words, for names, and for the words a summary of the answer's source would use, with 8 lines of context either side of a match so that the item's name and path come with it; a line too long to be shown is read with Read at its line number. Search the items themselves as well: Grep over ${ctx.dataRoot} reaches every note, and the text of every PDF and read page (the files in assets/text) and the person's highlights (assets/notes); a match in one of those two folders belongs to the item whose "text" or "notes" is that file, found by searching the library file for the file's name, and is cited by that item's own path or url. Try other words before concluding the library has nothing on something, then open what you found by its path and answer from that. Never cite the file itself. ${fields}`
     : `library: <context_json> lists the person's whole library, all ${entries.length} items of every project. ${fields}`;
+  const days = dayRecord({ dataRoot: ctx.dataRoot, rows, home: ctx.homeDir || os.homedir() });
   const head = [
     '<engelbart>',
     'project: none',
@@ -553,12 +566,13 @@ async function buildLibraryContext(ctx, { ref = null, question = '', found = nul
     `asked from: ${from}`,
     'answer: it is read in the quick capture bar, a small panel over another app, where a citation is a number that opens its source in Engelbart when clicked. Asked to find something they have (a paper, a note, a page), open what you found and name each item with a citation of it right after its name, of the passage that answers when there is one, else of the item whole; that citation is how they get to the item. Never write a file path, a file name or a folder in the answer.',
     ...(ctx.dataRoot ? [zoteroMirror.pointerLine(zoteroMirror.mirrorDir(ctx.dataRoot))].filter(Boolean) : []),
+    ...days.lines,
     '</engelbart>',
     instructionsBlock(ctx.dataRoot),
     memoryBlock(ctx.dataRoot),
   ].filter(Boolean).join('\n');
   const granted = [ctx.dataRoot].filter(Boolean);
-  const dirs = [...granted, ...entryDirs(entries, granted, ctx.homeDir || os.homedir())];
+  const dirs = withDirs([...granted, ...entryDirs(entries, granted, ctx.homeDir || os.homedir())], days.dirs);
   for (const held of zoteroFiles(seen)) {
     const folder = held.dir ? path.resolve(held.dir) : null;
     if (!folder || folder === path.parse(folder).root || folder === path.resolve(os.homedir()) || dirs.some((root) => within(folder, root))) continue;
@@ -566,7 +580,7 @@ async function buildLibraryContext(ctx, { ref = null, question = '', found = nul
   }
   const files = mentionedFiles(rows, seen, ctx.homeDir || os.homedir());
   return {
-    project: null, dirs, head, contextJson: file ? '' : `<context_json>\n${JSON.stringify(entries, null, 1)}\n</context_json>`, mentionedFiles: mentionedFilesBlock(files), files,
+    project: null, dirs, closed: days.closed, head, contextJson: file ? '' : `<context_json>\n${JSON.stringify(entries, null, 1)}\n</context_json>`, mentionedFiles: mentionedFilesBlock(files), files,
     documents: documents.join('\n\n'), now: [NO_STAGE, marked || NO_HIGHLIGHTS].join('\n\n'), entries, workspaceName: '', topic: null,
     spaces: holding.flatMap(({ spaces }) => spaces), library: { items: entries.length, file },
   };

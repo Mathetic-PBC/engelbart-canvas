@@ -145,10 +145,25 @@ export const topicOfThread = (thread) => (thread && thread.routedTo === 'brainst
 export const ATTRIBUTION_RE = /^\*[^*]+\*$/;
 export const QUOTE_RE = /^> ?(.*)$/;
 export const ATTACH_RE = /^!\[([^\]\n]*)\]\(img:([\w-]+)\)$/;
+// Footnotes (2026-11-30, Hudson: "add support for footnotes using cmd option f and normal md footnote formatting in main
+// canvas"): Markdown's own, as GitHub and Obsidian read them. A reference `[^1]` stands in a line and is drawn as a small
+// raised number; a definition is a line of its own, `[^1]: what the footnote says`, drawn as a row of the footnote list:
+// its number (a click goes back to the reference) and its words, smaller. A label is any run of characters without a
+// space or `]`; ⌘⌥F writes numbers (model/footnote.js). The label is drawn as written: nothing is renumbered.
+// A definition is read at the start of a line only (no indent), and its continuation lines are paragraphs of their own.
+export const FOOT_REF_RE = /^\[\^([^\]\s]{1,40})\]$/;
+export const FOOT_DEF_RE = /^\[\^([^\]\s]{1,40})\]:[ \t]?(.*)$/;
+/** A footnote's definition line: its label and what it says. */
+export const footLine = (label, text) => `[^${label}]: ${text}`;
+/** A reference's label, or null for any other token. */
+export const footRefOf = (tok) => { const m = String(tok ?? '').match(FOOT_REF_RE); return m ? m[1] : null; };
+// A token whose drawing holds more than it shows, where the end of what it shows is the end of its source (MATH-56): a
+// mention, and a footnote's reference. A caret after it stays after it, and it shows its source only with the caret inside.
+export const endsWhole = (tok) => String(tok ?? '').startsWith('@[') || FOOT_REF_RE.test(String(tok ?? ''));
 // Math (2026-10-12): `$…$` inline by Pandoc's rule (no space just inside either `$`, the closing `$` not followed by a
 // digit, so "$5 and $10" stays text), `$$…$$` display, and `\$` a dollar as typed. Drawn with KaTeX (renderMath).
 const MATH_SRC = String.raw`\$\$(?:[^$\n\\]|\\.)+?\$\$|\$(?=[^\s$])(?:[^$\n\\]|\\.)+?(?<!\s)\$(?!\d)|\\\$`;
-export const INLINE = new RegExp(String.raw`(${MATH_SRC}|` + /!\[[^\]\n]*\]\(img:[\w-]+\)|\[\[build\]\]|@(?:[Bb]art|[Cc]hat|[Bb]rainstorm|[Oo]rient|[Dd]iscover|[Cc]reate)(?=\s|$)|\*\*[^*\n]+\*\*|\*[^*\n]+\*|`[^`\n]+`|\[[^\]\n]+\]\([^)\s]+\)|@\[[^\]\n]+\]\(ws:[\w-]+\)|@\[[^\]\n]+\]\(lib:[\w-]+(?::[\w.~%\/-]+)?\)|@\[[^\]\n]+\]\(zotero:(?:g[0-9]+:)?[A-Za-z0-9]+\)|@\[[^\]\n]+\]\(made:[\w-]+\/[\w.~%\/-]+\)|@\[[^\]\n]+\]|https?:\/\/[^\s<>]*[^\s<>.,;:!?)\]'"*`]/.source + ')', 'g');
+export const INLINE = new RegExp(String.raw`(${MATH_SRC}|` + /!\[[^\]\n]*\]\(img:[\w-]+\)|\[\[build\]\]|@(?:[Bb]art|[Cc]hat|[Bb]rainstorm|[Oo]rient|[Dd]iscover|[Cc]reate)(?=\s|$)|\*\*[^*\n]+\*\*|\*[^*\n]+\*|`[^`\n]+`|\[[^\]\n]+\]\([^)\s]+\)|\[\^[^\]\s]{1,40}\]|@\[[^\]\n]+\]\(ws:[\w-]+\)|@\[[^\]\n]+\]\(lib:[\w-]+(?::[\w.~%\/-]+)?\)|@\[[^\]\n]+\]\(zotero:(?:g[0-9]+:)?[A-Za-z0-9]+\)|@\[[^\]\n]+\]\(made:[\w-]+\/[\w.~%\/-]+\)|@\[[^\]\n]+\]|https?:\/\/[^\s<>]*[^\s<>.,;:!?)\]'"*`]/.source + ')', 'g');
 const LINK_RE = /^\[([^\]]+)\]\(([^)]+)\)$/;
 // Build, named in an answer (2026-10-12): a routed build's answer ended "Press [[build]] Build to build it." (main/bart/
 // ask.cjs ROUTED_BUILD) until 2026-10-13, when it began asking "Want me to build it?" instead, a "yes" being routed to
@@ -370,6 +385,7 @@ export const parseLine = (l) => {
   if ((m = l.match(REPLY_RE))) return { type: 'reply', text: m[2], folded: m[1] === '+' };
   if ((m = l.match(QUOTE_RE))) return { type: 'quote', text: m[1] };
   if ((m = l.match(IMG_RE))) return { type: 'img', text: m[1], src: m[2] };
+  if ((m = l.match(FOOT_DEF_RE))) return { type: 'fndef', label: m[1], text: m[2] };
   if ((m = l.match(TODO_RE))) return { type: 'todo', depth: depthOf(m[1]), done: !!m[2] && m[2] !== ' ', text: m[3] || '' };
   if ((m = l.match(LIST_RE))) return m[2] ? { type: 'list', depth: depthOf(m[1]), text: m[4], num: Number(m[2]), delim: m[3] } : { type: 'list', depth: depthOf(m[1]), text: m[4] };
   if ((m = l.match(HEAD_RE))) return { type: 'h', level: m[1].length, text: m[2] };
@@ -481,11 +497,11 @@ export const isInset = (p) => !!p && p.type === 'p' && p.depth > 0;
  */
 export const insetLine = (depth, text) => (BART_RE.test(text) ? text : `${'  '.repeat(Math.max(0, Math.min(8, depth || 0)))}${text}`);
 /** Lines whose prefix is drawn, not typed: the caret's line shows `p.text`, never the `- `, `- [ ] ` or `bart> ` in front of it. */
-export const isDrawn = (type) => isMarked(type) || type === 'reply';
+export const isDrawn = (type) => isMarked(type) || type === 'reply' || type === 'fndef';
 /** The text the caret moves through on a line: a drawn line's own text, any other line's whole source. */
 export const lineText = (p, line) => (isDrawn(p.type) || isInset(p) ? p.text : line);
 /** That line again with different text, keeping its kind. */
-export const sameLine = (p, text) => (p.type === 'todo' ? todoLine(p.depth, p.done, text) : p.type === 'list' ? listLine(p.depth, text, p.num, p.delim) : p.type === 'reply' ? replyLine(text, p.folded) : isInset(p) ? insetLine(p.depth, text) : text);
+export const sameLine = (p, text) => (p.type === 'todo' ? todoLine(p.depth, p.done, text) : p.type === 'list' ? listLine(p.depth, text, p.num, p.delim) : p.type === 'reply' ? replyLine(text, p.folded) : p.type === 'fndef' ? footLine(p.label, text) : isInset(p) ? insetLine(p.depth, text) : text);
 /** How a line the person just typed is stored: `- []` and `* x` become the line they make (`1) x` stays as typed). */
 export const canonicalLine = (l) => { const p = parseLine(l); return isMarked(p.type) ? sameLine(p, p.text) : l; };
 
@@ -527,6 +543,8 @@ export function tokShown(tok, opts) {
   const made = tok.match(MADE_MENTION_RE); if (made) return { shown: '@' + made[1], pre: 1 };
   const lib = tok.match(LIB_MENTION_RE); if (lib) return { shown: '@' + libShown(lib[1], lib[2], opts && opts.libName), pre: 1 };
   if (tok.startsWith('@[')) { const nm = tok.slice(2, -1), chat = chatMention(nm); return { shown: '@' + (chat ? chat.shown : nameShown(nm)), pre: 1 }; } // a web page's glyph is not text either
+  // A footnote's reference shows its label, raised: `[^` before it, `]` after (FOOT_REF_RE).
+  const foot = footRefOf(tok); if (foot) return { shown: foot, pre: 2 };
   // A citation (2026-10-21, ./cite.js) is a circle whose number is CSS's: no text, one unit, as the hammer is.
   if (citationOf(tok)) return { shown: '', pre: 1, unit: true };
   const m = tok.match(LINK_RE); if (m) return { shown: m[1], pre: 1 };
@@ -562,7 +580,7 @@ export function rawOffset(p, fOff, line, opts) {
     if (unit && fOff <= accF + shown.length) return base + accR + (fOff === accF ? 0 : tok.length); // drawn math: before or after it
     // The end of what a mention shows is the end of its source (MATH-56): a click after it lands after it, not before its
     // `]`. Bold and the rest keep their end inside the closing mark, so what is typed there continues them.
-    if (fOff <= accF + shown.length) { const d = fOff - accF; return base + accR + (pre ? (d === 0 ? 0 : d === shown.length && tok.startsWith('@[') ? tok.length : Math.min(tok.length, pre + d)) : d); }
+    if (fOff <= accF + shown.length) { const d = fOff - accF; return base + accR + (pre ? (d === 0 ? 0 : d === shown.length && endsWhole(tok) ? tok.length : Math.min(tok.length, pre + d)) : d); }
     accF += shown.length; accR += tok.length;
   }
   return base + text.length;
@@ -807,6 +825,12 @@ export function holdsLink(tok) {
  * the trash. Any may be left out, or answer undefined when it cannot tell: the mention is then drawn as written.
  * `opts.buildTurn`: in an answer line, its turn's question line, which a click on the hammer builds (buildIconHtml).
  */
+// A footnote's reference, drawn: its label, small and raised, blue; grey when the document has no definition for it
+// (`opts.footDefined(label)` false; undefined or left out: drawn as one that has). A click goes to the definition (DocEditor).
+function footRefHtml(label, opts) {
+  const defined = opts && typeof opts.footDefined === 'function' ? opts.footDefined(label) : undefined;
+  return `<sup data-fnref="${esc(label)}" style="font-size:.7em;line-height:0;vertical-align:super;font-weight:500;padding:0 1px;font-variant-numeric:tabular-nums;color:${defined === false ? '#8f8f8f' : '#0070f3'};cursor:${defined === false ? 'text' : 'pointer'}">${esc(label)}</sup>`;
+}
 // What a citation's lead-in is (inlineHtml): a colon or dash at the end of the text before it, with the space around it;
 // never one inside a token (code, emphasis, a link, a mention).
 const CITE_LEAD_RE = /\s*[:\u2013\u2014]\s*$/;
@@ -848,6 +872,8 @@ export function inlineHtml(text, opts) {
     const made = madeMentionOf(p);
     if (made) return `<span data-mention="${esc(made.name)}" data-made="${esc(madeKey(made))}" style="${MENTION_LOOK};white-space:nowrap">@${esc(made.name)}</span>`;
     if (p.startsWith('@[')) return nameHtml(p.slice(2, -1), opts && opts.named, opts && opts.trashed, opts);
+    const foot = footRefOf(p);
+    if (foot) return footRefHtml(foot, opts);
     const cite = citationOf(p);
     if (cite) return citationHtml(cite, opts);
     const m = p.match(LINK_RE);
@@ -1046,7 +1072,7 @@ export function selectionMarkdown(lines, start, end) {
     if (i === end.line && b <= lead && b < text.length) { out.push(''); continue; }
     if (a <= lead) a = 0;
     const part = code ? text.slice(a, b) : sliceInline(text, a, b, false);
-    out.push(a === 0 && (isMarked(p.type) || isInset(p)) ? line.slice(0, line.length - p.text.length) + part : part);
+    out.push(a === 0 && (isMarked(p.type) || isInset(p) || p.type === 'fndef') ? line.slice(0, line.length - p.text.length) + part : part);
   }
   return out.join('\n');
 }
@@ -1067,6 +1093,7 @@ function plainHtml(text) {
     const file = tok.match(FILE_MENTION_RE); if (file) return esc(file[1]);
     const zotero = tok.match(ZOTERO_MENTION_RE); if (zotero) return esc(zotero[1]);
     if (tok.startsWith('@[')) return esc(tok.slice(2, -1));
+    const foot = footRefOf(tok); if (foot) return `<sup>${esc(foot)}</sup>`;
     const m = tok.match(LINK_RE); if (m) return SAFE_HREF.test(m[2]) ? `<a href="${esc(m[2])}">${esc(m[1])}</a>` : esc(m[1]);
     if (URL_RE.test(tok)) return `<a href="${esc(tok)}">${esc(tok)}</a>`;
     return esc(tok);
@@ -1087,6 +1114,7 @@ export function selectionHtml(markdown) {
     if (p.type === 'h') return `<strong>${plainHtml(p.text)}</strong>`;
     if (p.type === 'todo') return `${pad(p.depth)}${p.done ? '☑' : '☐'} ${plainHtml(p.text)}`;
     if (p.type === 'list') return `${pad(p.depth)}${listMark(p)} ${plainHtml(p.text)}`;
+    if (p.type === 'fndef') return `<sup>${esc(p.label)}</sup> ${plainHtml(p.text)}`;
     if (p.type === 'img') return /^https?:/.test(p.src) ? `<a href="${esc(p.src)}">${esc(p.text || p.src)}</a>` : null;
     return isInset(p) ? `${pad(p.depth)}${plainHtml(p.text)}` : plainHtml(line);
   }).filter((html) => html != null).join('<br>');

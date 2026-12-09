@@ -86,7 +86,7 @@ const { WELCOME_SYSTEM_PROMPT } = require('./brainstorm-welcome-system-prompt.cj
 const { DISCOVER_SYSTEM_PROMPT } = require('./discover-system-prompt.cjs');
 const { createTrace } = require('./trace.cjs');
 const { CREATE_SYSTEM_PROMPT } = require('./create-system-prompt.cjs');
-const { CREATE_TIMEOUT_MS, openDraft, dropDraft, keepCreated, saveAllCreated, createdBody, createdSentence, requestSentence } = require('./create.cjs');
+const { openDraft, dropDraft, keepCreated, saveAllCreated, createdBody, createdSentence, requestSentence } = require('./create.cjs');
 const { createMaking, createdLine } = require('./making.cjs');
 const { readQuestion, readBrainstorm, readDiscover, withChoice } = require('./models.cjs');
 const { forAnnotation } = require('./in-force.cjs');
@@ -96,6 +96,7 @@ const { plainTitle, capTitle } = require('./name-chat.cjs');
 const { buildContext, conversationBlock } = require('./context.cjs');
 const { projectSource, imagePaths } = require('../context/expand-mentions.cjs');
 const { replyLines, answerText } = require('./reply.cjs');
+const { HANDOFF_SURE, NAMES, readHandoff, handoffRules, handedBlock, keepMessage, askWithHandoffs } = require('./handoff.cjs');
 const { checkCitations } = require('./cite.cjs');
 const { openedBy, keepPageTexts, inkFiles, readInkOf, MAX_TEXT_CHARS } = require('./source-text.cjs');
 const { toolCallsOf } = require('./runlog.cjs');
@@ -106,10 +107,11 @@ const { TOOL_OF } = require('../tools/requirements.cjs');
 const { readGettingStarted } = require('../store/getting-started.cjs');
 const { createRouter, createFakeRouter, markCorrected } = require('./route.cjs');
 
-const STEP_TIMEOUT_MS = 15 * 60_000;
-const DISCOVER_TIMEOUT_MS = 30 * 60_000;
-// Opus max or Astra ultra, two hops from up to five starting points, may need longer (2026-10-02).
-const DEEP_DISCOVER_TIMEOUT_MS = 45 * 60_000;
+// No time limit on a run (2026-12-05, Hudson: "never implement these arbitrary limits ... I don't want it to time out"):
+// a run goes until it ends or Stop is pressed. The limits it had (15 minutes a step, 10 an @create step, 30 and 45 a
+// search) ended working runs: Claude Code, sent SIGTERM as `zsh -ilc "exec claude …"`, goes quiet on stdout, finishes
+// anyway and exits 0 without its result line, so the person read "Claude Code did not return a result" and an @create
+// run's finished page was deleted with its draft folder.
 const THREAD_IDLE_MS = 30 * 60_000;
 const BRAINSTORM_IDLE_MS = 2 * 60 * 60_000;
 const DISCOVER_IDLE_MS = 2 * 60 * 60_000;
@@ -170,11 +172,14 @@ class BartError extends Error {
 /** The agent's instructions: <dataRoot>/.context/<agent>-system-prompt.md when it holds any, else the built-in ones. */
 function loadSystemPrompt(dataRoot, agent = 'bart') {
   const [file, builtIn] = PROMPTS[agent] || PROMPTS.bart;
+  let text = builtIn;
   try {
     const custom = fs.readFileSync(path.join(dataRoot, '.context', file), 'utf8').trim();
-    if (custom) return custom;
+    if (custom) text = custom;
   } catch { /* built-in */ }
-  return builtIn;
+  // Every agent ends with who the others are and how to pass a line on (./handoff.cjs, 2026-12-05); the Welcome's has none.
+  const passing = handoffRules(agent);
+  return passing ? `${text}\n\n${passing}` : text;
 }
 
 function levelBlock(steps, at, pinned) {
@@ -290,8 +295,8 @@ async function withImagePaths(ctx, projectId, question) {
  * turn is also sent the Stage and the highlights as they are now (`context.now`, MATH-54 follow-up): what it was given
  * when the session started may be out of date.
  */
-function firstMessage({ context, prior, question, resumed, extra = '', routed = null, agent = null, topic = null }) {
-  const asked = [routedBlock(routed), topicBlock(topic), `<question>\n${question}\n</question>`].filter(Boolean).join('\n\n');
+function firstMessage({ context, prior, question, resumed, extra = '', routed = null, agent = null, topic = null, handed = null }) {
+  const asked = [routedBlock(routed), handedBlock(handed), topicBlock(topic), `<question>\n${question}\n</question>`].filter(Boolean).join('\n\n');
   if (resumed) return (level) => [extra, context.now, level, asked].filter(Boolean).join('\n\n');
   return (level) => [context.head, context.contextJson, context.mentionedFiles, context.documents, conversationBlock(prior, { agent }), extra, level, asked].filter(Boolean).join('\n\n');
 }
@@ -439,19 +444,29 @@ function welcomeHere(ctx, projectId, agent, ref, workspaceId) {
  * The escalation loop, apart from any CLI. `turn({ level, message, session })` sends one message
  * and resolves to { text, session }. → { text, level, trail, ms }
  */
-async function climb({ steps, pinned, first, turn, session: resumed = null, onProgress = () => {}, now = Date.now }) {
+async function climb({ steps, pinned, first, turn, session: resumed = null, onProgress = () => {}, now = Date.now, hand = null }) {
   const started = now();
   const trail = [];
   let session = resumed;
   let at = 0;
   let message = first(levelBlock(steps, 0, pinned));
   let insisted = false;
+  let kept = false;
   for (;;) {
     const level = steps[at];
     onProgress({ step: at + 1, of: steps.length, name: level.name, effort: level.effort, movedUp: trail.length });
     const out = await turn({ level, message, session });
     session = out.session;
     const text = String(out.text || '').trim();
+    // A pass to another agent (./handoff.cjs): `hand` { from, allowed }. Sure enough, where passes are allowed, it ends
+    // here; otherwise the agent is told once to do it itself, and a second pass is answered with what it said.
+    const pass = text.length < 600 ? readHandoff(text) : null;
+    if (pass) {
+      const allowed = !!(hand && hand.allowed) && pass.to !== hand.from;
+      if (allowed && pass.sure >= HANDOFF_SURE) return { handoff: pass, text, level, trail, session, ms: now() - started };
+      if (!kept) { kept = true; message = `${levelBlock(steps, at, pinned)}\n\n${keepMessage(pass, allowed)}`; continue; }
+      return { text: pass.why ? `This is ${NAMES[pass.to]}'s to do: ${pass.why}` : `This is ${NAMES[pass.to]}'s to do.`, level, trail, session, ms: now() - started };
+    }
     const wants = text.length < 500 ? text.match(ESCALATE_RE) : null;
     if (!wants) return { text, level, trail, session, ms: now() - started };
     if (at < steps.length - 1) {
@@ -684,6 +699,12 @@ function createRules(draft) {
 }
 
 /**
+ * The Claude Code rule that refuses `dir` (an absolute path) and everything under it to Read, and so to Grep and Glob
+ * (2026-12-05, ./day-record.cjs: what a recorder's importer keeps out of Engelbart), written as createRules writes a path.
+ */
+const closedRule = (dir) => `Read(/${path.resolve(dir)}/**)`;
+
+/**
  * @create's Codex settings (each a `-c key=value` in TOML): the workspace-write sandbox, its working directory the one
  * writable root (no other, not /tmp or $TMPDIR), no network from inside it, and no asking.
  */
@@ -730,8 +751,8 @@ function createBart({ readModels, environment = process.env, runDirectory = path
     return { ...base, ...(tools && tools.environment ? tools.environment() : {}), ...extra }; // Engelbart's own Git, when it stands in (../tools/bundled-git.cjs)
   };
   // execFile still collects stdout for the result; the same stream is also read line by line as it arrives.
-  const execute = (command, cwd, env, signal, onEvent, timeout = STEP_TIMEOUT_MS) => new Promise((resolve) => {
-    const child = run(shell, loginShellArgs(shell, command, env), { cwd, env, timeout, maxBuffer: 64 * 1024 * 1024, signal }, (error, out) => resolve({ stdout: out, failure: error }));
+  const execute = (command, cwd, env, signal, onEvent) => new Promise((resolve) => {
+    const child = run(shell, loginShellArgs(shell, command, env), { cwd, env, maxBuffer: 64 * 1024 * 1024, signal }, (error, out) => resolve({ stdout: out, failure: error }));
     if (onEvent && child && child.stdout) child.stdout.on('data', eventReader(onEvent));
   });
   // The paper tools' MCP server, as either CLI is told to start it.
@@ -744,13 +765,15 @@ function createBart({ readModels, environment = process.env, runDirectory = path
   // `effort` is one of six known words (./question.cjs). `resume`: the id of a session to go on with. `mcp`: the paper
   // tools too (@discover), from a config written next to the prompt.
   // `rules`: the permission rules in place of `allowed` (@create's, which name a path), sent through the environment, with
-  // --permission-mode dontAsk.
-  function claudeTurns({ system, cwd, dirs, stem, signal, short, onUpdate, onRaw = null, resume, allowed = CLAUDE_TOOLS, rules = null, mcp = false, timeout, logId = null }) {
+  // --permission-mode dontAsk. `closed` (2026-12-05, ./day-record.cjs): folders inside `dirs` it is refused, each a Read
+  // deny rule of its own, which Grep and Glob obey too.
+  function claudeTurns({ system, cwd, dirs, closed = [], stem, signal, short, onUpdate, onRaw = null, resume, allowed = CLAUDE_TOOLS, rules = null, mcp = false, logId = null }) {
     const promptFile = `${stem}.system.md`, mcpFile = `${stem}.mcp.json`;
     fs.writeFileSync(promptFile, system, { mode: 0o600 });
     if (mcp) fs.writeFileSync(mcpFile, JSON.stringify({ mcpServers: { papers } }), { mode: 0o600 });
     const id = resume || randomUUID();
     const grants = dirs.map((_, n) => `--add-dir "$ENGELBART_BART_DIR${n}"`).join(' ');
+    const refused = closed.map((_, n) => ` --disallowedTools "$ENGELBART_BART_CLOSED${n}"`).join('');
     return {
       done: () => { for (const file of [promptFile, mcpFile]) { try { fs.unlinkSync(file); } catch { /* already gone */ } } },
       turn: async ({ level, message, session }) => {
@@ -758,10 +781,10 @@ function createBart({ readModels, environment = process.env, runDirectory = path
         // --tools names the built-in tools; the paper tools are allowed by their server's prefix.
         const servers = mcp ? ' --mcp-config "$ENGELBART_BART_MCP"' : '', granted = mcp ? `${allowed},${PAPER_TOOLS}` : allowed;
         const permitted = rules ? '--allowedTools "$ENGELBART_BART_RULES" --permission-mode dontAsk' : `--allowedTools "${granted}"`;
-        const command = `exec ${program('claude')} -p --output-format stream-json --verbose --include-partial-messages ${session ? '--resume' : '--session-id'} "$ENGELBART_BART_SESSION" --restricted --setting-sources "" --strict-mcp-config${servers} --tools "${allowed}" ${permitted} ${grants} --model "$ENGELBART_BART_MODEL" --effort ${level.effort} --system-prompt-file "$ENGELBART_BART_PROMPT" < "$ENGELBART_BART_INPUT"`;
+        const command = `exec ${program('claude')} -p --output-format stream-json --verbose --include-partial-messages ${session ? '--resume' : '--session-id'} "$ENGELBART_BART_SESSION" --restricted --setting-sources "" --strict-mcp-config${servers} --tools "${allowed}" ${permitted} ${grants}${refused} --model "$ENGELBART_BART_MODEL" --effort ${level.effort} --system-prompt-file "$ENGELBART_BART_PROMPT" < "$ENGELBART_BART_INPUT"`;
         const read = claudeReader(short); // a Write named and counted as it comes (2026-10-15)
-        const env = childEnvironment({ ...programEnv('claude'), ENGELBART_BART_SESSION: id, ENGELBART_BART_MODEL: level.model, ENGELBART_BART_PROMPT: promptFile, ENGELBART_BART_INPUT: `${stem}.input.txt`, ...(rules ? { ENGELBART_BART_RULES: rules } : {}), ...(mcp ? { ENGELBART_BART_MCP: mcpFile } : {}), ...Object.fromEntries(dirs.map((dir, n) => [`ENGELBART_BART_DIR${n}`, dir])) });
-        const { stdout, failure } = await execute(command, cwd, env, signal, (event) => { log((runs) => runs.event(logId, event)); if (onRaw) onRaw(event); onUpdate(read(event)); }, timeout);
+        const env = childEnvironment({ ...programEnv('claude'), ENGELBART_BART_SESSION: id, ENGELBART_BART_MODEL: level.model, ENGELBART_BART_PROMPT: promptFile, ENGELBART_BART_INPUT: `${stem}.input.txt`, ...(rules ? { ENGELBART_BART_RULES: rules } : {}), ...(mcp ? { ENGELBART_BART_MCP: mcpFile } : {}), ...Object.fromEntries(dirs.map((dir, n) => [`ENGELBART_BART_DIR${n}`, dir])), ...Object.fromEntries(closed.map((dir, n) => [`ENGELBART_BART_CLOSED${n}`, closedRule(dir)])) });
+        const { stdout, failure } = await execute(command, cwd, env, signal, (event) => { log((runs) => runs.event(logId, event)); if (onRaw) onRaw(event); onUpdate(read(event)); });
         if (stopped(signal)) throw new BartError('stopped', 'Stopped.');
         const result = lastResultLine(stdout);
         if (!result) throw new BartError('unavailable', notFound(failure) ? 'Claude Code was not found on the login shell PATH.' : `Claude Code did not return a result${failure ? ` (${failure.message.split('\n')[0]})` : ''}.`);
@@ -773,7 +796,7 @@ function createBart({ readModels, environment = process.env, runDirectory = path
 
   // `mcp`: the paper tools too (@discover), from the private home's config.toml, which holds nothing else.
   // `write`: @create's sandbox (CREATE_CODEX) in place of the read-only one, rooted at `cwd`.
-  function codexTurns({ system, cwd, stem, signal, short, onUpdate, onRaw = null, home = codexHome, web = true, mcp = false, write = false, timeout, logId = null }) {
+  function codexTurns({ system, cwd, stem, signal, short, onUpdate, onRaw = null, home = codexHome, web = true, mcp = false, write = false, logId = null }) {
     const source = codexAuthFile || path.join(environment.CODEX_HOME || path.join(os.homedir(), '.codex'), 'auth.json');
     if (!prepareCodexHome({ codexHome: home, source, instructions: system })) throw new BartError('unavailable', 'Codex is not signed in with a ChatGPT account (run `codex login`). An API key is never used.');
     writeCodexConfig(home, mcp ? { papers } : {});
@@ -788,7 +811,7 @@ function createBart({ readModels, environment = process.env, runDirectory = path
         const shared = `--skip-git-repo-check -m "$ENGELBART_BART_MODEL" -c 'model_reasoning_effort="${level.effort}"' ${sandbox} -c 'tools.web_search=${web}' -c project_doc_max_bytes=0 --json -o "$ENGELBART_BART_OUTPUT" - < "$ENGELBART_BART_INPUT"`;
         const command = session ? `exec ${program('codex')} exec ${at}resume "$ENGELBART_BART_SESSION" ${shared}` : `exec ${program('codex')} exec --color never ${at}${shared}`;
         const env = childEnvironment({ ...programEnv('codex'), CODEX_HOME: home, ENGELBART_BART_SESSION: session || '', ENGELBART_BART_MODEL: level.model, ENGELBART_BART_OUTPUT: outFile, ENGELBART_BART_INPUT: `${stem}.input.txt`, ...(write ? { ENGELBART_BART_CWD: cwd } : {}) });
-        const { stdout, failure } = await execute(command, cwd, env, signal, (event) => { log((runs) => runs.event(logId, event)); if (onRaw) onRaw(event); onUpdate(codexUpdate(event, short)); }, timeout);
+        const { stdout, failure } = await execute(command, cwd, env, signal, (event) => { log((runs) => runs.event(logId, event)); if (onRaw) onRaw(event); onUpdate(codexUpdate(event, short)); });
         if (stopped(signal)) throw new BartError('stopped', 'Stopped.');
         let text = '';
         try { text = fs.readFileSync(outFile, 'utf8'); } catch { text = ''; }
@@ -818,7 +841,7 @@ function createBart({ readModels, environment = process.env, runDirectory = path
    * web page in front's tab, asked for its selection and picture as they are now. `overleaf` (MATH-65): the window's
    * Overleaf tabs (overleaf/stage.cjs forTurn), for <stage source="overleaf"> and <overleaf_tabs>.
    */
-  async function ask(ctx, projectId, { askId, ref, workspaceId, text, turns, choice, agent = 'bart', highlight = null, stage = null, live = null, overleaf = null, routed: routedInput = null, place = null, steer = null, fixedStart = false, found = null }, { onProgress } = {}) {
+  async function ask(ctx, projectId, { askId, ref, workspaceId, text, turns, choice, agent = 'bart', highlight = null, stage = null, live = null, overleaf = null, routed: routedInput = null, place = null, steer = null, fixedStart = false, found = null, handed = null }, { onProgress } = {}) {
     // From an annotation, or from the quick capture bar (`fixedStart`, 2026-11-18: "just call Bart sonnet high or the
     // equivalent for GPT"): Sonnet high or its counterpart, whatever was last picked in a document.
     // No `projectId` (2026-11-21, the bar's): asked outside every project, of the whole library (./context.cjs
@@ -842,11 +865,19 @@ function createBart({ readModels, environment = process.env, runDirectory = path
     const held = steered || (prior.length && store && !switched(prior, agent) ? store.take(threadKey(projectId, ref, prior), provider) : null);
     const system = loadSystemPrompt(ctx.dataRoot, plan.welcome ? 'welcome' : agent);
     // The Agent map's record (runLog): from here every way out of the run is logged.
-    const logId = askId || randomUUID(), startedAt = Date.now();
+    // A line handed on (./handoff.cjs) is a run of its own in the Agent map, beside the one that passed it: `<askId>-<agent>`.
+    const logId = handed && askId ? `${askId}-${agent}` : askId || randomUUID(), startedAt = Date.now();
     log((runs) => runs.start(runRecord({ id: logId, agent, provider, projectId, question: text, system, context, shown, extra, mode, pinned, routed, place, reply: prior.length })));
+    if (handed) log((runs) => runs.amend(logId, { handedFrom: handed.from, handedFromRun: askId || null }));
     if (routed && routed.corrected) log((runs) => markCorrected(runs, { id: routed.id, projectId, text, agent: routed.corrected }));
+    // Where a pass is allowed (./handoff.cjs): not by a line that was handed, nor where the answer has a fixed place or form.
+    const passable = !handed && !!projectId && !highlight && !fixedStart && !plan.welcome && !steer && !(agent === 'discover' && plan.search) && !(routed && routed.build);
     try {
       const result = await answer();
+      if (result.handoff) {
+        log((runs) => { runs.finish(logId, { status: 'done', written: [`HANDOFF: ${result.handoff.to} ${result.handoff.sure} ${result.handoff.why}`], ms: Date.now() - startedAt }); runs.amend(logId, { handedTo: result.handoff.to }); });
+        return result;
+      }
       log((runs) => runs.finish(logId, { status: 'done', written: result.lines, ms: Date.now() - startedAt }));
       return result;
     } catch (error) {
@@ -892,12 +923,12 @@ function createBart({ readModels, environment = process.env, runDirectory = path
             brainstorm: { allowed: BRAINSTORM_TOOLS, home: brainstormCodexHome, web: false },
             // A turn settling what to research only talks (2026-10-15): it reads the person's files, and has no paper tools and
             // no web until its research box searches.
-            discover: plan.search ? { home: discoverCodexHome, mcp: true, timeout: mode === 'deep' ? DEEP_DISCOVER_TIMEOUT_MS : DISCOVER_TIMEOUT_MS } : { allowed: BRAINSTORM_TOOLS, home: discoverCodexHome, web: false },
-            create: { allowed: CREATE_TOOLS, rules: draft && createRules(draft), home: createCodexHome, write: true, timeout: CREATE_TIMEOUT_MS },
+            discover: plan.search ? { home: discoverCodexHome, mcp: true } : { allowed: BRAINSTORM_TOOLS, home: discoverCodexHome, web: false },
+            create: { allowed: CREATE_TOOLS, rules: draft && createRules(draft), home: createCodexHome, write: true },
           }[agent];
-          cli = (provider === 'anthropic' ? claudeTurns : codexTurns)({ system, cwd: draft || cwd, dirs: context.dirs, stem, signal: controller.signal, short: pathLabeller(context.dirs), onUpdate: updated, onRaw: traced, resume: session, logId, ...only });
+          cli = (provider === 'anthropic' ? claudeTurns : codexTurns)({ system, cwd: draft || cwd, dirs: context.dirs, closed: context.closed || [], stem, signal: controller.signal, short: pathLabeller(context.dirs), onUpdate: updated, onRaw: traced, resume: session, logId, ...only });
           const going = !!steered && session === steered.session; // on in the stopped search's session, told what was added
-          return await climb({ steps, pinned, first: firstMessage({ context, prior: shown, question: going ? steerMessage(steer.words, steer.level ? mode : null) : sent, resumed: !!session, extra: going ? '' : extra, routed, agent, topic: agent === 'brainstorm' ? context.topic : null }), session, turn: (input) => { feed.reset(); return loggedTurn(log, logId, input, cli.turn); }, onProgress: stepShown(agent, onProgress) });
+          return await climb({ steps, pinned, first: firstMessage({ context, prior: shown, question: going ? steerMessage(steer.words, steer.level ? mode : null) : sent, resumed: !!session, extra: going ? '' : extra, routed, agent, topic: agent === 'brainstorm' ? context.topic : null, handed }), session, turn: (input) => { feed.reset(); return loggedTurn(log, logId, input, cli.turn); }, onProgress: stepShown(agent, onProgress), hand: { from: agent, allowed: passable } });
         } finally { if (cli) cli.done(); }
       };
       const cliName = TOOL_OF[provider];
@@ -922,7 +953,9 @@ function createBart({ readModels, environment = process.env, runDirectory = path
           if (error.kind === 'stopped' && plan.search && live.session) pause(askId, { provider, session: live.session });
           if (!held || error.kind === 'stopped') throw error; out = await guarded(null);
         }
-        const meta = { provider, level: { name: out.level.name, effort: out.level.effort, model: out.level.model }, trail: out.trail.map((step) => ({ name: step.name, effort: step.effort, why: step.why })), ms: out.ms, pinned, ...(routed ? { routed } : {}) };
+        // Passed to another agent (./handoff.cjs): nothing of this run is kept; the caller asks that agent.
+        if (out.handoff) return { handoff: out.handoff };
+        const meta = { provider, level: { name: out.level.name, effort: out.level.effort, model: out.level.model }, trail: out.trail.map((step) => ({ name: step.name, effort: step.effort, why: step.why })), ms: out.ms, pinned, ...(routed ? { routed } : {}), ...(handed ? { handed: { from: handed.from } } : {}) };
         // @create's files kept in the library, each answered with a mention of its row (./create.cjs); stopped, it keeps none.
         if (create && stopped(controller.signal)) throw new BartError('stopped', 'Stopped.');
         // (2026-10-14: kept with the project, <project>/.created/<id>/, each answered with a line the editor draws as its row.)
@@ -936,7 +969,7 @@ function createBart({ readModels, environment = process.env, runDirectory = path
         const body = made ? createdBody(createdSentence(made.files.length ? createdLine((await line) || requestSentence(question)) : '', out.text, question), made, logId) : plan.welcome ? cardBody(welcomeReply(out.text, plan.stage)).body : await citedBody(ctx, { agent, routed, body: replyBody(agent, named.text), projectId, workspaceId, prior, question: text, log, logId, context, events, spaces: context.spaces });
         // Kept under what the document will say once this answer is in it: the next follow-up is found by that.
         if (out.session && store) store.keep(threadKey(projectId, ref, [...prior, cleanTurn({ question: text, answer: answerText(body) })]), { provider, session: out.session, projectId, workspaceId });
-        return { lines: replyLines(body, meta, { model: !QUIET.has(agent), agent }), meta, ...handedBack(named) };
+        return { lines: replyLines(body, meta, { model: !QUIET.has(agent), agent }), meta, ...handedBack(named), ...(handed ? { ranAs: logId } : {}) };
       } finally {
         feed.end();
         running.delete(askId);
@@ -953,7 +986,7 @@ function createBart({ readModels, environment = process.env, runDirectory = path
     return !!controller;
   }
 
-  return { ask, stop, stopAll: () => { for (const controller of running.values()) controller.abort(); }, route: router.route, routeHanded: router.handed };
+  return { ask: (ctx, projectId, input, options) => askWithHandoffs(ask, ctx, projectId, input, options), stop, stopAll: () => { for (const controller of running.values()) controller.abort(); }, route: router.route, routeHanded: router.handed };
 }
 
 /**
@@ -1149,8 +1182,8 @@ function createFakeBart({ readModels, delayMs = 1200, threads = createThreads(),
   const waits = new Map();
   const log = logTo(runLog);
   const router = createFakeRouter({ runLog });
-  return {
-    async ask(ctx, projectId, { askId, ref, workspaceId, text, turns, choice, agent = 'bart', highlight = null, stage = null, live = null, overleaf = null, routed: routedInput = null, place = null, steer = null, fixedStart = false, found = null }, { onProgress } = {}) {
+  const fake = {
+    async ask(ctx, projectId, { askId, ref, workspaceId, text, turns, choice, agent = 'bart', highlight = null, stage = null, live = null, overleaf = null, routed: routedInput = null, place = null, steer = null, fixedStart = false, found = null, handed = null }, { onProgress } = {}) {
       const models = highlight || fixedStart ? forAnnotation(readModels()) : readModels(), routed = routedOf(routedInput);
       if (!projectId && agent !== 'bart') throw new BartError('failed', 'Only Chat answers a question asked outside a project.');
       const context = await buildContext(ctx, projectId, { ref, workspaceId, askId, agent, highlight, stage, live, overleaf, question: text, first: found });
@@ -1159,13 +1192,15 @@ function createFakeBart({ readModels, delayMs = 1200, threads = createThreads(),
       if (pinned && question && agent === 'bart') remember(onPicked, steps[0]);
       const store = { bart: threads, brainstorm: brainstormThreads, discover: discoverThreads }[agent] || null;
       const held = prior.length && store && !switched(prior, agent) ? store.take(threadKey(projectId, ref, prior), provider) : null;
-      const logId = askId || randomUUID(), startedAt = Date.now();
+      const logId = handed && askId ? `${askId}-${agent}` : askId || randomUUID(), startedAt = Date.now();
       log((runs) => runs.start(runRecord({ id: logId, agent, provider, projectId, question: text, system: loadSystemPrompt(ctx.dataRoot, agent), context, shown: plan.shown, extra: plan.extra, mode: plan.mode, pinned, routed, place, reply: prior.length })));
+      if (handed) log((runs) => runs.amend(logId, { handedFrom: handed.from, handedFromRun: askId || null }));
+      const passable = !handed && !!projectId && !highlight && !fixedStart && !plan.welcome && !steer && !(agent === 'discover' && plan.search) && !(routed && routed.build);
       if (routed && routed.corrected) log((runs) => markCorrected(runs, { id: routed.id, projectId, text, agent: routed.corrected }));
       const ended = (status, result, error) => log((runs) => runs.finish(logId, { status, written: result ? result.lines : null, error: error && error.message, ms: Date.now() - startedAt }));
       if (plan.written != null) { const result = resultReply(plan); ended('done', result); return result; }
       if (create && !question) { const error = new BartError('failed', 'There is nothing on the line to make.'); ended('failed', null, error); throw error; }
-      const message = firstMessage({ context, prior: plan.shown, question: await withImagePaths(ctx, projectId, plan.asked), resumed: !!held, extra: plan.extra, routed, agent, topic: agent === 'brainstorm' ? context.topic : null });
+      const message = firstMessage({ context, prior: plan.shown, question: await withImagePaths(ctx, projectId, plan.asked), resumed: !!held, extra: plan.extra, routed, agent, topic: agent === 'brainstorm' ? context.topic : null, handed });
       const pause = (ms) => new Promise((resolve, reject) => { const timer = setTimeout(resolve, ms); waits.set(askId, () => { clearTimeout(timer); reject(new BartError('stopped', 'Stopped.')); }); });
       if (steer && waits.has(steer.after)) waits.get(steer.after)(); // a reply under a running search stops it first (the real ask's pausedFor)
       const feed = createFeed({ onProgress, intervalMs: 0 });
@@ -1202,20 +1237,21 @@ function createFakeBart({ readModels, delayMs = 1200, threads = createThreads(),
       const draft = create ? openDraft(ctx.dataRoot, logId) : null;
       try {
         const out = await climb({
-          steps, pinned, onProgress: stepShown(agent, onProgress),
+          steps, pinned, onProgress: stepShown(agent, onProgress), hand: { from: agent, allowed: passable },
           first: message, session: held ? held.session : null,
           // What it was sent is what it reports: a resumed session gets the question alone (an @bart one, the Stage and
           // highlights as well), a new one gets everything.
-          turn: (input) => loggedTurn(log, logId, input, async ({ message: sent }) => ({ session: 'fake', text: create ? await actCreate(fakeCreate(draft, question)) : await act(plan.welcome ? fakeWelcome(plan) : brainstorm ? fakeTopic(fakeThink(plan, sent), sent, question) : discover ? fakeDiscover(context, plan) : /hard/.test(question) && /step 1 of/.test(sent) ? 'ESCALATE: the question says it is hard' : `FAKE ANSWER to "${question}".\n\n## Seen\n- **${context.documents.length}** characters of documents\n- \`${steps.length}\` steps${prior.length ? `\n- ${/<conversation>/.test(sent) ? `a new session, given ${prior.length} earlier ${prior.length === 1 ? 'turn' : 'turns'}` : /<engelbart>/.test(sent) ? 'a new session, given no earlier turns' : 'the same session, given the question alone'}` : ''}${/code/.test(question) ? `\n\nThe same as JSON:\n\n\`\`\`json\n{\n  "fake": true,\n  "steps": ${steps.length},\n  "note": "# not a heading"\n}\n\`\`\`` : ''}${/\bcite\b/.test(question) ? fakeCitations(context) : ''}`) })),
+          turn: (input) => loggedTurn(log, logId, input, async ({ message: sent }) => ({ session: 'fake', text: fakePass(question, agent, sent) || (create ? await actCreate(fakeCreate(draft, question)) : await act(plan.welcome ? fakeWelcome(plan) : brainstorm ? fakeTopic(fakeThink(plan, sent), sent, question) : discover ? fakeDiscover(context, plan) : /hard/.test(question) && /step 1 of/.test(sent) ? 'ESCALATE: the question says it is hard' : `FAKE ANSWER to "${question}".\n\n## Seen\n- **${context.documents.length}** characters of documents\n- \`${steps.length}\` steps${prior.length ? `\n- ${/<conversation>/.test(sent) ? `a new session, given ${prior.length} earlier ${prior.length === 1 ? 'turn' : 'turns'}` : /<engelbart>/.test(sent) ? 'a new session, given no earlier turns' : 'the same session, given the question alone'}` : ''}${/code/.test(question) ? `\n\nThe same as JSON:\n\n\`\`\`json\n{\n  "fake": true,\n  "steps": ${steps.length},\n  "note": "# not a heading"\n}\n\`\`\`` : ''}${/\bcite\b/.test(question) ? fakeCitations(context) : ''}`)) })),
         });
-        const meta = { provider, level: out.level, trail: out.trail, ms: out.ms, pinned, ...(routed ? { routed } : {}) };
+        if (out.handoff) { log((runs) => { runs.finish(logId, { status: 'done', written: [`HANDOFF: ${out.handoff.to} ${out.handoff.sure} ${out.handoff.why}`], ms: Date.now() - startedAt }); runs.amend(logId, { handedTo: out.handoff.to }); }); return { handoff: out.handoff }; }
+        const meta = { provider, level: out.level, trail: out.trail, ms: out.ms, pinned, ...(routed ? { routed } : {}), ...(handed ? { handed: { from: handed.from } } : {}) };
         const made = create ? await keepCreated(ctx, projectId, logId, draft) : null;
         if (made) { meta.created = made.files.map(createdRow); log((runs) => runs.amend(logId, { created: meta.created, skipped: made.skipped })); }
         if (made) await saveAllCreated(ctx, projectId, workspaceId, logId, made.files, { inspectPdf, onAdded }); // and saved (2026-10-15)
         const named = taken(agent, plan, out.text);
         const body = made ? createdBody(createdSentence(made.files.length ? createdLine(line || requestSentence(question)) : '', out.text, question), made, logId) : plan.welcome ? cardBody(welcomeReply(out.text, plan.stage)).body : await citedBody(ctx, { agent, routed, body: replyBody(agent, named.text), projectId, workspaceId, prior, question: text, log, logId, spaces: context.spaces });
         if (store) store.keep(threadKey(projectId, ref, [...prior, cleanTurn({ question: text, answer: answerText(body) })]), { provider, session: out.session, projectId, workspaceId });
-        const result = { lines: replyLines(body, meta, { model: !QUIET.has(agent), agent }), meta, ...handedBack(named) };
+        const result = { lines: replyLines(body, meta, { model: !QUIET.has(agent), agent }), meta, ...handedBack(named), ...(handed ? { ranAs: logId } : {}) };
         ended('done', result);
         return result;
       } catch (error) {
@@ -1229,6 +1265,18 @@ function createFakeBart({ readModels, delayMs = 1200, threads = createThreads(),
     route: router.route,
     routeHanded: router.handed,
   };
+  return { ...fake, ask: (ctx, projectId, input, options) => askWithHandoffs(fake.ask, ctx, projectId, input, options) };
 }
 
-module.exports = { citesChecked, takeTopic, takeResearch, withoutResearch, steersShown, steerMessage, isSearch, createBart, createFakeBart, createThreads, logTo, runRecord, routedOf, CLAUDE_TOOLS, BRAINSTORM_TOOLS, CREATE_TOOLS, CREATE_CODEX, createRules, PAPER_TOOLS, STEP_TIMEOUT_MS, PROMPTS, threadKey, cleanTurns, turnPlan, firstMessage, welcomeReply, climb, levelBlock, loadSystemPrompt, replyBody, writeCodexConfig, BartError, ESCALATE_RE, THREAD_IDLE_MS, BRAINSTORM_IDLE_MS, DISCOVER_IDLE_MS, DISCOVER_TIMEOUT_MS, DEEP_DISCOVER_TIMEOUT_MS, MODE_LIMITS, AGENTS, WELCOME_CARDS };
+/**
+ * The fake agents' passes (./handoff.cjs): a question saying "pass to <agent>" is passed there, sure, by any other agent;
+ * "unsure pass to <agent>" at 0.5, which is refused, and then it answers. Once told to do it itself, it does.
+ */
+function fakePass(question, agent, sent) {
+  const m = /\b(unsure )?pass to (chat|brainstorm|discover|create)\b/i.exec(String(question || ''));
+  if (!m || /do not reply with HANDOFF again/.test(sent) || /<handed /.test(sent)) return '';
+  const to = { chat: 'bart' }[m[2].toLowerCase()] || m[2].toLowerCase();
+  return to === agent ? '' : `HANDOFF: ${m[2].toLowerCase()} ${m[1] ? '0.5' : '0.97'} the line asks for what ${m[2]} does`;
+}
+
+module.exports = { citesChecked, takeTopic, takeResearch, withoutResearch, steersShown, steerMessage, isSearch, createBart, createFakeBart, createThreads, logTo, runRecord, routedOf, CLAUDE_TOOLS, BRAINSTORM_TOOLS, CREATE_TOOLS, CREATE_CODEX, createRules, closedRule, PAPER_TOOLS, PROMPTS, threadKey, cleanTurns, turnPlan, firstMessage, welcomeReply, climb, levelBlock, loadSystemPrompt, replyBody, writeCodexConfig, BartError, ESCALATE_RE, THREAD_IDLE_MS, BRAINSTORM_IDLE_MS, DISCOVER_IDLE_MS, MODE_LIMITS, AGENTS, WELCOME_CARDS };

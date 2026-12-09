@@ -22,7 +22,6 @@ const SAVED_FILE = '.engelbart-saved.json';
 const PREVIEWS_DIR = '.engelbart-previews';
 const MAX_CREATED = 5;
 const MAX_CREATED_BYTES = 20 * 1024 * 1024;
-const CREATE_TIMEOUT_MS = 10 * 60_000;
 
 /** Where an ask's draft folder is. */
 function draftPath(dataRoot, askId) {
@@ -217,4 +216,4 @@ async function saveAllCreated(ctx, projectId, workspaceId, askId, files, options
   for (const file of files) { try { await saveCreated(ctx, projectId, workspaceId, askId, file.rel, options); } catch { /* its row offers Save */ } }
 }
 
-module.exports = { CREATE_DIR, CREATED_DIR, SAVED_FILE, PREVIEWS_DIR, MAX_CREATED, MAX_CREATED_BYTES, CREATE_TIMEOUT_MS, draftPath, openDraft, dropDraft, draftFiles, createdDir, createdFile, keepCreated, madeMention, createdBody, createdSentence, requestSentence, readCreated, saveCreated, saveAllCreated };
+module.exports = { CREATE_DIR, CREATED_DIR, SAVED_FILE, PREVIEWS_DIR, MAX_CREATED, MAX_CREATED_BYTES, draftPath, openDraft, dropDraft, draftFiles, createdDir, createdFile, keepCreated, madeMention, createdBody, createdSentence, requestSentence, readCreated, saveCreated, saveAllCreated };

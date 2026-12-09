@@ -8,6 +8,9 @@
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const { handoffRules } = require('../src/main/bart/handoff.cjs');
+const withPass = (prompt, agent) => `${prompt}\n\n${handoffRules(agent)}`; // every agent's instructions end with how to pass a line on (2026-12-05)
+
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
@@ -17,7 +20,7 @@ const { ensureHome } = require('../src/main/store/home.cjs');
 const projects = require('../src/main/store/projects.cjs');
 const { normalizeModels } = require('../src/main/bart/models.cjs');
 const { createBart, createFakeBart, CLAUDE_TOOLS, CREATE_TOOLS, CREATE_CODEX, createRules, AGENTS } = require('../src/main/bart/ask.cjs');
-const { CREATE_DIR, CREATE_TIMEOUT_MS, MAX_CREATED, SAVED_FILE, draftPath, openDraft, createdDir, createdFile, keepCreated, createdBody, createdSentence, requestSentence, readCreated, saveCreated, saveAllCreated } = require('../src/main/bart/create.cjs');
+const { CREATE_DIR, MAX_CREATED, SAVED_FILE, draftPath, openDraft, createdDir, createdFile, keepCreated, createdBody, createdSentence, requestSentence, readCreated, saveCreated, saveAllCreated } = require('../src/main/bart/create.cjs');
 const { CREATE_SYSTEM_PROMPT } = require('../src/main/bart/create-system-prompt.cjs');
 const { stripAgentReplies, OMITTED } = require('../src/main/bart/strip.cjs');
 const { createRunLog } = require('../src/main/bart/runlog.cjs');
@@ -94,7 +97,7 @@ const realBart = (models, run, extra = {}) => {
   return createBart({ readModels: () => models, environment: { PATH: '/usr/bin', SHELL: '/bin/zsh', HOME: homeDir }, runDirectory: path.join(homeDir, 'runs'), codexHome: path.join(homeDir, 'codex-home'), createCodexHome: path.join(homeDir, 'codex-home-create'), codexAuthFile: authFile, run, makeLine, ...extra });
 };
 
-test('Claude Code: Write and Edit on the draft folder alone (dontAsk refuses any other write), no Bash, the draft as cwd, 10 minutes', async () => {
+test('Claude Code: Write and Edit on the draft folder alone (dontAsk refuses any other write), no Bash, the draft as cwd, no time limit', async () => {
   const calls = [], added = [];
   const bart = realBart(DEFAULTS, cli(calls), { onAdded: (row) => added.push(row.id) });
   const out = await bart.ask(ctx, project.id, { askId: 'cc1', ref: ref(), workspaceId: workspace.id, text: 'make a chart of CHI submissions by year', agent: 'create' });
@@ -108,9 +111,8 @@ test('Claude Code: Write and Edit on the draft folder alone (dontAsk refuses any
   assert.equal(call.env.ENGELBART_BART_RULES, `${CLAUDE_TOOLS},Edit(/${call.cwd}/**),Write(/${call.cwd}/**)`, 'writes allowed under the draft alone, an absolute path written //…');
   assert.equal(createRules('/a/b'), `${CLAUDE_TOOLS},Edit(//a/b/**),Write(//a/b/**)`);
   for (let n = 0; call.env[`ENGELBART_BART_DIR${n}`]; n++) assert.ok(!call.env.ENGELBART_BART_RULES.includes(`(/${call.env[`ENGELBART_BART_DIR${n}`]}/**)`), 'the folders it reads (the data root holds the draft) get no write rule');
-  assert.equal(call.timeout, CREATE_TIMEOUT_MS);
-  assert.equal(CREATE_TIMEOUT_MS, 10 * 60_000);
-  assert.equal(call.prompt, CREATE_SYSTEM_PROMPT);
+  assert.equal(call.timeout, undefined, 'no time limit (2026-12-05): a 10-minute one ended a run that was writing its page');
+  assert.equal(call.prompt, withPass(CREATE_SYSTEM_PROMPT, 'create'));
   assert.deepEqual(out.meta.created, [{ name: 'chi-by-year.html', type: 'html', path: 'chi-by-year.html' }]);
   assert.equal(added.length, 1, 'saved into the library as the run ends (2026-10-15)');
   assert.ok((await readCreated(ctx, project.id, 'cc1', 'chi-by-year.html')).saved, 'its row reads Saved');
@@ -132,8 +134,8 @@ test('Codex: a workspace-write sandbox rooted at the draft folder, no other writ
   assert.deepEqual(CREATE_CODEX.slice(0, 5), ['sandbox_mode="workspace-write"', 'sandbox_workspace_write.writable_roots=[]', 'sandbox_workspace_write.exclude_slash_tmp=true', 'sandbox_workspace_write.exclude_tmpdir_env_var=true', 'sandbox_workspace_write.network_access=false']);
   assert.ok(!/read-only|--add-dir|danger/.test(call.command), 'the folders it reads stay read-only: none is added as writable');
   assert.equal(call.env.CODEX_HOME, path.join(homeDir, 'codex-home-create'));
-  assert.equal(fs.readFileSync(path.join(homeDir, 'codex-home-create', 'AGENTS.md'), 'utf8').trim(), CREATE_SYSTEM_PROMPT.trim());
-  assert.equal(call.timeout, CREATE_TIMEOUT_MS);
+  assert.equal(fs.readFileSync(path.join(homeDir, 'codex-home-create', 'AGENTS.md'), 'utf8').trim(), withPass(CREATE_SYSTEM_PROMPT, 'create').trim());
+  assert.equal(call.timeout, undefined);
   assert.deepEqual(out.meta.created.map((file) => file.name), ['chi-by-year.html']);
   assert.ok(!fs.existsSync(call.cwd));
   // An @chat line keeps its read-only sandbox.

@@ -1,6 +1,6 @@
 'use strict';
 
-const { contextBridge, ipcRenderer, webUtils } = require('electron');
+const { contextBridge, ipcRenderer, webUtils, webFrame } = require('electron');
 
 function subscribe(channel, callback) {
   if (typeof callback !== 'function') throw new TypeError('Listener must be a function');
@@ -39,7 +39,13 @@ ipcRenderer.on('window:focus', (_event, on) => { windowFocused = !!on; });
 contextBridge.exposeInMainWorld('engelbartWindow', Object.freeze({
   edgeResize: (phase, edge) => ipcRenderer.send('window:edge-resize', String(phase), edge == null ? null : String(edge)),
   // a Bart conversation's window dragged out of this one, following the pointer (main/bart-window-out.cjs)
-  moveBartWindow: (id, x, y) => ipcRenderer.send('bart-window:move', String(id), Number(x), Number(y)),
+  moveBartWindow: (id, x, y, h = null) => ipcRenderer.send('bart-window:move', String(id), Number(x), Number(y), h == null ? null : Number(h)),
+  // one of them closed by the person (⌘⇧W), not by the app going: its id (main/bart-window-out.cjs)
+  onBartWindowClosed: (callback) => {
+    const listener = (_event, id) => callback(String(id));
+    ipcRenderer.on('bart-window:closed', listener);
+    return () => ipcRenderer.removeListener('bart-window:closed', listener);
+  },
 }));
 
 // Experimental Terminal bridge, v1 — unchanged contract (see docs in that repo).
@@ -469,6 +475,13 @@ const engelbartAPI = Object.freeze({
   // Settings › Appearance (2026-11-17): { dark }, and a switch of it (true | false) → { dark }.
   appearance: invoke('appearance'),
   setAppearance: invoke('set-appearance'),
+  // Spellcheck (2026-12-07, model/spelling.js): the Mac's spellchecker, as this page's squiggles use it. Both answer at
+  // once (about a millisecond a word; guesses about five). A right-click on a flagged word picks a guess or learns it
+  // (main/index.cjs): { word, with } and { word }.
+  spellingMisspelled: (word) => { try { return webFrame.isWordMisspelled(String(word)); } catch { return false; } },
+  spellingGuesses: (word) => { try { return webFrame.getWordSuggestions(String(word)); } catch { return []; } },
+  onSpellingReplace: (callback) => subscribe('spelling:replace', callback),
+  onSpellingLearned: (callback) => subscribe('spelling:learned', callback),
   annotationSettings: invoke('annotation-settings'),
   setAnnotationStyle: invoke('set-annotation-style'),
   setSectionsHidden: invoke('set-sections-hidden'),

@@ -6,6 +6,9 @@
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const { handoffRules } = require('../src/main/bart/handoff.cjs');
+const withPass = (prompt, agent) => `${prompt}\n\n${handoffRules(agent)}`; // every agent's instructions end with how to pass a line on (2026-12-05)
+
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
@@ -188,7 +191,7 @@ test('ask with a run log: every context block, the system prompt, each step\'s i
 
   const record = log.get('m1');
   assert.deepEqual([record.agent, record.provider, record.projectName, record.workspaceName, record.question, record.status], ['bart', 'anthropic', 'Mapped', 'Agents', 'why?', 'done']);
-  assert.equal(record.system, BART_SYSTEM_PROMPT);
+  assert.equal(record.system, withPass(BART_SYSTEM_PROMPT, 'bart'));
   assert.match(record.context.head, /^<engelbart>\nproject: Mapped/);
   assert.match(record.context.contextJson, /^<context_json>/);
   assert.match(record.context.documents, /<workspace name="Agents">[\s\S]*A plan\./);
@@ -267,15 +270,15 @@ test('design: the router and the three agents, the calls between them, their too
   const { agents } = agentDesign({ dataRoot, models: CLAUDE });
   assert.deepEqual(agents.map((agent) => agent.agent), ['router', 'bart', 'brainstorm', 'discover', 'create', 'build', 'run step'], 'Bart, the classifier, first; Create built (2026-10-13)');
   assert.deepEqual(agents.slice(0, 5).map((agent) => agent.title), ['Bart (classifier)', 'Chat', 'Brainstorm', 'Discover', 'Create']);
-  // @create (2026-10-13): built, its prompt, tools, write rule, timeout and where its files go; @chat's models; it calls nothing.
+  // @create (2026-10-13): built, its prompt, tools, write rule and where its files go; @chat's models; it calls nothing.
   const create = agents[4];
   assert.equal(create.planned, undefined);
-  assert.deepEqual([create.prompt.custom, create.prompt.text], [false, CREATE_SYSTEM_PROMPT]);
+  assert.deepEqual([create.prompt.custom, create.prompt.text], [false, withPass(CREATE_SYSTEM_PROMPT, 'create')]);
   assert.equal(create.tools.anthropic.tools, CREATE_TOOLS);
   assert.ok(!/Bash/.test(create.tools.anthropic.tools), 'no Bash');
   assert.equal(create.tools.anthropic.allowedTools, `${CLAUDE_TOOLS},Edit(//<data root>/.create/<ask id>/**),Write(//<data root>/.create/<ask id>/**) --permission-mode dontAsk`);
   assert.deepEqual(create.tools.openai.overrides, ['-C /<data root>/.create/<ask id>', ...CREATE_CODEX, 'tools.web_search=true']);
-  assert.equal(create.timeout.step, 10 * 60_000);
+  assert.equal(create.timeout, undefined, 'no time limit (2026-12-05)');
   assert.match(create.reach, /draft folder alone.*A write anywhere else fails/);
   assert.match(create.keeps, /at most 5 .*20 MB.*assets\/md.*assets\/files\/<uuid>\/.*deleted/);
   assert.match(create.models.rule, /@chat's models and efforts/);
@@ -286,8 +289,8 @@ test('design: the router and the three agents, the calls between them, their too
   assert.deepEqual(router.models.providers.openai.steps.map((step) => `${step.name} ${step.effort}`), ['Luna low']);
   assert.deepEqual([router.tools.anthropic.tools, router.timeout.route, router.rules.length > 4, /You are Bart, the router/.test(router.prompt.text)], ['', 20_000, true, true]);
   assert.ok(router.inputs.some((input) => /never the library/.test(input)));
-  assert.deepEqual([bart.prompt.custom, bart.prompt.text], [false, BART_SYSTEM_PROMPT], 'a prompt file with nothing in it is not custom');
-  assert.deepEqual([brainstorm.prompt.custom, brainstorm.prompt.text], [true, 'Ask one question at a time.']);
+  assert.deepEqual([bart.prompt.custom, bart.prompt.text], [false, withPass(BART_SYSTEM_PROMPT, 'bart')], 'a prompt file with nothing in it is not custom');
+  assert.deepEqual([brainstorm.prompt.custom, brainstorm.prompt.text], [true, withPass('Ask one question at a time.', 'brainstorm')]);
   assert.notEqual(brainstorm.prompt.text, BRAINSTORM_SYSTEM_PROMPT);
   assert.deepEqual([bart.tools.anthropic.tools, brainstorm.tools.anthropic.tools, discover.tools.anthropic.allowedTools], [CLAUDE_TOOLS, BRAINSTORM_TOOLS, `${CLAUDE_TOOLS},${PAPER_TOOLS}`]);
   assert.deepEqual([bart.tools.openai.webSearch, brainstorm.tools.openai.webSearch, discover.tools.openai.papers, bart.tools.openai.papers], [true, false, true, false]);
@@ -295,7 +298,7 @@ test('design: the router and the three agents, the calls between them, their too
   assert.deepEqual(bart.models.providers.anthropic.steps.map((step) => `${step.name} ${step.effort}`), ['Sonnet high', 'Opus high', 'Fable xhigh']);
   assert.equal(brainstorm.models.providers.anthropic.steps.length, 1);
   assert.deepEqual(Object.keys(discover.models.providers.openai.modes), ['quick', 'standard', 'deep']);
-  assert.deepEqual([bart.timeout.step, discover.timeout.deep], [15 * 60_000, 45 * 60_000]);
+  assert.deepEqual([bart.timeout, discover.timeout], [undefined, undefined], 'no time limit on a run (2026-12-05)');
   assert.ok(brainstorm.context.blocks.some((block) => /other agents' replies as <reply agent="…">/.test(block.note)), '@brainstorm\'s documents carry other agents\' replies, labelled');
   assert.ok(bart.context.blocks.some((block) => /<stage>/.test(block.block)) && !brainstorm.context.blocks.some((block) => /<stage> \//.test(block.block)));
 });

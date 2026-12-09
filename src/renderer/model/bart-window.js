@@ -82,3 +82,92 @@ export function outBox(screen, grab, box) {
 }
 /** window.open's features for it. */
 export function outFeatures(box) { return `left=${box.x},top=${box.y},width=${box.w},height=${box.h}`; }
+
+/* Kept in the sidebar (2026-11-30, Hudson: "allow me to drag these windows into the sidebar. To essentially hide them, but
+ * then I can grab them very easily again ... if I drag them into the sidebar, a new section should appear that says
+ * Windows, and then I can drag each one there or drag it back out"). A window let go with the pointer over the sidebar,
+ * from the app or from the desktop, is kept there as a row of a Windows section; the row dragged off the sidebar is a
+ * window again under the pointer, and pressed, it is back where it was before it was dragged in. While a window is held
+ * over the sidebar it is drawn as its bar alone, so the section under it shows.
+ * Remembered (2026-11-30, Hudson: "ensures windows reopen when i run eng-dev"): every window, kept or open, in the app or
+ * on the desktop, per project in this machine's storage, with what finds its conversation again; at the next start (a
+ * reload, a restart) each opens again where it was, and the kept ones are rows again. Only closing one forgets it. */
+export const BAR_H = 38; // a window's bar (BartWindow.jsx), and all of it that shows while held over the sidebar
+export const WINDOWS_KEY = 'engelbart.keptWindows'; // { [project id]: [window] } (named when it held the kept ones alone)
+const WINDOWS_MOST = 40; // per project: past it, the ones furthest back go
+
+/** Whether `point` ({ x, y }) is inside `rect` (a DOMRect or { left, top, right, bottom }); a rect with no size holds nothing. */
+export function within(point, rect) {
+  if (!point || !rect || !(rect.right > rect.left) || !(rect.bottom > rect.top)) return false;
+  return point.x >= rect.left && point.x < rect.right && point.y >= rect.top && point.y < rect.bottom;
+}
+
+/**
+ * A point on the screen in the app window's own px: `frame` is the app window's { screenX, screenY, outerWidth,
+ * outerHeight, innerWidth, innerHeight } (its window object). What the frame adds around the page (none on the Mac, where
+ * the page fills the window under its inset title bar) is taken off: the sides share the width it adds, the top the rest.
+ */
+export function toAppPoint(screen, frame) {
+  const side = Math.max(0, (Number(frame.outerWidth) - Number(frame.innerWidth)) / 2) || 0;
+  const top = Math.max(0, Number(frame.outerHeight) - Number(frame.innerHeight) - side) || 0;
+  return { x: Math.round(screen.x - Number(frame.screenX) - side), y: Math.round(screen.y - Number(frame.screenY) - top) };
+}
+
+/** Where a window pulled off the sidebar at `point` goes (app px): its bar under the pointer, held where a bar is. */
+export function pulledBox(box, point, view) {
+  const w = Math.round(Math.max(WINDOW_MIN.w, box.w)), h = Math.round(Math.max(WINDOW_MIN.h, box.h));
+  return placeWindow({ x: point.x - Math.min(60, Math.round(w / 2)), y: point.y - Math.round(BAR_H / 2), w, h }, view);
+}
+
+const isBox = (box) => !!box && ['x', 'y', 'w', 'h'].every((k) => Number.isFinite(box[k]));
+const cleanBox = (box) => ({ x: Math.round(box.x), y: Math.round(box.y), w: Math.round(box.w), h: Math.round(box.h) });
+
+/**
+ * A window as it is remembered: what finds its conversation, its name, where it is in the app (`box`), on the desktop
+ * (`out`, when it is a window of its own), and, kept in the sidebar, since when and where it goes back to (`kept`).
+ */
+export function windowEntry(win) {
+  return {
+    id: win.id,
+    docKey: win.docKey,
+    found: { anchor: win.found.anchor, nth: win.found.nth },
+    at: Number.isFinite(win.at) ? win.at : -1,
+    title: String(win.title || 'Chat').slice(0, 200),
+    box: cleanBox(win.box),
+    out: !win.kept && isBox(win.out) ? cleanBox(win.out) : null,
+    kept: win.kept && Number.isFinite(win.kept.at) ? { at: win.kept.at, out: isBox(win.kept.out) ? cleanBox(win.kept.out) : null } : null,
+  };
+}
+
+/** A project's windows read back from storage (`all`, the whole stored object): what does not read as one is left out. */
+export function readWindows(all, projectId) {
+  const list = all && typeof all === 'object' && Array.isArray(all[projectId]) ? all[projectId] : [];
+  const seen = new Set();
+  return list.filter((one) => one && typeof one.id === 'string' && /^[a-z0-9]{1,40}$/.test(one.id) && !seen.has(one.id) && seen.add(one.id)
+    && typeof one.docKey === 'string' && !!refOfKey(one.docKey)
+    && one.found && typeof one.found.anchor === 'string' && Number.isInteger(one.found.nth) && one.found.nth >= 0
+    && isBox(one.box) && (one.kept == null || (typeof one.kept === 'object' && Number.isFinite(one.kept.at))))
+    .slice(-WINDOWS_MOST)
+    .map(windowEntry);
+}
+
+/** `all` with this project's windows set to `list` (as they are drawn: what is only drawn, a drag going on, is not kept). */
+export function writeWindows(all, projectId, list) {
+  const kept = list.slice(-WINDOWS_MOST).map(windowEntry);
+  const next = { ...(all && typeof all === 'object' && !Array.isArray(all) ? all : {}) };
+  if (kept.length) next[projectId] = kept; else delete next[projectId];
+  return next;
+}
+
+/** What a document's key (Workspace.jsx docOf) reads it by: a workspace's, a note's, the project page's, an archived version's. */
+export function refOfKey(key) {
+  const s = String(key || '');
+  if (s === 'project') return { kind: 'project' };
+  let m = /^ws:([^:\s]+)$/.exec(s);
+  if (m) return { kind: 'workspace', workspaceId: m[1] };
+  m = /^note:([^:\s]+)$/.exec(s);
+  if (m) return { kind: 'note', id: m[1] };
+  m = /^archive:([^:\s]+):(.+)$/.exec(s);
+  if (m) return { kind: 'archive', workspaceId: m[1], file: m[2] };
+  return null;
+}

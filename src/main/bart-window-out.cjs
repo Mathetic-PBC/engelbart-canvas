@@ -27,6 +27,9 @@ function bartWindowOptions({ dark = false } = {}) {
     minimizable: false,
     maximizable: false,
     fullscreenable: false,
+    // its bar is moved by the page (renderer BartWindow.jsx), so the press that starts a drag must reach the page even
+    // while another app is in front (macOS otherwise spends it on bringing the window forward)
+    acceptFirstMouse: true,
     hasShadow: true,
     minWidth: MIN.width,
     minHeight: MIN.height,
@@ -37,16 +40,26 @@ function bartWindowOptions({ dark = false } = {}) {
 
 /**
  * `child` the window made, `opener` the app window's webContents. `openLink(url)` where a link it would open in a new
- * window, or follow in place, goes (as the app window's own would). `headless`: put nothing on the desktop.
+ * window, or follow in place, goes (as the app window's own would). `headless`: put nothing on the desktop. `quitting()`:
+ * whether the app is closing its windows to quit.
+ * Closed by the person (⌘⇧W), the page is told (bart-window:closed), and forgets it. Closed by the app going (the page
+ * reloaded or gone, the app quitting) it is not told: the page remembers its windows and opens them again at the next
+ * start (2026-11-30, Hudson: "ensures windows reopen when i run eng-dev"); a close the page asked for it knows already.
  */
-function attachBartWindow(child, opener, { name = '', openLink = () => {}, headless = false } = {}) {
-  const key = `${opener.id} ${String(name).slice(PREFIX.length)}`;
+function attachBartWindow(child, opener, { name = '', openLink = () => {}, headless = false, quitting = () => false } = {}) {
+  const id = String(name).slice(PREFIX.length);
+  const key = `${opener.id} ${id}`;
   open.set(key, child);
   child.setAlwaysOnTop(true, 'floating');
   child.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true, skipTransformProcessType: true });
   child.webContents.setWindowOpenHandler(({ url }) => { openLink(url); return { action: 'deny' }; });
   child.webContents.on('will-navigate', (event, url) => { event.preventDefault(); openLink(event.url || url); });
-  const shut = () => { if (!child.isDestroyed()) child.close(); };
+  let byApp = false;
+  const shut = () => { byApp = true; if (!child.isDestroyed()) child.close(); };
+  child.on('close', () => {
+    if (byApp || quitting() || opener.isDestroyed()) return;
+    try { opener.send('bart-window:closed', id); } catch { /* the page is going */ }
+  });
   const reloading = (details, _url, inPlace, mainFrame) => {
     const main = details && typeof details.isMainFrame === 'boolean' ? details.isMainFrame : mainFrame;
     const same = details && typeof details.isSameDocument === 'boolean' ? details.isSameDocument : inPlace;
@@ -66,13 +79,21 @@ function attachBartWindow(child, opener, { name = '', openLink = () => {}, headl
 }
 
 /**
- * While it is dragged out its window follows the pointer (`x`, `y`: where its top left goes on the screen), set here:
- * a page's own window.moveTo is held to the screen it is on, and a window dragged out may go to another.
+ * While it is dragged its window follows the pointer (`x`, `y`: where its top left goes on the screen), set here: a
+ * page's own window.moveTo is held to the screen it is on, and a window dragged out may go to another. `h` (when given):
+ * its height too, its width kept. Held over the app's sidebar it is its bar alone (2026-11-30, the Windows section), below
+ * the least height it may be sized to, which holds again once it is whole.
  */
-function moveBartWindow(opener, id, x, y) {
+const BAR_LEAST = 24;
+function moveBartWindow(opener, id, x, y, h = null) {
   const child = open.get(`${opener.id} ${String(id)}`);
   if (!child || child.isDestroyed() || !Number.isFinite(x) || !Number.isFinite(y) || Math.abs(x) > 1e5 || Math.abs(y) > 1e5) return false;
-  child.setPosition(Math.round(x), Math.round(y));
+  if (h == null || !Number.isFinite(h) || h <= 0 || h > 1e5) { child.setPosition(Math.round(x), Math.round(y)); return true; }
+  const height = Math.max(BAR_LEAST, Math.round(h));
+  const [width] = child.getSize();
+  if (height < MIN.height) child.setMinimumSize(MIN.width, height);
+  child.setBounds({ x: Math.round(x), y: Math.round(y), width, height });
+  if (height >= MIN.height) child.setMinimumSize(MIN.width, MIN.height);
   return true;
 }
 

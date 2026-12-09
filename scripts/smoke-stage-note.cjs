@@ -116,6 +116,46 @@ app.whenReady().then(async () => {
     assert.equal(after.filter((r) => !(r.tags || []).includes('note') && !before.some((b) => b.id === r.id)).length, 1, 'and the page is in the library once');
     console.log('PASS pressed again it opens the note it made, and makes no other');
 
+    /* ------------------------------------------------ a page @create made (2026-12-05: "a new note for that HTML") */
+    // Kept where a run keeps its files (<project>/.created/<run>/), not in the library yet: the Stage's Save reads Save.
+    // The note button saves it (its row named after the file), makes a note named as the Stage names the page (its
+    // <title>) that starts with the row's mention, and opens it; pressed again, now that it reads ✓ Saved, the same note.
+    const MADE_TITLE = 'If I had 10x the agency: a second pass';
+    const madeFile = path.join(made.project.dir, '.created', 'smoke-made-1', 'agency-second-pass.html');
+    fs.mkdirSync(path.dirname(madeFile), { recursive: true });
+    fs.writeFileSync(madeFile, ESSAY.replace(/Augmenting Human Intellect/g, MADE_TITLE));
+    await press(wc, '[data-doc-tab="ws"]').catch(() => {});
+    await press(wc, '[data-stage] input[aria-label="Open on stage"]');
+    await js(wc, 'document.querySelector(\'[data-stage] input[aria-label="Open on stage"]\').select()');
+    await typeKeys(wc, madeFile);
+    await key(wc, 'Enter', { ch: '\r' });
+    const madeUrl = pathToFileURL(madeFile).href;
+    await until(() => webContents.getAllWebContents().find((w) => !w.isDestroyed() && w.getURL() === madeUrl && !w.isLoading()), 'the made page loaded');
+    await until(async () => (await js(wc, '(document.querySelector("[data-page-save]")||{dataset:{}}).dataset.pageSave||null')) === 'made', 'Save reads Save, as for a file @create made');
+    await until(() => spot(wc, '[data-stage-note]'), 'the note button on a made page');
+    const beforeMade = await libraryNow();
+    await press(wc, '[data-stage-note]');
+    const madeKept = await until(async () => { const rows = await libraryNow(); const page = rows.find((r) => !beforeMade.some((b) => b.id === r.id) && !(r.tags || []).includes('note')); const note = rows.find((r) => !beforeMade.some((b) => b.id === r.id) && (r.tags || []).includes('note')); return page && note ? { page, note } : null; }, 'the made page saved and a note made');
+    assert.equal(madeKept.page.name, 'agency-second-pass', 'the made page is in the library under its file\'s name, as its Save keeps it');
+    assert.equal(madeKept.note.name, MADE_TITLE.replace(':', ''), 'the note is named as the Stage names the page (as a file name: every note\'s name loses a colon, sanitizeName)');
+    const madeText = await until(async () => (await api(`readDoc(${JSON.stringify(pid)}, ${JSON.stringify({ kind: 'note', id: madeKept.note.id })})`)) || null, 'the made note\'s text');
+    assert.equal(madeText, `@[agency-second-pass](lib:${madeKept.page.id})\n`, 'its first line is the saved row\'s mention');
+    assert.deepEqual(JSON.parse(fs.readFileSync(path.join(path.dirname(madeFile), '.engelbart-saved.json'), 'utf8')), { 'agency-second-pass.html': madeKept.page.id }, 'the run\'s saved list holds it');
+    await until(() => js(wc, `!!document.querySelector('[data-doc-tab=${JSON.stringify(madeKept.note.id)}]')`), 'the made note\'s tab');
+    await until(async () => (await js(wc, '(document.querySelector("[data-page-save]")||{dataset:{}}).dataset.pageSave||null')) === 'made-saved', 'Save reads ✓ Saved');
+    await shot(win, '01b-made-note');
+    console.log('PASS on a page @create made, the note button saves it, makes a note named after the page that starts with its mention, and opens it');
+    await press(wc, '[data-doc-tab="ws"]').catch(() => {});
+    await pause(300);
+    await until(() => spot(wc, '[data-stage-note]'), 'the note button once the made page is saved');
+    await press(wc, '[data-stage-note]');
+    await pause(1500);
+    const afterMade = await libraryNow();
+    assert.equal(afterMade.filter((r) => (r.tags || []).includes('note') && !beforeMade.some((b) => b.id === r.id)).length, 1, 'no second note for the made page');
+    assert.equal(afterMade.filter((r) => !(r.tags || []).includes('note') && !beforeMade.some((b) => b.id === r.id)).length, 1, 'and it is in the library once');
+    assert.equal(await js(wc, `(document.querySelector('[data-doc-tab][data-on="1"]')||{dataset:{}}).dataset.docTab||null`), madeKept.note.id, 'the note it made is in front again');
+    console.log('PASS pressed again on the saved made page it opens that note, and makes no other');
+
     /* ------------------------------------------------ Import sign-ins is in Settings */
     await js(wc, 'window.dispatchEvent(new CustomEvent("engelbart:open-settings", { detail: { page: null } }))');
     await until(() => spot(wc, '[data-settings-page="import-signins"]'), 'Import sign-ins in the settings window\'s column');

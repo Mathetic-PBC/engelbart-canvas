@@ -20,6 +20,7 @@ const { splitTarget, citeHref } = require('../../shared/passage-link.cjs');
 const { matchPassage, foldPassage } = require('../../shared/passage-text.cjs');
 const { addressKey } = require('../../shared/address-key.cjs');
 const { openedKey } = require('./source-text.cjs');
+const { isHeld } = require('./day-record.cjs');
 
 const LINK_RE = /\[([^\]\n]+)\]\(([^)\s]+)\)/g;
 // A citation whose words were left with a space or a parenthesis in them, which LINK_RE stops at: the link runs to the
@@ -46,10 +47,14 @@ const ANSWER_LINE_RE = /^bart[+?]?> ?/;
 
 const within = (file, dir) => { const rel = path.relative(dir, file); return !!rel && !rel.startsWith('..') && !path.isAbsolute(rel); };
 
-/** A file Chat must not cite: MEMORY.md, the catalogs and summaries under a `.context` folder. → a reason, or ''. */
+/**
+ * A file Chat must not cite: MEMORY.md, the catalogs and summaries under a `.context` folder, and what a recorder's
+ * importer keeps out of Engelbart (2026-12-05, ./day-record.cjs: a transcript in `.omi-import`). → a reason, or ''.
+ */
 function notCitable(file) {
   const base = path.basename(file);
   if (/^memory\.md$/i.test(base)) return 'memory';
+  if (isHeld(file)) return 'held';
   if (file.split(path.sep).includes('.context') || /^catalog\.json$/i.test(base)) return 'catalog';
   return '';
 }
@@ -90,7 +95,9 @@ function resolveSource(address, { library, projectDir, workspaces, dataRoot }) {
   }
   const row = (library || []).find((r) => r.path && path.resolve(r.path) === file && r.type !== 'folder');
   if (row) return { kind: 'row', row, file, name: row.name };
-  const folder = (library || []).find((r) => r.type === 'folder' && r.path && within(file, path.resolve(r.path)));
+  // A folder's row keeps its place as `folder_path` (../store/library.cjs); until 2026-12-05 only `path` was read here,
+  // which a folder added in the app never has, so no file inside a library folder was ever citable.
+  const folder = (library || []).find((r) => r.type === 'folder' && (r.folder_path || r.path) && within(file, path.resolve(r.folder_path || r.path)));
   if (folder) return { kind: 'folder-file', row: folder, file, name: path.basename(file) };
   if (dataRoot && within(file, dataRoot) && /\.md$/i.test(file) && !within(file, projectDir || '\0')) return { reason: 'other-project' };
   return { reason: 'unresolved' };
@@ -132,13 +139,24 @@ function speakerAt(text, at) {
 }
 const isImportedChat = (text) => text.split('\n').some((line) => SPEAKER_RE.test(line) && !line.startsWith('**You:**'));
 
+// A voice recording's transcript (2026-12-05, ./day-record.cjs), as the Omi importer writes it: a header that says when
+// it started ("- Started: 2026-12-05 11:15:57 -08:00"), then a paragraph per turn, "**Speaker** (HH:MM:SS) words".
+const STARTED_RE = /^- Started: (\d{4}-\d{2}-\d{2})\b/m;
+const TURN_RE = /^\*\*([^*\n]{1,60})\*\* \(\d{1,2}:\d{2}:\d{2}\)\s/;
+const isRecording = (text) => STARTED_RE.test(text.slice(0, 600)) && text.split('\n').some((line) => TURN_RE.test(line));
+/** In a recording's transcript, who the turn at `at` is given to: a name, or '' for a voice nobody named ("Unknown"). */
+function voiceAt(text, at) {
+  const m = lineAt(text, at).match(TURN_RE), name = m ? m[1].trim() : '';
+  return /^unknown$/i.test(name) ? '' : name;
+}
+
 // When the cited words were written, as far as their source says (2026-10-21, David: "You · {date}"), → a Date or null:
-// an imported chat's date from its header line, the day a workspace was started (its lines are not dated one by one),
-// the day a library item was added, a library folder's file's own date.
+// an imported chat's date from its header line, a recording's from when it started, the day a workspace was started
+// (its lines are not dated one by one), the day a library item was added, a library folder's file's own date.
 const CHAT_DATE_RE = /^\*[^*\n]*?·\s*(\d{4}-\d{2}-\d{2})\b/m;
 function sourceDate(found, source) {
   const valid = (value) => { const date = value ? new Date(value) : null; return date && !Number.isNaN(date.getTime()) ? date : null; };
-  const header = String(source || '').slice(0, 400).match(CHAT_DATE_RE);
+  const header = String(source || '').slice(0, 400).match(CHAT_DATE_RE) || String(source || '').slice(0, 600).match(STARTED_RE);
   if (header) return valid(`${header[1]}T12:00:00`);
   if (found.kind === 'workspace') { try { return valid(JSON.parse(fs.readFileSync(path.join(path.dirname(found.file), 'meta.json'), 'utf8')).created); } catch { return null; } }
   if (found.kind === 'row' && found.row.created) return valid(found.row.created);
@@ -176,9 +194,9 @@ function defaultReadInk(dataRoot, row) {
 const dayLabel = (date, today = new Date()) => (date ? date.toLocaleDateString('en-US', { month: 'short', day: 'numeric', ...(date.getFullYear() !== today.getFullYear() ? { year: 'numeric' } : {}) }) : '');
 // Who said words cited as someone else's, where the source says: an answer line is Chat's, an imported chat's turn its
 // speaker's. Elsewhere (a meeting's notes, a colleague's) the name the citation gave, when it gave a short one.
-function otherOf(source, at, { workspaceDoc, chat }, label) {
+function otherOf(source, at, { workspaceDoc, chat, recording = false }, label) {
   if (workspaceDoc && ANSWER_LINE_RE.test(lineAt(source, at))) return 'Chat';
-  const speaker = chat ? speakerAt(source, at) : '';
+  const speaker = chat ? speakerAt(source, at) : recording ? voiceAt(source, at) : '';
   if (speaker && speaker !== 'You') return speaker;
   const named = String(label).split(' · ')[0].trim();
   return String(label).includes(' · ') && named && named.length <= 24 && !/^you$/i.test(named) ? named : 'Someone';
@@ -202,7 +220,7 @@ const threadText = (thread) => (thread || []).map((turn) => [turn && turn.questi
  * Checks each citation of `body` (Chat's answer, as replyBody gave it) → { body, kept, dropped }. `body` has every
  * citation that could not be confirmed taken out and every `you` that is someone else's made `other`; `kept`: [{ label,
  * address, source, find, cite, counter, relabeled }]; `dropped`: [{ label, address, reason }], `reason` one of
- * 'malformed', 'unresolved', 'memory', 'catalog', 'other-project', 'no-text', 'not-found', 'current-thread'.
+ * 'malformed', 'unresolved', 'memory', 'catalog', 'held', 'other-project', 'no-text', 'not-found', 'current-thread'.
  * `library`: the library's rows. `projectDir` and `workspaces` (each with its `dir`) are found from `dataRoot` and
  * `projectId` when not given. `currentThread`: [{ question, answer }], the exchange being answered, last question
  * included. `readText(file)`: a source file's text (defaultReadText). `readRowText(row)`: the text kept for a library
@@ -311,7 +329,8 @@ async function checkCitations(body, { library = [], dataRoot = null, projectId =
     const address = found.row && found.row.url && /^https?:\/\//i.test(target.address) ? found.row.url : found.file;
     // Whose words and when is the code's to say, not the model's: "You · Oct 12", "Chat · Oct 12", "ChatGPT · Sep 2". A
     // paper's or page's label is the model's (its short title and page).
-    const by = cite === 'you' ? 'You' : cite === 'other' ? who || otherOf(source, hits[0].start, { workspaceDoc, chat: !workspaceDoc && markdown && isImportedChat(source) }, label) : '';
+    // In a recording's transcript the speaker is the transcript's to name ("Voice 12"), whatever the label said.
+    const by = cite === 'you' ? 'You' : cite === 'other' ? who || otherOf(source, hits[0].start, { workspaceDoc, chat: !workspaceDoc && markdown && isImportedChat(source), recording: !workspaceDoc && markdown && isRecording(source) }, label) : '';
     const shown = by ? [by, dayLabel(sourceDate(found, source), today)].filter(Boolean).join(' · ') : label;
     kept.push({ label: shown, address, source: found.name || path.basename(found.file || ''), find: target.find, cite, counter: !!target.counter, relabeled: !!who });
     // written again when its label or words changed, or when a space or parenthesis in it would end the link early
