@@ -34,7 +34,7 @@ const { createSnapshotter } = require('./bart/created-preview.cjs');
 const { createNameChat, createFakeNameChat } = require('./bart/name-chat.cjs');
 const { rememberChoice } = require('./bart/choices.cjs');
 const { modelsInForce, createModelSettings } = require('./bart/settings.cjs');
-const { resolveShell } = require('./terminal/launch.cjs');
+const { resolveShell, findGitBash, GIT_BASH_MISSING, GIT_FOR_WINDOWS_URL } = require('./terminal/launch.cjs');
 const home = require('./store/home.cjs');
 const library = require('./store/library.cjs');
 const appearanceStore = require('./store/appearance.cjs'); // whether the app is dark (2026-11-17)
@@ -55,6 +55,7 @@ const { stagePartition, createBrowserViews, registerBrowserIpc, cleanUserAgent }
 const { execFile } = require('node:child_process');
 const { createCookieImport, keychainRunner, bundleOf } = require('./browser/import-cookies.cjs');
 const { createInstalledApps } = require('./browser/installed-apps.cjs');
+const { createLinuxInstalledApps } = require('./connect/linux-apps.cjs');
 const { createGithub } = require('./github/connection.cjs');
 const { macOrgs } = require('./github/orgs.cjs');
 const { localRepos } = require('./connect/scan.cjs');
@@ -1069,7 +1070,10 @@ if (!hasSingleInstanceLock) {
     // looked for in /Applications first, else Spotlight asked in the background and its answer kept, never synchronously
     // (./browser/installed-apps.cjs). ENGELBART_INSTALLED_BROWSERS (bundle ids, comma-separated) stands in for it in
     // scripted runs, so they never depend on this Mac's apps.
-    const installedApps = createInstalledApps({
+    // On Linux (2026-10-18) there is no /Applications or Spotlight: a browser is installed when it has a .desktop entry
+    // (./connect/linux-apps.cjs). Before, the missing mdfind counted every browser as installed, Safari's and Arc's too.
+    const installedApps = (process.platform === 'linux' ? createLinuxInstalledApps : createInstalledApps)({
+      ...(process.platform === 'linux' ? { homeDir } : {}),
       override: process.env.ENGELBART_INSTALLED_BROWSERS != null ? process.env.ENGELBART_INSTALLED_BROWSERS.split(',').map((id) => id.trim()).filter(Boolean) : null,
     });
     const browserInstalled = (bundle) => installedApps.has(bundle);
@@ -1819,6 +1823,13 @@ if (!hasSingleInstanceLock) {
       } catch (error) {
         console.warn(`[engelbart] terminals not restored: ${error.message}`);
       }
+    }
+    // Windows without Git for Windows, whose bash runs agents, Builds and sign-ins (terminal/launch.cjs): said once,
+    // with where to get it; everything else works.
+    if (process.platform === 'win32' && process.env.ENGELBART_HEADLESS !== '1' && !findGitBash(process.env)) {
+      const ctx = focusedWindow();
+      const options = { type: 'warning', message: 'Git for Windows is not installed', detail: GIT_BASH_MISSING, buttons: ['Get Git for Windows', 'Later'], defaultId: 0, cancelId: 1 };
+      void (ctx ? dialog.showMessageBox(ctx.win, options) : dialog.showMessageBox(options)).then(({ response }) => { if (response === 0) void electronShell.openExternal(GIT_FOR_WINDOWS_URL); });
     }
   }).catch((error) => {
     dialog.showErrorBox('Engelbart failed to start', error.message);

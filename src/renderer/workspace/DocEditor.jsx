@@ -89,6 +89,7 @@ import { isNote, kindKey } from '../model/kind.js';
 import { matchPassage } from '../../shared/passage-text.cjs';
 import { AGENTS_PATH } from '../ui/SidebarIcons.jsx';
 import { waveText, keepWaves } from '../ui/wave.js';
+import { keyLabels } from '../ui/keys.js';
 
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
 
@@ -2418,7 +2419,7 @@ export default class DocEditor extends React.Component {
     // on the page's clock by keepWaves) and its pointer in grey, not the link's blue; no spinner, and no time until it is done
     // (2026-10-17, David: the blue title and spinner went).
     const running = !!at.running;
-    const link = row + `<span class="bart-link" data-act="foldthread" data-row="${i}"${running ? ' data-thread-running="1" aria-busy="true"' : ''} role="button" tabindex="0" aria-label="${esc(`Expand ${shown}`)}" aria-expanded="false" title="⌥-click to rename" style="flex:0 1 auto;display:inline-flex;align-items:center;gap:8px;min-width:0">`
+    const link = row + `<span class="bart-link" data-act="foldthread" data-row="${i}"${running ? ' data-thread-running="1" aria-busy="true"' : ''} role="button" tabindex="0" aria-label="${esc(`Expand ${shown}`)}" aria-expanded="false" title="${keyLabels().alt}-click to rename" style="flex:0 1 auto;display:inline-flex;align-items:center;gap:8px;min-width:0">`
       + `<span style="flex:none;display:inline-flex${running ? ';color:#8f8f8f' : ''}">${ICON.pointer}</span>`
       + `<span class="bart-thread-name${running ? ' eb-wave' : ''}" style="min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(shown)}</span>`
       + '</span>'

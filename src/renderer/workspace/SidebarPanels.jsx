@@ -24,6 +24,7 @@ import { useAddRun } from './useAddRun.js';
 import GithubPane from './GithubPane.jsx';
 import { ItemPeek } from '../screens/Home.jsx';
 import * as I from '../ui/SidebarIcons.jsx';
+import { keyLabels } from '../ui/keys.js';
 
 const EASE = 'cubic-bezier(.25,.1,.25,1)';
 export const text = (size, color = '#171717', weight = 400) => ({ font: `${weight} ${size}px/1.4 var(--font-sans)`, color });
@@ -1022,7 +1023,7 @@ export function ShortcutsDialog({ roots, railHidden = false, onNext, onGo, onTog
           </>
         )}
         <div style={{ height: 10 }} />
-        <button type="button" className="hov-wash" onClick={() => { onClose(); onToggleRail(); }} style={row}><span>{railHidden ? 'Show' : 'Hide'} sidebar</span><span className="sb-shortcut" style={{ marginLeft: 'auto' }}>⌘\</span></button>
+        <button type="button" className="hov-wash" onClick={() => { onClose(); onToggleRail(); }} style={row}><span>{railHidden ? 'Show' : 'Hide'} sidebar</span><span className="sb-shortcut" style={{ marginLeft: 'auto' }}>{`${keyLabels().mod}\\`}</span></button>
       </div>
     </Centered>
   );

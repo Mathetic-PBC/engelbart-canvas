@@ -33,7 +33,7 @@ const { importToolLabel, writeImportConfig, claudeServers, claudeToolsFor } = re
 const { hostAllowed, hostsFor, fileNameOf } = require('../src/main/connect/browser.cjs');
 const { listWebChats, readWebChat, CHATGPT_LIST, CHATGPT_ONE, CLAUDE_LIST, CLAUDE_ONE } = require('../src/main/connect/web-chats.cjs');
 const { createAppleNotes, noteMarkdown } = require('../src/main/connect/apple-notes.cjs');
-const { cursorChats, cursorTranscript } = require('../src/main/connect/cursor.cjs');
+const { cursorChats, cursorTranscript, cursorDb } = require('../src/main/connect/cursor.cjs');
 const { createConnectors } = require('../src/main/connect/connectors.cjs');
 const memory = require('../src/main/connect/memory.cjs');
 const { SKILLS, skillOf, skillsFor } = require('../src/main/connect/skills.cjs');
@@ -76,7 +76,7 @@ test('a folder at a glance: notes per top folder, the daily-notes folder from Ob
   assert.equal(overview.images, 1);
   assert.equal(overview.dailyFolder, 'Journal');
   assert.deepEqual(overview.folders.map((entry) => [entry.name, entry.notes, entry.dated]), [['Journal', 3, 1], ['Research', 2, 0], ['Personal', 1, 0], ['attachments', 0, 0]]);
-  const files = readers.noteFiles(vault, { exclude: ['Journal', 'Personal'] }).map((file) => path.relative(vault, file)).sort();
+  const files = readers.noteFiles(vault, { exclude: ['Journal', 'Personal'] }).map((file) => path.relative(vault, file).split(path.sep).join('/')).sort();
   assert.deepEqual(files, ['Research/Idea.md', 'Research/Other note.md']);
   assert.deepEqual(readers.noteFiles(vault, { include: ['Personal'] }).map((file) => path.basename(file)), ['Secret.md']);
   assert.deepEqual(readers.linksIn(vault).map((link) => [link.url, link.count, link.notes]), [['https://example.org/paper', 1, ['Idea']]]);
@@ -84,11 +84,12 @@ test('a folder at a glance: notes per top folder, the daily-notes folder from Ob
 
 test('detect: Obsidian\'s vaults from obsidian.json, apps installed or signed in to count as found, Apple Notes only once ticked', () => {
   write('Library/Application Support/obsidian/obsidian.json', JSON.stringify({ vaults: { a: { path: vault, ts: 1759900000000, open: true }, b: { path: path.join(homeDir, 'gone') } } }));
-  assert.deepEqual(readers.obsidianVaults(homeDir).map((entry) => [entry.name, entry.shown, entry.open]), [['Vault', '~/Vault', true]]);
+  // A Mac's layout (obsidian.json and .app bundles), so the Mac's (2026-10-18: Linux reads its own places).
+  assert.deepEqual(readers.obsidianVaults(homeDir, 'darwin').map((entry) => [entry.name, entry.shown, entry.open]), [['Vault', '~/Vault', true]]);
   const apps = path.join(homeDir, 'Apps');
   fs.mkdirSync(path.join(apps, 'Granola.app'), { recursive: true });
   fs.mkdirSync(path.join(apps, 'Perplexity.app'), { recursive: true });
-  const found = detect({ homeDir, applications: [apps], signedIn: ['ChatGPT'] }).apps;
+  const found = detect({ homeDir, applications: [apps], signedIn: ['ChatGPT'], platform: 'darwin' }).apps;
   assert.equal(found.Obsidian.found, true);
   assert.equal(found['Claude Code'].found, false);
   assert.deepEqual([found.Granola.found, found.Granola.where], [true, 'on this Mac']);
@@ -216,7 +217,7 @@ test('a Chromium browser: bookmarks, and its history by site from a copy of the 
     INSERT INTO urls(url,title,visit_count,last_visit_time) VALUES ('https://distill.pub/a','A',5,${recent}),('https://distill.pub/b','B',3,${recent}),('https://mail.google.com/','Mail',90,${recent}),('https://old.example/','Old',50,1);`]);
   const sites = await readers.browserHistory(dir, { days: 30, exclude: ['mail.google.com'] });
   assert.deepEqual(sites.map((site) => [site.host, site.visits, site.pages]), [['distill.pub', 8, 2]]);
-  assert.equal(readers.browserProfiles(homeDir)[0].browser, 'Chrome');
+  assert.equal(readers.browserProfiles(homeDir, 'darwin')[0].browser, 'Chrome', 'Chrome\'s folder on a Mac');
 });
 
 test('a Markdown file as a note: Obsidian links become mentions, pictures are set aside and saved into the project', async () => {
@@ -225,7 +226,7 @@ test('a Markdown file as a note: Obsidian links become mentions, pictures are se
   const { body, images } = notes.convertMarkdown(fs.readFileSync(source, 'utf8'), { sourcePath: source, root: vault, index });
   assert.match(body, /builds on @\[Other note\] and @\[Third\]\./);
   assert.equal(images.length, 2, 'the embed found by name in the vault, the link by its relative path');
-  assert.deepEqual(images.map((image) => path.relative(vault, image.file)), ['attachments/pic.png', 'attachments/pic.png']);
+  assert.deepEqual(images.map((image) => path.relative(vault, image.file).split(path.sep).join('/')), ['attachments/pic.png', 'attachments/pic.png']);
   assert.match(body, /!\[pic\]\(engelbart-image:0\)/);
   assert.match(body, /!\[alt\]\(engelbart-image:1\)/);
   assert.match(notes.convertMarkdown('![[Idea]] and [x](Plan%20abcdef0123456789abcdef0123456789.md)').body, /^@\[Idea\] and @\[Plan\]$/);
@@ -530,7 +531,7 @@ test('Apple Notes through macOS Automation: folders, notes, a note\'s HTML as Ma
 test('Cursor\'s chats, read from its database in place', (t) => {
   let DatabaseSync;
   try { ({ DatabaseSync } = require('node:sqlite')); } catch { t.skip('no node:sqlite'); return; }
-  const file = path.join(homeDir, 'Library', 'Application Support', 'Cursor', 'User', 'globalStorage', 'state.vscdb');
+  const file = cursorDb(homeDir); // where this platform's Cursor keeps it (a Mac's: ~/Library/Application Support/Cursor/…)
   fs.mkdirSync(path.dirname(file), { recursive: true });
   const fixture = new DatabaseSync(file);
   fixture.exec('CREATE TABLE cursorDiskKV (key TEXT UNIQUE ON CONFLICT REPLACE, value BLOB)');
@@ -647,7 +648,7 @@ function fakeConnect({ home = homeDir, delayMs = 5, agents = null, ask = false, 
   const snapshots = [];
   // recoverWaitsMs: a sign-in brought back (recover) is copied again once, at once, before its card.
   const deps = { recoverWaitsMs: [0], ...(ask ? {} : { allowed: true }), ...(rest.deps || {}) };
-  const connect = createConnect({ agents: agents || createFakeConnectAgents({ delayMs }), ready: () => ALL, context: async () => ctx, homeDir: home, env: {}, notify: (snapshot) => snapshots.push(snapshot), openBridge: openToolBridge, ...rest, deps });
+  const connect = createConnect({ agents: agents || createFakeConnectAgents({ delayMs }), ready: () => ALL, context: async () => ctx, homeDir: home, env: {}, notify: (snapshot) => snapshots.push(snapshot), openBridge: openToolBridge, platform: 'darwin', ...rest, deps });
   return { connect, snapshots, state: (id) => () => connect.state(id) };
 }
 
@@ -1072,7 +1073,8 @@ test('MATH-110: the folder search keeps out of the protected folders macOS did n
   const agents = { turn: (args) => { if (args.meta && args.meta.job && args.meta.job.find) asked.push({ message: args.message, dirs: args.dirs }); return fake.turn(args); } };
   const answers = path.join(ctx.dataRoot, '.connect', 'folders.json');
   folderAccess.writeAnswers(ctx.dataRoot, { Desktop: 'allowed', Documents: 'denied' });
-  const { connect, state } = fakeConnect({ home: fresh, agents });
+  // The Mac's folder access, on every platform (off the Mac the search is told nothing is protected: the next test).
+  const { connect, state } = fakeConnect({ home: fresh, agents, platform: 'darwin' });
   let started = null;
   try {
     started = await connect.start({ sources: { notes: { on: true, apps: ['Obsidian'] } } });
@@ -1094,7 +1096,7 @@ test('MATH-110: the folder search keeps out of the protected folders macOS did n
   // Zoom's usual places: Dropbox as a plain folder and what was allowed, never ~/Movies or ~/Documents.
   folderAccess.writeAnswers(ctx.dataRoot, { Downloads: 'allowed' });
   fs.mkdirSync(path.join(fresh, 'Dropbox'));
-  const zoom = fakeConnect({ home: fresh, agents });
+  const zoom = fakeConnect({ home: fresh, agents, platform: 'darwin' });
   try {
     started = await zoom.connect.start({ sources: { transcripts: { on: true, apps: ['Zoom'] } } });
     await until(zoom.state(started.id), (s) => findJobs(s, 'Zoom').every((job) => job.status === 'done') && findJobs(s, 'Zoom').length, 'the Zoom search');
@@ -1105,6 +1107,33 @@ test('MATH-110: the folder search keeps out of the protected folders macOS did n
     if (started) zoom.connect.stop(started.id);
     fs.rmSync(answers, { force: true });
   }
+});
+
+test('off the Mac (Windows, Linux) the folder search is told no folder is protected, and looks in Documents and Downloads too', async () => {
+  const fresh = fs.mkdtempSync(path.join(homeDir, 'find-free-'));
+  for (const dir of ['AppData', 'Desktop', 'Documents', 'Downloads', 'Projects']) fs.mkdirSync(path.join(fresh, dir), { recursive: true });
+  const fake = createFakeConnectAgents({ delayMs: 5 });
+  const asked = [];
+  const agents = { turn: (args) => { if (args.meta && args.meta.job && args.meta.job.find) asked.push(args.message); return fake.turn(args); } };
+  const answers = path.join(ctx.dataRoot, '.connect', 'folders.json');
+  folderAccess.writeAnswers(ctx.dataRoot, { Documents: 'denied' }); // a Mac's answer, which counts for nothing elsewhere
+  for (const platform of ['win32', 'linux']) {
+    const { connect, state } = fakeConnect({ home: fresh, agents, platform });
+    let started = null;
+    try {
+      started = await connect.start({ sources: { notes: { on: true, apps: ['Obsidian'] } } });
+      await until(state(started.id), (s) => !s.thinking && s.chat.some((entry) => entry.authorize), 'the Obsidian folder button');
+      const message = asked[asked.length - 1];
+      const look = message.match(/<look_in[^>]*>([^<]*)<\/look_in>/)[1].split(', ');
+      assert.deepEqual(look, ['~/Desktop', '~/Documents', '~/Downloads', '~/Projects'], `${platform}: every folder but AppData`);
+      assert.doesNotMatch(message, /macOS|Never look in|folders_allowed/, platform);
+      assert.match(message, /Skip hidden folders \(a vault's \.obsidian aside\) and ~\/AppData/);
+      assert.match(message, /Never Glob from the home folder itself/);
+    } finally {
+      if (started) connect.stop(started.id);
+    }
+  }
+  fs.rmSync(answers, { force: true });
 });
 
 test('an app\'s folder is looked for once a session, however often the scan runs again (MATH-117)', async () => {
@@ -2329,7 +2358,8 @@ test('the window\'s model, and the onboarding flow with Connect your library in 
 // Papers on this Mac (2026-10-08, "Agent onboarding": "add capability to search local papers ... the questions for this
 // should center around folders and genres of papers rather than individual ones").
 // MATH-110: macOS let Engelbart read every protected folder of `home` (Desktop, Documents, Downloads…), as after Continue.
-const allowAll = (home) => folderAccess.guard({ homeDir: home, answers: Object.fromEntries(folderAccess.protectedFolders({ homeDir: home }).map((folder) => [folder.id, 'allowed'])) });
+// The Mac's folder access, on every platform (off the Mac nothing is protected: connect-folder-access.test.cjs).
+const allowAll = (home) => folderAccess.guard({ platform: 'darwin', homeDir: home, answers: Object.fromEntries(folderAccess.protectedFolders({ platform: 'darwin', homeDir: home }).map((folder) => [folder.id, 'allowed'])) });
 
 const pdfHome = () => {
   const home = fs.realpathSync(fs.mkdtempSync(path.join(homeDir, 'pdfs-')));
@@ -2342,6 +2372,9 @@ const pdfHome = () => {
   put('Documents/Research/HCI/Lecture 3 slides.pdf', '');
   put('Downloads/Some.app/Contents/Resources/manual.pdf', '');
   put('Zotero/storage/ABCD/paper.pdf', '');
+  // The HCI folder's PDFs are the newest: written in the same millisecond as Downloads' (Linux, 2026-10-18), the two
+  // folders of three tied and came in the order they were walked.
+  ['2310.01234v2.pdf', 'Invoice-2026-09.pdf', 'scan.pdf'].forEach((name, i) => { const at = new Date(Date.now() - 63_000 + i * 1000); fs.utimesSync(path.join(home, 'Downloads', name), at, at); });
   return home;
 };
 
@@ -2364,7 +2397,7 @@ test('PDFs on this Mac: the folders that hold them with counts, kinds and titles
   const scanned = await scanFor({ sources: { papers: { on: true, apps: [LOCAL_PDFS], folders: [] } }, permissions: { files: true } }, { homeDir: home, access: allowAll(home) });
   assert.equal(scanned.papers[LOCAL_PDFS].pdfs, 6);
   // MATH-110: macOS never asked (or Not now): nothing in Downloads or Documents is read, and the librarian is told why.
-  const unasked = (await scanFor({ sources: { papers: { on: true, apps: [LOCAL_PDFS], folders: [] } }, permissions: { files: true } }, { homeDir: home })).papers[LOCAL_PDFS];
+  const unasked = (await scanFor({ sources: { papers: { on: true, apps: [LOCAL_PDFS], folders: [] } }, permissions: { files: true } }, { homeDir: home, platform: 'darwin' })).papers[LOCAL_PDFS];
   assert.equal(unasked.needs, 'folder');
   assert.deepEqual(unasked.notAllowed, ['Documents', 'Downloads']);
   const narrow = await scanFor({ sources: { papers: { on: true, apps: [LOCAL_PDFS], folders: [] } }, permissions: { files: false } }, { homeDir: home });
@@ -2392,6 +2425,9 @@ test('PDFs on this Mac with a project: each folder\'s examples begin with the PD
   const home = pdfHome();
   const old = new Date('2020-01-01T00:00:00Z');
   fs.utimesSync(path.join(home, 'Downloads', '2310.01234v2.pdf'), old, old); // the matching paper is the oldest in Downloads
+  // Downloads' others a minute older than ~/Documents' (made just after them): Windows' file times can tie within a few ms.
+  const minute = new Date(Date.now() - 60_000);
+  for (const name of ['Invoice-2026-09.pdf', 'scan.pdf']) fs.utimesSync(path.join(home, 'Downloads', name), minute, minute);
   const roots = [path.join(home, 'Downloads'), path.join(home, 'Documents')];
   const before = readers.pdfFolders(roots, { homeDir: home });
   assert.deepEqual(before.folders.map((entry) => entry.folder), ['~/Documents/Research/HCI', '~/Downloads'], 'most PDFs first, as before');
@@ -2428,6 +2464,9 @@ const periodHome = () => {
   const receipt = path.join(home, 'Downloads', 'Receipt debugging tutor.pdf'); // personal, shares the project's words
   fs.writeFileSync(receipt, '%PDF-1.4\n%%EOF\n');
   agePdf(receipt, 800);
+  // In the period, a day older than HCI's: two PDFs each, the folders go by their newest, and on Windows times written
+  // together can tie (port, 0.1.19).
+  for (const name of ['Invoice-2026-09.pdf', 'scan.pdf']) agePdf(path.join(home, 'Downloads', name), 1);
   return home;
 };
 const tutor = { name: 'Debugging tutor', description: 'How novices debug their code with scaffolding from an LLM' };
