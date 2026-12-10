@@ -34,7 +34,9 @@ function writeStored(file, binds, defaults) {
  */
 function createShortcuts({ file, globalShortcut, keys = null, onCapture, changed = () => {}, enabled = true, mac = MAC }) {
   const DEFAULTS = defaultsFor(mac);
-  let binds = withDefaults(readStored(file), mac);
+  // a double tap where a helper watches for it: the Mac's, or Windows' (2026-12-09)
+  const taps = mac || !!(keys && keys.available);
+  let binds = withDefaults(readStored(file), mac, taps);
   let registered = null; // the accelerator held now
   let capture = { ok: false, why: 'off' };
 
@@ -55,7 +57,7 @@ function createShortcuts({ file, globalShortcut, keys = null, onCapture, changed
     return capture;
   }
 
-  const state = () => ({ binds, defaults: DEFAULTS, capture: { ...capture, label: comboLabel(binds.capture, mac) }, accessibility: !!(keys && keys.trusted), helper: !!(keys && keys.available) });
+  const state = () => ({ binds, defaults: DEFAULTS, capture: { ...capture, label: comboLabel(binds.capture, mac) }, accessibility: !!(keys && keys.trusted), helper: !!(keys && keys.available), taps });
 
   return {
     read: () => binds,
@@ -66,7 +68,7 @@ function createShortcuts({ file, globalShortcut, keys = null, onCapture, changed
       const row = ROWS.find((r) => r.id === id), next = normalize(binding);
       if (!row) return { ok: false, error: 'No such shortcut.', ...state() };
       if (!next || (row.digits ? !next.digits : !!next.digits)) return { ok: false, error: row.digits ? 'Press a modifier with a number.' : 'Press a modifier with a key.', ...state() };
-      const clash = conflictFor(id, next, binds, mac);
+      const clash = conflictFor(id, next, binds, mac, taps);
       if (clash) return { ok: false, error: clash, ...state() };
       binds = { ...binds, [id]: next };
       writeStored(file, binds, DEFAULTS);

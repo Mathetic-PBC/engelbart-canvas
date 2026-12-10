@@ -165,3 +165,29 @@ test('off the Mac quick capture\'s chord is registered as Control+Shift+Space, w
   assert.deepEqual(Object.keys(JSON.parse(fs.readFileSync(file, 'utf8'))), ['about'], 'the chord is the default there, so nothing is kept');
   fs.rmSync(dir, { recursive: true, force: true });
 });
+
+test('Windows with its helper (2026-12-09): a double tap is taken, watched by the helper, and kept; the chord stays the default', () => {
+  const fs = require('node:fs'), os = require('node:os'), path = require('node:path');
+  const { createShortcuts } = require('../src/main/capture/shortcuts.cjs');
+  const off = s.defaultsFor(false);
+  assert.deepEqual(s.withDefaults({ capture: { double: 'ctrl' } }, false, true).capture, { double: 'ctrl' }, 'kept where a helper watches');
+  assert.deepEqual(s.withDefaults({ capture: { double: 'ctrl' } }, false, false).capture, off.capture, 'Linux: the chord stands in');
+  assert.equal(s.conflictFor('capture', { double: 'ctrl' }, off, false, true), '');
+  assert.equal(s.comboLabel({ double: 'ctrl' }, false), 'Ctrl twice');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'engelbart-shortcuts-windows-')), file = path.join(dir, 'shortcuts.json');
+  const held = new Map(), watched = [];
+  const globalShortcut = { register: (accel, fn) => { held.set(accel, fn); return true; }, unregister: (accel) => held.delete(accel) };
+  const keys = { available: true, trusted: true, watch: (mod) => { watched.push(mod); return true; } };
+  const keeper = createShortcuts({ file, globalShortcut, keys, onCapture: () => {}, mac: false });
+  assert.deepEqual(keeper.apply(), { ok: true, why: '' });
+  assert.deepEqual([...held.keys()], ['Control+Shift+Space'], 'the chord is still the default');
+  assert.equal(keeper.state().taps, true);
+  const tapped = keeper.save('capture', { double: 'ctrl' });
+  assert.deepEqual([tapped.ok, tapped.capture.label, [...held.keys()], watched[watched.length - 1]], [true, 'Ctrl twice', [], 'ctrl']);
+  assert.deepEqual(JSON.parse(fs.readFileSync(file, 'utf8')).capture, { double: 'ctrl' });
+  const again = createShortcuts({ file, globalShortcut, keys, onCapture: () => {}, mac: false });
+  assert.deepEqual(again.read().capture, { double: 'ctrl' }, 'read back as a double tap');
+  const linux = createShortcuts({ file, globalShortcut, keys: null, onCapture: () => {}, mac: false });
+  assert.deepEqual([linux.read().capture, linux.state().taps], [off.capture, false], 'no helper: the chord');
+  fs.rmSync(dir, { recursive: true, force: true });
+});

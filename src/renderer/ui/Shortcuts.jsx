@@ -41,6 +41,8 @@ export function ShortcutsPage({ initial = null }) {
   const recRef = React.useRef(rec);
   recRef.current = rec;
   const tap = React.useRef({ mod: '', alone: false, last: 0, lastMod: '' });
+  const tapsRef = React.useRef(MAC);
+  tapsRef.current = state.taps == null ? MAC : !!state.taps;
 
   const stop = React.useCallback(() => { setRec(null); if (api.shortcutsRecording) api.shortcutsRecording(false).catch(() => {}); }, []);
   const start = (id) => {
@@ -93,8 +95,8 @@ export function ShortcutsPage({ initial = null }) {
       t.alone = false;
       const at = performance.now();
       // The same modifier pressed and released twice inside DOUBLE_MS, alone each time: a double tap.
-      // (a Mac's helper watches for it; off the Mac there is none, so a double tap is not taken there)
-      if (MAC && t.last && t.lastMod === mod && at - t.last < DOUBLE_MS) { t.last = 0; void save(id, { double: mod }); return; }
+      // (a helper watches for it: the Mac's, Windows'; where there is none, Linux, a double tap is not taken)
+      if (tapsRef.current && t.last && t.lastMod === mod && at - t.last < DOUBLE_MS) { t.last = 0; void save(id, { double: mod }); return; }
       t.last = at; t.lastMod = mod;
     };
     window.addEventListener('keydown', down, true);
@@ -128,7 +130,7 @@ export function ShortcutsPage({ initial = null }) {
           {group.rows.map((row) => {
             const binding = binds[row.id], on = !!rec && rec.id === row.id, changed = !same(binding, (state.defaults || DEFAULTS)[row.id]);
             const live = on && rec.held.length ? MODS.filter((mod) => rec.held.includes(mod)).map((mod) => symbolOf(mod)) : null;
-            const prompt = row.digits ? 'Press a modifier with any number…' : row.global ? (MAC ? 'Press a shortcut, or tap ⌘ twice…' : 'Press a shortcut…') : 'Press new shortcut…';
+            const prompt = row.digits ? 'Press a modifier with any number…' : row.global ? (MAC ? 'Press a shortcut, or tap ⌘ twice…' : tapsRef.current ? 'Press a shortcut, or tap Ctrl twice…' : 'Press a shortcut…') : 'Press new shortcut…';
             return (
               <Row key={row.id} label={row.label} hint={row.hint} data-shortcut-row={row.id}
                 detail={on && rec.error ? <div role="alert" data-shortcut-error="1" style={{ display: 'flex', alignItems: 'center', gap: 6, marginTop: 5, ...text(12.5, '#e70022') }}>{rec.error}</div> : null}>
@@ -146,7 +148,7 @@ export function ShortcutsPage({ initial = null }) {
             );
           })}
           {group.title === 'Everywhere' && state.helper ? (
-            <Row key="front" label="What is in front" hint="A capture notes the page, window and selected text it was written over, and ⌘S saves that page. macOS asks for Accessibility." data-shortcut-row="front">
+            <Row key="front" label="What is in front" hint={MAC ? 'A capture notes the page, window and selected text it was written over, and ⌘S saves that page. macOS asks for Accessibility.' : 'A capture notes the page, window and selected text it was written over, and Ctrl+S saves that page.'} data-shortcut-row="front">
               {state.accessibility
                 ? <span style={text(13, '#14894a', 500)}>Allowed</span>
                 : <button type="button" className="hov-bd2" data-shortcut-allow="1" onClick={() => { if (api.allowFront) api.allowFront().catch(() => {}); }} style={BUTTON}>Allow…</button>}

@@ -3,15 +3,16 @@
 // changes one, so a listener or a label asks for the binding in force now.
 import React from 'react';
 import { api } from '../api.js';
-import { DEFAULTS, withDefaults, comboText } from '../../shared/shortcuts.cjs';
+import { DEFAULTS, MAC, withDefaults, comboText } from '../../shared/shortcuts.cjs';
 
-let state = { binds: withDefaults(null), capture: { ok: true, why: '', label: '' }, accessibility: false, helper: false, loaded: false };
+let state = { binds: withDefaults(null), capture: { ok: true, why: '', label: '' }, accessibility: false, helper: false, taps: MAC, loaded: false };
 const listeners = new Set();
 let started = false;
 
 function take(next) {
   if (!next || !next.binds) return;
-  state = { ...state, ...next, binds: withDefaults(next.binds), loaded: true };
+  // `taps`: main says whether a double tap is watched for here (Windows has it with its helper)
+  state = { ...state, ...next, binds: withDefaults(next.binds, MAC, next.taps == null ? MAC : !!next.taps), loaded: true };
   for (const listener of listeners) listener(state);
 }
 function start() {

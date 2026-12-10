@@ -1009,9 +1009,16 @@ What changed for Windows and Linux beyond the merge (the merge's own conflicts: 
   Firefox, Arc…) the address in its address bar, through UI Automation (no permission asked on Windows; 300 ms at most,
   the bar opens with what is known then). So on Windows Ctrl+K pictures the window in front (desktopCapturer's
   `window:<handle>:0`, the bar stepped aside; the screen when that window gives no picture), and the bar offers Save
-  page for the browser's page by its address and title. Not read: the selection in front (browsers' pages do not offer
-  UI Automation's text reliably). No double tap: telling one means polling every key, a keylogger's pattern to
-  antivirus, and the app is unsigned. Linux has no helper: Wayland gives an app nothing of another's window.
+  page for the browser's page by its address and title. Then the rest of the Mac's helper: the text selected in front
+  (UI Automation's TextPattern on the focused element or what holds it, in the same 300 ms; what a browser's page
+  offers there is not yet seen on a real machine), and the double tap, told as the Mac's helper tells it, with no
+  keyboard hook: the four modifiers and the mouse buttons are polled (GetAsyncKeyState for those keys alone), and any
+  other key shows as the system's last-input time moving (GetLastInputInfo) with no modifier change and no pointer
+  movement to account for it, so Ctrl+C then Ctrl+V is no double tap. Which key it was is never known. Settings records
+  Ctrl twice (or Alt, Shift) where the helper is (`taps` in the shortcuts' state); the default stays Ctrl+Shift+Space,
+  as nothing has yet tried a double Ctrl against real typing on Windows. CI presses real keys (keybd_event) on the
+  runner: Ctrl twice is a tap, Ctrl+F13 twice and a hold then a tap are not. Linux has no helper: Wayland gives an app
+  nothing of another's window, so there Ctrl+K pictures the screen and the chord opens the bar.
 - Scholar-reader highlights are read from Chrome's profile where Windows and Linux keep it (`chromeRootFor`).
 - build/icon.ico is the Mathetic mark (it was the 2026-10-05 artwork).
 - CI runs on pushes to `platforms-*`.

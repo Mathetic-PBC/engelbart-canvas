@@ -18,8 +18,8 @@ const DIGITS = '1–9';
 // Off the Mac (2026-12-09, Windows and Linux brought up to the Mac's 0.1.29): a binding is kept in the same words, and
 // what ⌘ does on a Mac the Ctrl key does there, as the workspace's other shortcuts already do (renderer/ui/keys.js). ⌃ is
 // the Ctrl key too, so ⌘J reads and works as Ctrl+J and ⌃1–9 as Ctrl+1–9; ⌥ is Alt. A binding is written in words joined
-// by + ("Ctrl+Shift+Space"). Quick capture's default is a chord there, Ctrl+Shift+Space: a double tap needs the Mac's
-// helper (src/main/capture/keys.cjs).
+// by + ("Ctrl+Shift+Space"). Quick capture's default is a chord there, Ctrl+Shift+Space: a double tap needs a helper
+// (src/main/capture/keys.cjs), which Windows has since 2026-12-09 (src/native/keys-windows.cs) and Linux does not.
 const OFF_MAC = { cmd: 'Ctrl', ctrl: 'Ctrl', opt: 'Alt', shift: 'Shift' };
 /** Whether the shortcuts are a Mac's: the page's platform (preload marks it on <html>), else this process's. */
 function hostIsMac() {
@@ -59,13 +59,15 @@ function normalize(b) {
   return { mods, key };
 }
 
-/** Every changeable shortcut: what is stored where it is a binding of the right kind, the default elsewhere. */
-function withDefaults(stored, mac = MAC) {
+/**
+ * Every changeable shortcut: what is stored where it is a binding of the right kind, the default elsewhere. `taps`:
+ * a double tap can be watched for here (the Mac's helper; Windows' since 2026-12-09, when it is there).
+ */
+function withDefaults(stored, mac = MAC, taps = mac) {
   const out = {}, defaults = mac === MAC ? DEFAULTS : defaultsFor(mac);
   for (const row of ROWS) {
     const b = normalize(stored && stored[row.id]);
-    // a double tap is watched for by the Mac's helper alone
-    const fits = b && (row.digits ? !!b.digits : !b.digits) && (row.global || !b.double) && (mac || !b.double);
+    const fits = b && (row.digits ? !!b.digits : !b.digits) && (row.global || !b.double) && (taps || !b.double);
     out[row.id] = fits ? b : { ...defaults[row.id] };
   }
   return out;
@@ -98,12 +100,12 @@ const TAKEN_OFF_MAC = {
 const OWN_OFF_MAC = { 'Ctrl+\\': 'Show or hide the sidebar', 'Ctrl+T': 'New tab', 'Ctrl+F': 'Find' };
 
 /** Why `b` cannot be shortcut `id` given the others (`binds`), as a sentence; '' when it can. */
-function conflictFor(id, b, binds, mac = MAC) {
+function conflictFor(id, b, binds, mac = MAC, taps = mac) {
   const row = ROWS.find((r) => r.id === id), t = comboText(b, mac);
   const taken = mac ? TAKEN : TAKEN_OFF_MAC, own = mac ? OWN : OWN_OFF_MAC;
   if (!row) return 'No such shortcut.';
   if (isDouble(b) && !row.global) return 'A double tap works only for Quick capture.';
-  if (isDouble(b) && !mac) return 'A double tap works only on a Mac. Choose a key with Ctrl, Alt or Shift.';
+  if (isDouble(b) && !taps) return 'A double tap works only on a Mac or Windows. Choose a key with Ctrl, Alt or Shift.';
   if (mac && b.digits && sortMods(b.mods).join() === 'cmd') return '⌘1–9 already switches Stage and Terminal tabs. Choose another.';
   if (taken[t]) return `${t} is used by ${taken[t]}. Choose another.`;
   if (own[t]) return `${t} already does “${own[t]}”. Choose another.`;
