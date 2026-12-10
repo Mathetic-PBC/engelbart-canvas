@@ -61,6 +61,17 @@ async function shootScreen({ desktopCapturer, screen }) {
   return source.thumbnail.toPNG();
 }
 
+/** Off the Mac (Windows, 2026-12-09): a picture of one window by its handle (desktopCapturer's "window:<handle>:0") → png bytes, or null. */
+async function shootWindowOffMac({ desktopCapturer, screen, number }) {
+  const display = screen.getDisplayNearestPoint(screen.getCursorScreenPoint());
+  const scale = display.scaleFactor || 1;
+  const thumbnailSize = { width: Math.round(display.size.width * scale), height: Math.round(display.size.height * scale) };
+  const sources = await desktopCapturer.getSources({ types: ['window'], thumbnailSize });
+  const source = sources.find((one) => String(one.id).split(':')[1] === String(number));
+  if (!source || !source.thumbnail || source.thumbnail.isEmpty()) return null;
+  return source.thumbnail.toPNG();
+}
+
 function createQuickCapture({ app, BrowserWindow, screen, globalShortcut, ipcMain, shell, homeRoot, appRoot, context, projects, library, search, docs, reveal, focusedPlace = () => null, ownState = async () => null, chatStep = () => '', bart = () => null, nameChat = () => null, classify = null, importHighlights = null, shoot = shootWindow, desktopCapturer = null, clipboard = null, broadcast = () => {}, trustedHandler, platform = process.platform, headless = false, register = !headless, log = () => {} }) {
   const mac = platform === 'darwin';
   const supported = mac || platform === 'win32' || platform === 'linux';
@@ -69,8 +80,10 @@ function createQuickCapture({ app, BrowserWindow, screen, globalShortcut, ipcMai
   let frontNow = describeFront(null);
   let suspended = false;
 
-  const keys = mac ? createKeys({
-    file: helperPath({ resourcesPath: process.resourcesPath, packaged: app.isPackaged, root: appRoot }),
+  // Windows (2026-12-09) has a helper too, for what is in front alone (src/native/keys-windows.cs): no double tap there.
+  const helperFile = mac || platform === 'win32' ? helperPath({ resourcesPath: process.resourcesPath, packaged: app.isPackaged, root: appRoot, platform }) : null;
+  const keys = mac || helperFile ? createKeys({
+    file: helperFile,
     onTap: (front, at) => { if (!suspended) void trigger(front, at); }, // eslint-disable-line no-use-before-define
     log,
   }) : null;
@@ -92,7 +105,8 @@ function createQuickCapture({ app, BrowserWindow, screen, globalShortcut, ipcMai
     context, projects, library, search,
     changeDoc: docs.changeDoc, addLink: docs.addLink, describeLink: docs.describeLink,
     reveal, placeNow: focusedPlace, announce: (channel, payload) => broadcast(channel, payload), bart, nameChat, importHighlights, log,
-    shoot: mac ? (number) => shoot(number) : null,
+    // Windows with its helper: the window in front by its handle, the bar stepped aside for it (desktopCapturer)
+    shoot: mac ? (number) => shoot(number) : platform === 'win32' && keys && screenShots ? (number) => win.aside(() => shootWindowOffMac({ desktopCapturer, screen, number })) : null,
     shootScreen: screenShots ? () => win.aside(() => shootScreen({ desktopCapturer, screen })) : null,
   });
 
@@ -354,7 +368,7 @@ function createQuickCapture({ app, BrowserWindow, screen, globalShortcut, ipcMai
     /** Registers the shortcut and, a little later, makes the bar's windows so its first opening is quick. */
     start() {
       const state = shortcuts.apply();
-      if (win && !headless) { warm = setTimeout(() => { void win.make(); }, WARM_MS); if (warm.unref) warm.unref(); }
+      if (win && !headless) { warm = setTimeout(() => { void win.make(); if (keys && !mac && register) void keys.front(); }, WARM_MS); if (warm.unref) warm.unref(); }
       return state;
     },
     open: () => trigger(null),
@@ -372,4 +386,4 @@ function createQuickCapture({ app, BrowserWindow, screen, globalShortcut, ipcMai
   };
 }
 
-module.exports = { createQuickCapture, shootWindow, shootScreen };
+module.exports = { createQuickCapture, shootWindow, shootScreen, shootWindowOffMac };

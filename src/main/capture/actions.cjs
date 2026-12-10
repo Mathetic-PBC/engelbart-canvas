@@ -96,7 +96,8 @@ function describeApp(front, own) {
     try { host = new URL(url).hostname.replace(/^www\./, ''); } catch { host = ''; }
     const pdf = isPdfAddress(url) || /\.pdf$/i.test(title);
     // A browser's window is titled "Page - Browser": the page's own name is what comes before the last dash.
-    const named = title.replace(/\s[-–—]\s(?:Google Chrome|Chrome|Safari|Arc|Brave|Microsoft Edge|Firefox|Dia|Chromium)(?:\s[-–—].*)?$/i, '') || host;
+    // (Edge on Windows writes "Microsoft\u200b Edge"; Firefox there "Mozilla Firefox")
+    const named = title.replace(/\s[-–—]\s(?:Google Chrome|Chrome|Safari|Arc|Brave|Microsoft\u200b? ?Edge|Mozilla Firefox|Firefox|Dia|Chromium|Vivaldi|Opera)(?:\s[-–—].*)?$/i, '') || host;
     return { kind: pdf ? 'pdf' : 'page', app, title: named, where: host, url, file: '', selection, noun: pdf ? 'PDF' : 'page' };
   }
   let file = '';
@@ -473,12 +474,13 @@ function createCapture({ context, projects, library, search, changeDoc, addLink,
   async function shot({ front } = {}) {
     const number = front && Number.isInteger(front.window) && front.window > 0 ? front.window : 0;
     if (!(number && shoot) && !shootScreen) throw new Error('There is no window in front to take a picture of.');
-    const bytes = number && shoot ? await shoot(number) : await shootScreen();
+    let bytes = number && shoot ? await shoot(number) : null, of = number && shoot ? front.title || front.app || 'a window' : 'the screen';
+    // off the Mac a window that gives no picture (gone, or one Windows will not capture): the screen instead
+    if ((!Buffer.isBuffer(bytes) || !bytes.length) && shootScreen) { bytes = await shootScreen(); of = 'the screen'; }
     if (!Buffer.isBuffer(bytes) || !bytes.length) {
-      throw new Error(number && shoot ? 'No picture came back. Allow Engelbart under Screen & System Audio Recording in System Settings, then press ⌘K again.' : 'No picture of the screen came back.');
+      throw new Error(number && shoot && !shootScreen ? 'No picture came back. Allow Engelbart under Screen & System Audio Recording in System Settings, then press ⌘K again.' : 'No picture of the screen came back.');
     }
     if (bytes.length > MAX_SHOT_BYTES) throw new Error('The picture is larger than 20 MB.');
-    const of = number && shoot ? front.title || front.app || 'a window' : 'the screen';
     return { name: bracketed(`Screenshot of ${of}`).slice(0, 120), mime: 'image/png', bytes };
   }
 

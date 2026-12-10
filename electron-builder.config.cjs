@@ -149,6 +149,8 @@ module.exports = {
   // latest.yml (MATH-164, src/main/updates.cjs).
   win: {
     files: ['!node_modules/node-pty/prebuilds/{darwin-*,win32-arm64}{,/**}', '!node_modules/node-pty/prebuilds/**/*.pdb'],
+    // quick capture's helper on Windows (2026-12-09, src/native/keys-windows.cs, scripts/build-keys.mjs): what is in front
+    extraResources: [{ from: 'vendor/keys/win32-x64', to: 'keys', filter: ['engelbart-keys.exe'] }],
     target: [
       { target: 'nsis', arch: ['x64'] },
       { target: 'zip', arch: ['x64'] },

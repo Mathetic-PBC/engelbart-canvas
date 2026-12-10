@@ -16,6 +16,11 @@ const FRONT_WAIT = 450; // ms: the bar opens with what is known by then (the hel
 const RESTARTS = 5;
 
 function helperPath({ resourcesPath, packaged, root, arch = process.arch, platform = process.platform, exists = fs.existsSync } = {}) {
+  // Windows (2026-12-09): src/native/keys-windows.cs, what is in front and no double tap; resources/keys when packaged.
+  if (platform === 'win32') {
+    const file = packaged ? path.join(resourcesPath, 'keys', 'engelbart-keys.exe') : path.join(root, 'vendor', 'keys', 'win32-x64', 'engelbart-keys.exe');
+    return exists(file) ? file : null;
+  }
   if (platform !== 'darwin') return null;
   const file = packaged ? path.join(resourcesPath, 'keys', 'engelbart-keys') : path.join(root, 'vendor', 'keys', `darwin-${arch}`, 'engelbart-keys');
   return exists(file) ? file : null;
@@ -44,7 +49,7 @@ function createKeys({ file, onTap, spawn = nodeSpawn, log = () => {} }) {
   }
   function start() {
     if (child || stopped || !file) return !!child;
-    try { child = spawn(file, [], { stdio: ['pipe', 'pipe', 'ignore'] }); } catch (error) { log(`engelbart-keys did not start: ${error.message}`); child = null; return false; }
+    try { child = spawn(file, [], { stdio: ['pipe', 'pipe', 'ignore'], windowsHide: true }); } catch (error) { log(`engelbart-keys did not start: ${error.message}`); child = null; return false; }
     buffer = '';
     child.stdout.setEncoding('utf8');
     child.stdout.on('data', (chunk) => {

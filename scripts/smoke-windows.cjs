@@ -68,6 +68,12 @@ async function evaluate(page, expression, ms = STEP_MS) {
 async function main() {
   process.exitCode = 1; // until every step has passed: Node ends with it if something is left waiting on nothing
   if (!fs.existsSync(app)) throw new Error(`No app at ${app}: build it first (${linux ? 'npm run dist:linux' : 'npm run dist:win'}).`);
+  // quick capture's helper on Windows (2026-12-09, src/native/keys-windows.cs): packaged beside the app's resources
+  if (!linux) {
+    const helper = path.join(path.dirname(app), 'resources', 'keys', 'engelbart-keys.exe');
+    if (!fs.existsSync(helper)) throw new Error(`No quick capture helper at ${helper}: scripts/build-keys.mjs did not build it, or electron-builder.config.cjs did not ship it.`);
+    console.log(`ok: quick capture's helper is packaged (${fs.statSync(helper).size} bytes)`);
+  }
   const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'engelbart-smoke-'));
   const home = path.join(folder, 'home');
   const userData = path.join(folder, 'user-data');
