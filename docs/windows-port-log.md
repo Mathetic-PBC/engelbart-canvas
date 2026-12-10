@@ -1012,3 +1012,18 @@ Git (Windows uses Git for Windows, Linux the system's), signing (the Windows ins
 
 Left for a hand test on real machines: quick capture's bar (look, focus, a press beside it, dragging) on Windows 11 and a
 GNOME/KDE Linux desktop; Ctrl+J and Ctrl+1–9 in a project.
+
+Runs, 2026-12-09:
+
+- Mac, `npm test` (node only) at 451e8e8: 2637 tests, 2633 pass, 0 fail, 4 skipped. `scripts/smoke-capture.cjs` on the
+  Mac at 02d0f4d: ok, chips ⌘twice, ⌘J, ⌃1–9 (Hudson then asked for nothing to run on his screen: Electron smokes since
+  run in the Linux container under xvfb, or in CI).
+- Linux container (Colima engelbart-linux, ubuntu 24.04 arm64, Node 22.20, user tester), `npm test` at 907ce68: 2609
+  tests, 2581 pass, 12 fail, 16 skipped. Six are the container's as on 2026-10-18 (build.test.cjs and projects.test.cjs
+  killed for memory; install-linux.sh's three, an arm64 computer; the sandbox baseline's `git show` of a commit not in
+  the bundle). Six were tests of the Mac's behaviour that read the computer they ran on (four shortcut tests, the
+  Keychain question's D2, the rename title's ⌥): fixed in 451e8e8 and 779a44e by saying which platform each describes,
+  with the off-Mac cases beside them.
+- Linux container at 451e8e8, `xvfb-run electron scripts/smoke-capture.cjs`: ok. The bar opened by its channel; the pill
+  "Ctrl K Add screenshot"; Ctrl+K's picture "Screenshot of the screen" (image/png); entries, questions, the picker as on
+  the Mac; Settings' chips Ctrl Shift Space, Ctrl J, Ctrl 1–9; a shortcut recorded with Ctrl.
