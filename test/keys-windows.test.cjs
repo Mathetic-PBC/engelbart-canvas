@@ -45,12 +45,17 @@ const ON_WINDOWS = { skip: process.platform !== 'win32' && 'the helper runs on W
 test('the helper, compiled and asked: ready, then what is in front for each question by its number; a watch is taken quietly', ON_WINDOWS, async (t) => {
   const { buildWindowsKeys } = await import(pathToFileURL(path.join(__dirname, '..', 'scripts', 'build-keys.mjs')).href);
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'engelbart-keys-win-'));
-  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   const file = buildWindowsKeys({ out: path.join(dir, 'engelbart-keys.exe') });
   assert.ok(file && fs.existsSync(file), 'compiled with the .NET Framework\'s C# compiler');
 
   const child = spawn(file, [], { stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });
-  t.after(() => { try { child.kill(); } catch { /* gone */ } });
+  const exited = new Promise((resolve) => { child.once('exit', resolve); });
+  // Windows will not delete a running program: the helper is stopped and gone before its folder is removed
+  t.after(async () => {
+    if (child.exitCode == null) { try { child.kill(); } catch { /* gone */ } }
+    await Promise.race([exited, new Promise((resolve) => { setTimeout(resolve, 5000); })]);
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+  });
   const lines = [];
   let buffer = '';
   child.stdout.setEncoding('utf8');
@@ -81,5 +86,6 @@ test('the helper, compiled and asked: ready, then what is in front for each ques
     console.log(`# after notepad: ${JSON.stringify(third.front)}`);
     spawnSync('taskkill.exe', ['/IM', 'notepad.exe', '/F'], { timeout: 10000 });
   }
-  child.stdin.end();
+  child.stdin.end(); // the helper ends when its input does
+  assert.equal(await Promise.race([exited, new Promise((resolve) => { setTimeout(() => resolve('still running'), 5000); })]), 0, 'it exits with 0 once its input closes');
 });
