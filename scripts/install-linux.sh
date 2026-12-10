@@ -201,17 +201,22 @@ rm -rf "$DEST/app.old"
 printf '%s\n' "$version" > "$DEST/version"
 ln -sfn "$DEST/app/engelbart-launch" "$BIN_DIR/engelbart"
 
-# The app menu: electron-builder's entry, started through the launcher, and its icons.
+# The app menu: electron-builder's entry, started through the launcher, and its icons. The entry keeps its file name
+# (dev.engelbart.Engelbart.desktop): it is the app's ID, which Wayland's desktop portal looks up before it binds quick
+# capture's shortcut. An entry an older install left under engelbart.desktop goes.
 for icon in "$DEST"/app/usr/share/icons/hicolor/*/apps/engelbart.png; do
   [ -f "$icon" ] || continue
   size=$(basename "$(dirname "$(dirname "$icon")")")
   mkdir -p "$ICONS_DIR/$size/apps" && cp "$icon" "$ICONS_DIR/$size/apps/engelbart.png"
 done
 entry=$(ls "$DEST"/app/*.desktop 2>/dev/null | head -1 || true)
+menu=dev.engelbart.Engelbart.desktop
+if [ -n "$entry" ]; then menu=$(basename "$entry"); fi
 {
-  if [ -n "$entry" ]; then grep -vE '^(Exec|Icon|TryExec|X-AppImage-[A-Za-z]*)=' "$entry"; else printf '[Desktop Entry]\nName=Engelbart\nType=Application\nTerminal=false\nCategories=Development;\n'; fi
+  if [ -n "$entry" ]; then grep -vE '^(Exec|Icon|TryExec|X-AppImage-[A-Za-z]*)=' "$entry"; else printf '[Desktop Entry]\nName=Engelbart\nType=Application\nTerminal=false\nCategories=Development;\nStartupWMClass=dev.engelbart.Engelbart\n'; fi
   printf 'Exec="%s" %%U\nIcon=engelbart\n' "$DEST/app/engelbart-launch"
-} > "$APPS_DIR/engelbart.desktop"
+} > "$APPS_DIR/$menu"
+if [ "$menu" != engelbart.desktop ]; then rm -f "$APPS_DIR/engelbart.desktop"; fi
 command -v update-desktop-database >/dev/null 2>&1 && update-desktop-database "$APPS_DIR" >/dev/null 2>&1 || true
 
 say "Engelbart $version is installed in $DEST: open it from the app menu, or with \`engelbart\`."

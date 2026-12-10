@@ -1058,3 +1058,5 @@ Runs, 2026-12-09:
   The rest were tests that spelled paths with `/`, a file: address as on a Mac, or a Mac's behaviour (zsh, chmod 000):
   written with the computer's own paths, or skipped on Windows with the reason (Linux's own lookups run on the Linux
   runner).
+
+**Linux app ID (2026-12-10).** Electron takes the app's ID on Linux from package.json's `desktopName`; with none it was `Engelbart`. On Wayland (Ubuntu's default) Electron 44 binds global shortcuts through the desktop portal (on by default, no flag), and GNOME refuses every binding, silently, when the ID has no dot or names no installed menu entry: the entry was `engelbart.desktop`. So quick capture's chord, the only way to open it on Linux, most likely never fired under GNOME Wayland. `desktopName` is now `dev.engelbart.Engelbart.desktop`, `linux.syncDesktopName` names the AppImage's entry after it (with `StartupWMClass=dev.engelbart.Engelbart`), and the install command keeps that name and removes an older `engelbart.desktop`. Not yet seen working on a GNOME Wayland desktop: the first binding there shows GNOME's consent dialog.

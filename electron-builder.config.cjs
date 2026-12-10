@@ -168,6 +168,12 @@ module.exports = {
     category: 'Development',
     synopsis: 'Tools for steering coding agents',
     extraFiles: [{ from: 'build/linux/engelbart-launch', to: 'engelbart-launch' }],
+    // The app's ID on Linux (2026-12-10): Electron takes it from package.json's desktopName (without it, `Engelbart`),
+    // and on Wayland quick capture's shortcut is bound through the desktop portal, which looks the ID up as a menu
+    // entry: GNOME refuses every binding, silently, for an ID with no dot or with no entry of that name. So the ID is
+    // reverse-DNS, and the AppImage's entry (the one the install command copies, keeping its name) is named after it,
+    // with StartupWMClass to match.
+    syncDesktopName: true,
   },
   nsis: {
     oneClick: false, // asks where to install, for this user or everyone

@@ -191,7 +191,10 @@ jobs:
           grep -q "^Engelbart $version is installed in $HOME/.local/share/engelbart" "$RUNNER_TEMP/first.txt"
           test -x "$HOME/.local/share/engelbart/app/engelbart"
           test "$(readlink "$HOME/.local/bin/engelbart")" = "$HOME/.local/share/engelbart/app/engelbart-launch"
-          cat "$HOME/.local/share/applications/engelbart.desktop"
+          # The app's ID (desktopName) names the menu entry, as Wayland's desktop portal needs to bind quick capture's shortcut.
+          cat "$HOME/.local/share/applications/dev.engelbart.Engelbart.desktop"
+          grep -qx 'StartupWMClass=dev.engelbart.Engelbart' "$HOME/.local/share/applications/dev.engelbart.Engelbart.desktop"
+          test ! -e "$HOME/.local/share/applications/engelbart.desktop"
           ls "$HOME"/.local/share/icons/hicolor/*/apps/engelbart.png
           sandbox=$(sed -n "s/^Chromium's sandbox: \(on\|off\):.*/\1/p" "$RUNNER_TEMP/first.txt")
           SMOKE_SANDBOX=$sandbox xvfb-run -a node scripts/smoke-linux.cjs "$HOME/.local/bin/engelbart"

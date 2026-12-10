@@ -32,7 +32,7 @@ function standInApp(dir) {
   fs.writeFileSync(path.join(dir, 'engelbart'), '#!/bin/sh\necho "engelbart ran with: $*"\n', { mode: 0o755 });
   fs.copyFileSync(LAUNCHER, path.join(dir, 'engelbart-launch'));
   fs.chmodSync(path.join(dir, 'engelbart-launch'), 0o755);
-  fs.writeFileSync(path.join(dir, 'engelbart.desktop'), '[Desktop Entry]\nName=Engelbart\nExec=AppRun --no-sandbox %U\nTerminal=false\nType=Application\nIcon=engelbart\nStartupWMClass=Engelbart\nX-AppImage-Version=9.9.9\nCategories=Development;\n');
+  fs.writeFileSync(path.join(dir, 'dev.engelbart.Engelbart.desktop'), '[Desktop Entry]\nName=Engelbart\nExec=AppRun --no-sandbox %U\nTerminal=false\nType=Application\nIcon=engelbart\nStartupWMClass=dev.engelbart.Engelbart\nX-AppImage-Version=9.9.9\nCategories=Development;\n');
   fs.writeFileSync(path.join(dir, 'usr', 'share', 'icons', 'hicolor', '256x256', 'apps', 'engelbart.png'), 'png');
   return dir;
 }
@@ -59,6 +59,25 @@ function siteRoot() {
   return root;
 }
 
+
+test("the Linux app's ID: package.json's desktopName is a reverse-DNS application ID, and the AppImage's menu entry is named after it (Wayland's desktop portal binds quick capture's shortcut only for an ID with a dot that names an installed entry)", () => {
+  const { desktopName } = require('../package.json');
+  assert.equal(desktopName, 'dev.engelbart.Engelbart.desktop');
+  const id = desktopName.replace(/\.desktop$/, '');
+  // GApplication's rule (g_application_id_is_valid): elements of [A-Za-z0-9_-], not starting with a digit, at least two, at most 255 characters.
+  assert.match(id, /^[A-Za-z_-][A-Za-z0-9_-]*(\.[A-Za-z_-][A-Za-z0-9_-]*)+$/);
+  assert.ok(id.length <= 255);
+  const before = process.env.ENGELBART_SIGN;
+  process.env.ENGELBART_SIGN = 'adhoc'; // no keychain lookup
+  try {
+    const config = require('../electron-builder.config.cjs');
+    assert.equal(config.linux.syncDesktopName, true, "without it electron-builder names the entry engelbart.desktop, which the ID doesn't name");
+  } finally {
+    if (before === undefined) delete process.env.ENGELBART_SIGN; else process.env.ENGELBART_SIGN = before;
+  }
+  const script = fs.readFileSync(INSTALL_LINUX, 'utf8');
+  assert.match(script, /^menu=dev\.engelbart\.Engelbart\.desktop$/m, "the install command's own name for the entry, when the app has none, is the ID too");
+});
 test('release-site: release/upload-linux/ has the AppImage, its feed, install-linux.sh for the folder, the sums, the live page with its Linux section and the live install.sh handing Linux on', async () => {
   const { writeLinuxSite, withSection } = await site();
   const root = siteRoot();
@@ -204,6 +223,9 @@ test('install-linux.sh through install.sh: installs into the home folder, with t
   writeLinuxSite({ root: ROOT, from: folder, version: VERSION, downloads: 'https://example.com/engelbart/', out: path.join(dir, 'served') });
   const server = await serve(path.join(dir, 'served'));
   const env = { PATH: process.env.PATH, HOME: home, LANG: 'C.UTF-8', ENGELBART_DOWNLOADS: server.url, ENGELBART_NO_OPEN: '1', ENGELBART_APPARMOR: 'no' };
+  const apps = path.join(home, '.local', 'share', 'applications');
+  fs.mkdirSync(apps, { recursive: true });
+  fs.writeFileSync(path.join(apps, 'engelbart.desktop'), '[Desktop Entry]\nName=Engelbart\nStartupWMClass=Engelbart\n'); // an older install's
   try {
     const first = await curlBash(server.url, env);
     assert.equal(first.code, 0, first.out);
@@ -214,10 +236,11 @@ test('install-linux.sh through install.sh: installs into the home folder, with t
     assert.equal(fs.readFileSync(path.join(dest, 'version'), 'utf8'), '9.9.9\n');
     assert.equal(fs.readlinkSync(path.join(home, '.local', 'bin', 'engelbart')), path.join(dest, 'app', 'engelbart-launch'));
     assert.equal(execFileSync(path.join(home, '.local', 'bin', 'engelbart'), ['x'], { env: { ...env, ENGELBART_SANDBOX: 'on' }, encoding: 'utf8' }), 'engelbart ran with: x\n');
-    const entry = fs.readFileSync(path.join(home, '.local', 'share', 'applications', 'engelbart.desktop'), 'utf8');
+    const entry = fs.readFileSync(path.join(apps, 'dev.engelbart.Engelbart.desktop'), 'utf8');
+    assert.ok(!fs.existsSync(path.join(apps, 'engelbart.desktop')), "the older install's entry is gone: two entries would list the app twice");
     assert.match(entry, new RegExp(`^Exec="${path.join(dest, 'app', 'engelbart-launch').replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}" %U$`, 'm'));
     assert.match(entry, /^Icon=engelbart$/m);
-    assert.match(entry, /^StartupWMClass=Engelbart$/m);
+    assert.match(entry, /^StartupWMClass=dev\.engelbart\.Engelbart$/m);
     assert.doesNotMatch(entry, /AppRun|--no-sandbox|X-AppImage/);
     assert.ok(fs.existsSync(path.join(home, '.local', 'share', 'icons', 'hicolor', '256x256', 'apps', 'engelbart.png')));
 
