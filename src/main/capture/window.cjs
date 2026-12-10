@@ -46,7 +46,7 @@ function placeOverlay(area) {
 function createCaptureWindow({ BrowserWindow, screen, preload, headless = false, onClosed = () => {}, url = CAPTURE_URL, platform = process.platform }) {
   const mac = platform === 'darwin';
   const clickThrough = platform !== 'linux';
-  let glass = null, overlay = null, shown = false, ready = null, solid = false, barRect = null, dragFrom = null;
+  let glass = null, overlay = null, shown = false, ready = null, solid = false, barRect = null, dragFrom = null, aside = false;
 
   const alive = () => overlay && !overlay.isDestroyed() && glass && !glass.isDestroyed();
   const common = { frame: false, transparent: true, resizable: false, movable: false, minimizable: false, maximizable: false, fullscreenable: false, skipTaskbar: true, show: false, alwaysOnTop: true, ...(mac ? { type: 'panel' } : {}) };
@@ -72,7 +72,7 @@ function createCaptureWindow({ BrowserWindow, screen, preload, headless = false,
     // The keyboard went elsewhere (a press outside the bar, another app brought forward, Engelbart's window brought
     // forward by the bar itself): the bar closes. A question still being answered goes on into today's note, as with
     // "Answer in background" (./index.cjs background).
-    overlay.on('blur', () => { if (shown) hide('blur'); });
+    overlay.on('blur', () => { if (shown && !aside) hide('blur'); });
     overlay.on('closed', () => { overlay = null; shown = false; if (glass && !glass.isDestroyed()) glass.destroy(); glass = null; });
     ready = new Promise((resolve) => {
       overlay.webContents.once('did-finish-load', () => resolve(true));
@@ -164,6 +164,27 @@ function createCaptureWindow({ BrowserWindow, screen, preload, headless = false,
       return true;
     },
     dragEnd() { dragFrom = null; },
+    /**
+     * `fn` run with the bar's windows out of the way, then the bar back as it was, with the keyboard (Ctrl+K off the Mac,
+     * 2026-12-09: a picture of the screen without the bar in it). Its own hiding closes nothing. → what `fn` gives.
+     */
+    async aside(fn, { settleMs = 180 } = {}) {
+      if (!shown || !alive() || headless) return fn();
+      aside = true;
+      try {
+        overlay.hide();
+        glass.hide();
+        await new Promise((resolve) => { setTimeout(resolve, settleMs); }); // the compositor draws the screen without them
+        return await fn();
+      } finally {
+        if (shown && alive()) {
+          if (mac) glass.showInactive();
+          overlay.show();
+          overlay.webContents.focus();
+        }
+        aside = false;
+      }
+    },
     contents: () => (alive() ? overlay.webContents : null),
     send: (channel, payload) => { if (alive()) overlay.webContents.send(channel, payload); },
     /** The bar's own rectangle inside the overlay, as its page measures it: the glass follows it. */

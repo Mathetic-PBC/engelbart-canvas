@@ -47,9 +47,25 @@ function shootWindow(number, { run = execFile, dir = os.tmpdir() } = {}) {
   });
 }
 
-function createQuickCapture({ app, BrowserWindow, screen, globalShortcut, ipcMain, shell, homeRoot, appRoot, context, projects, library, search, docs, reveal, focusedPlace = () => null, ownState = async () => null, chatStep = () => '', bart = () => null, nameChat = () => null, classify = null, importHighlights = null, shoot = shootWindow, clipboard = null, broadcast = () => {}, trustedHandler, platform = process.platform, headless = false, register = !headless, log = () => {} }) {
+/**
+ * Off the Mac (2026-12-09): a picture of the display the pointer is on, at its full resolution → its png bytes, or null.
+ * Wayland asks the person which screen to share (the desktop portal) the first time.
+ */
+async function shootScreen({ desktopCapturer, screen }) {
+  const display = screen.getDisplayNearestPoint(screen.getCursorScreenPoint());
+  const scale = display.scaleFactor || 1;
+  const thumbnailSize = { width: Math.round(display.size.width * scale), height: Math.round(display.size.height * scale) };
+  const sources = await desktopCapturer.getSources({ types: ['screen'], thumbnailSize });
+  const source = sources.find((one) => String(one.display_id) === String(display.id)) || (sources.length === 1 ? sources[0] : null) || sources[0];
+  if (!source || !source.thumbnail || source.thumbnail.isEmpty()) return null;
+  return source.thumbnail.toPNG();
+}
+
+function createQuickCapture({ app, BrowserWindow, screen, globalShortcut, ipcMain, shell, homeRoot, appRoot, context, projects, library, search, docs, reveal, focusedPlace = () => null, ownState = async () => null, chatStep = () => '', bart = () => null, nameChat = () => null, classify = null, importHighlights = null, shoot = shootWindow, desktopCapturer = null, clipboard = null, broadcast = () => {}, trustedHandler, platform = process.platform, headless = false, register = !headless, log = () => {} }) {
   const mac = platform === 'darwin';
   const supported = mac || platform === 'win32' || platform === 'linux';
+  // Ctrl+K off the Mac: the screen, not the window in front (no helper says which that is)
+  const screenShots = supported && !mac && !!desktopCapturer;
   let frontNow = describeFront(null);
   let suspended = false;
 
@@ -76,6 +92,7 @@ function createQuickCapture({ app, BrowserWindow, screen, globalShortcut, ipcMai
     changeDoc: docs.changeDoc, addLink: docs.addLink, describeLink: docs.describeLink,
     reveal, placeNow: focusedPlace, announce: (channel, payload) => broadcast(channel, payload), bart, nameChat, importHighlights, log,
     shoot: mac ? (number) => shoot(number) : null,
+    shootScreen: screenShots ? () => win.aside(() => shootScreen({ desktopCapturer, screen })) : null,
   });
 
   /**
@@ -153,7 +170,7 @@ function createQuickCapture({ app, BrowserWindow, screen, globalShortcut, ipcMai
   }
   // What the bar's page is told of the front: never the selection's text or the address, only that there is one.
   const shownFront = (at, raw) => ({
-    kind: at.kind, app: at.app, title: at.title, where: at.where, noun: at.noun, marks: at.selection ? 1 : 0, shot: !!at.window,
+    kind: at.kind, app: at.app, title: at.title, where: at.where, noun: at.noun, marks: at.selection ? 1 : 0, shot: !!at.window || screenShots,
     // a browser in front that Engelbart may not yet ask about: the pill offers to allow it
     allow: !at.noun && !!raw && raw.ax === false && BROWSERS.test(String(raw.bundle || '')),
   });
@@ -354,4 +371,4 @@ function createQuickCapture({ app, BrowserWindow, screen, globalShortcut, ipcMai
   };
 }
 
-module.exports = { createQuickCapture, shootWindow };
+module.exports = { createQuickCapture, shootWindow, shootScreen };

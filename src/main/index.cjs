@@ -1701,6 +1701,7 @@ if (!hasSingleInstanceLock) {
     // IPC's own save queue (docs), so a window that has today's note open sees an entry arrive.
     quickCapture = createQuickCapture({
       app, BrowserWindow, screen, globalShortcut, ipcMain, shell: electronShell, clipboard,
+      desktopCapturer: require('electron').desktopCapturer,
       homeRoot: store.layout.root,
       appRoot: path.join(__dirname, '../..'),
       context: () => store.context(),

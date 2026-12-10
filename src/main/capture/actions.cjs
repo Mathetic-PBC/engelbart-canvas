@@ -220,7 +220,7 @@ const previews = (row) => row.type === 'md' && !!row.path;
  * `announce(channel, payload)`: to every window. `shoot(windowNumber)`: a picture of that window → its png bytes
  * (index.cjs: macOS's screencapture).
  */
-function createCapture({ context, projects, library, search, changeDoc, addLink, describeLink = async () => null, reveal, placeNow = () => null, announce = () => {}, bart = () => null, nameChat = () => null, importHighlights = null, shoot = null, now = () => new Date(), newId = randomUUID, log = () => {} }) {
+function createCapture({ context, projects, library, search, changeDoc, addLink, describeLink = async () => null, reveal, placeNow = () => null, announce = () => {}, bart = () => null, nameChat = () => null, importHighlights = null, shoot = null, shootScreen = null, now = () => new Date(), newId = randomUUID, log = () => {} }) {
   /** Where an entry goes: today's note, or the document of the project (or the project in it) picked. */
   async function destination(ctx, dest, at) {
     if (dest && typeof dest === 'object' && dest.projectId) {
@@ -467,13 +467,19 @@ function createCapture({ context, projects, library, search, changeDoc, addLink,
   /**
    * ⌘K: a picture of the whole window in front, for the bar to hold with what is being typed. `front`: describeFront's
    * (its `window`). Nothing is kept until the bar sends. → { name, mime, bytes }
+   * Off the Mac (2026-12-09, Ctrl+K) nothing says which window is in front: `shootScreen` gives the screen the bar is on,
+   * the bar stepped aside for it (./window.cjs aside).
    */
   async function shot({ front } = {}) {
-    if (!shoot || !front || !front.window) throw new Error('There is no window in front to take a picture of.');
-    const bytes = await shoot(front.window);
-    if (!Buffer.isBuffer(bytes) || !bytes.length) throw new Error('No picture came back. Allow Engelbart under Screen & System Audio Recording in System Settings, then press ⌘K again.');
+    const number = front && Number.isInteger(front.window) && front.window > 0 ? front.window : 0;
+    if (!(number && shoot) && !shootScreen) throw new Error('There is no window in front to take a picture of.');
+    const bytes = number && shoot ? await shoot(number) : await shootScreen();
+    if (!Buffer.isBuffer(bytes) || !bytes.length) {
+      throw new Error(number && shoot ? 'No picture came back. Allow Engelbart under Screen & System Audio Recording in System Settings, then press ⌘K again.' : 'No picture of the screen came back.');
+    }
     if (bytes.length > MAX_SHOT_BYTES) throw new Error('The picture is larger than 20 MB.');
-    return { name: bracketed(`Screenshot of ${front.title || front.app || 'a window'}`).slice(0, 120), mime: 'image/png', bytes };
+    const of = number && shoot ? front.title || front.app || 'a window' : 'the screen';
+    return { name: bracketed(`Screenshot of ${of}`).slice(0, 120), mime: 'image/png', bytes };
   }
 
   /**

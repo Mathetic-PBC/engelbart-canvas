@@ -997,7 +997,11 @@ What changed for Windows and Linux beyond the merge (the merge's own conflicts: 
   the Mac's helper, src/native/keys.swift), and what only the helper knows of the app in front (Save page with its
   highlight, the picture of the window in front). Its window is a plain frameless one (no panel, no vibrancy, no glass:
   the page paints the bar's ground, capture.css). On Linux a window cannot let the mouse through and still hear it move,
-  so the overlay stays solid while shown and a press beside the bar closes it (capture.js).
+  so the overlay stays solid while shown and a press beside the bar closes it (capture.js). Ctrl+K takes a picture of
+  the screen the bar is on (desktopCapturer, the bar stepped aside for it: window.cjs `aside`), named "Screenshot of the
+  screen": with no helper nothing says which window is in front. Save page has no stand-in yet: a link pasted into the
+  bar is saved to the library as on the Mac, without the page's highlight. A helper that reads the browser in front
+  (Windows UI Automation; on Linux X11 only) is what it would take.
 - Scholar-reader highlights are read from Chrome's profile where Windows and Linux keep it (`chromeRootFor`).
 - build/icon.ico is the Mathetic mark (it was the 2026-10-05 artwork).
 - CI runs on pushes to `platforms-*`.

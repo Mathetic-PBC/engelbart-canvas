@@ -98,3 +98,45 @@ test('the capture bar\'s windows: a Mac\'s panels and glass; off the Mac plain w
     win.destroy();
   }
 });
+
+test('Ctrl+K off the Mac: the bar steps aside for a picture of the screen it is on, and comes back without closing', async () => {
+  const { BrowserWindow, screen, made } = fakeElectron();
+  const closed = [];
+  const win = createCaptureWindow({ BrowserWindow, screen, preload: 'x', platform: 'win32', onClosed: (why) => closed.push(why) });
+  await win.show({ front: {}, timing: {} });
+  const overlay = made[1];
+  let during = null;
+  const got = await win.aside(async () => {
+    during = overlay.visible;
+    overlay.focusedNow = false; overlay.emit('blur'); // hiding it took the keyboard away
+    return 'picture';
+  }, { settleMs: 1 });
+  assert.deepEqual([got, during, overlay.visible, overlay.focusedNow, win.shown, closed], ['picture', false, true, true, true, []]);
+  assert.equal(overlay.webContents.sent.some(([channel]) => channel === 'capture:closed'), false, 'the page is not told it closed');
+  overlay.emit('blur');
+  assert.deepEqual(closed, ['blur'], 'after it, a press elsewhere closes the bar as before');
+  win.destroy();
+});
+
+test('Ctrl+K off the Mac: the screen under the pointer at full resolution, named "the screen"; the Mac\'s window shot is unchanged', async () => {
+  const { shootScreen } = require('../src/main/capture/index.cjs');
+  const { createCapture, describeFront } = require('../src/main/capture/actions.cjs');
+  const asked = [];
+  const image = (tag) => ({ isEmpty: () => false, toPNG: () => Buffer.from(tag) });
+  const desktopCapturer = { getSources: async (options) => { asked.push(options); return [{ display_id: '1', thumbnail: image('one') }, { display_id: '2', thumbnail: image('two') }]; } };
+  const screen = { getCursorScreenPoint: () => ({ x: 2000, y: 10 }), getDisplayNearestPoint: () => ({ id: 2, scaleFactor: 1.5, size: { width: 1920, height: 1080 } }) };
+  assert.equal(String(await shootScreen({ desktopCapturer, screen })), 'two', 'the display the pointer is on');
+  assert.deepEqual(asked[0], { types: ['screen'], thumbnailSize: { width: 2880, height: 1620 } });
+  const none = { getSources: async () => [{ display_id: '', thumbnail: { isEmpty: () => true } }] };
+  assert.equal(await shootScreen({ desktopCapturer: none, screen }), null);
+
+  const png = Buffer.from('89504e470d0a1a0a', 'hex');
+  const off = createCapture({ context: async () => null, projects: {}, library: {}, search: {}, changeDoc: async () => {}, addLink: async () => {}, reveal: () => {}, shootScreen: async () => png });
+  const taken = await off.shot({ front: describeFront(null) });
+  assert.deepEqual([taken.name, taken.mime, taken.bytes.equals(png)], ['Screenshot of the screen', 'image/png', true]);
+  const blank = createCapture({ context: async () => null, projects: {}, library: {}, search: {}, changeDoc: async () => {}, addLink: async () => {}, reveal: () => {}, shootScreen: async () => null });
+  await assert.rejects(() => blank.shot({ front: describeFront(null) }), /No picture of the screen came back/);
+  const mac = createCapture({ context: async () => null, projects: {}, library: {}, search: {}, changeDoc: async () => {}, addLink: async () => {}, reveal: () => {}, shoot: async () => png });
+  await assert.rejects(() => mac.shot({ front: describeFront({ app: 'Preview' }) }), /no window in front/, 'a Mac without a window number: as before');
+  assert.equal((await mac.shot({ front: describeFront({ app: 'Preview', title: 'paper.pdf', window: 7 }) })).name, 'Screenshot of paper.pdf');
+});
