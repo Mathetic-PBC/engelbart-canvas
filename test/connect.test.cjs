@@ -668,6 +668,12 @@ test('a session with the fake agents: a folder button, a question card, imports 
   // A folder outside the home folder is refused; the vault copied into it is taken.
   await assert.rejects(connect.authorize(started.id, { app: 'Obsidian', kind: 'folder', path: vault }), /inside your home folder/);
   fs.cpSync(vault, path.join(fresh, 'Vault'), { recursive: true });
+  // The fake brings in the five newest of the vault's six notes: which five is set here, not left to the copy, whose
+  // times are a millisecond apart or the same in the order its folder was listed, which differs between machines (CI
+  // run 48455390207, ubuntu twice: Idea or Other note left out made four new copies, not three).
+  const copied = path.join(fresh, 'Vault'), at = Date.now() / 1000;
+  for (const rel of ['Journal/2026-10-02.md', 'Journal/2026-10-03.md', 'Research/Idea.md', 'Research/Other note.md', 'Personal/Secret.md']) fs.utimesSync(path.join(copied, rel), at, at);
+  fs.utimesSync(path.join(copied, 'Journal', '2026-10-01.md'), at - 3600, at - 3600);
   await connect.authorize(started.id, { app: 'Obsidian', kind: 'folder', path: '~/Vault' });
   now = await until(state(started.id), (s) => !s.thinking && s.chat.some((entry) => entry.ask), 'the notes question');
   assert.deepEqual(now.chat.map((entry) => entry.role), ['agent', 'agent', 'user', 'agent']);
