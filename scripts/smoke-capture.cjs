@@ -86,6 +86,14 @@ app.whenReady().then(async () => {
     const reopen = async () => { await js(bc, 'window.captureAPI.close()'); await pause(150); await api('openCapture()'); await until(() => js(bc, `!document.querySelector('#bar').classList.contains('is-saved') && document.querySelector('#q').value === ''`), 'the bar opened again'); };
     await shot(bc, '01-open');
     facts.barWidth = await js(bc, `document.querySelector('#bar').offsetWidth`);
+    if (process.platform !== 'darwin') {
+      // Ctrl+K off the Mac (2026-12-09): the pill reads Ctrl K, and the screen comes back as a picture
+      facts.shotPill = await js(bc, `(document.querySelector('#add-shot') || {}).textContent || ''`);
+      assert.match(facts.shotPill, /Ctrl\s*K\s*Add screenshot/, facts.shotPill);
+      facts.screenShot = await js(bc, `window.captureAPI.shot().then((o) => ({ ok: o.ok, name: o.name, mime: o.mime, size: o.bytes ? (o.bytes.length || o.bytes.byteLength) : 0, error: o.error }))`);
+      assert.deepEqual([facts.screenShot.ok, facts.screenShot.name, facts.screenShot.mime], [true, 'Screenshot of the screen', 'image/png'], JSON.stringify(facts.screenShot));
+      assert.ok(facts.screenShot.size > 1000, 'a picture with something in it');
+    }
 
     // a thought → today's note
     const name = dailyName(new Date());
@@ -236,8 +244,10 @@ app.whenReady().then(async () => {
     assert.ok(facts.ownState && facts.ownState.project && facts.ownState.doc, `the window says where it is: ${JSON.stringify(facts.ownState)}`);
 
     /* -------------------------------------------------- Settings' shortcuts */
+    // off the Mac (2026-12-09) quick capture's default is a chord, and Ctrl is recorded as ⌘'s
+    const MAC_RUN = process.platform === 'darwin', CAPTURE_DEFAULT = MAC_RUN ? { double: 'cmd' } : { mods: ['cmd', 'shift'], key: 'Space' };
     const start = await api('shortcuts()');
-    assert.deepEqual([start.binds.capture, start.binds.next, start.binds.projects], [{ double: 'cmd' }, { mods: ['cmd'], key: 'J' }, { mods: ['ctrl'], digits: true }]);
+    assert.deepEqual([start.binds.capture, start.binds.next, start.binds.projects], [CAPTURE_DEFAULT, { mods: ['cmd'], key: 'J' }, { mods: ['ctrl'], digits: true }]);
     const changed = await api(`saveShortcut('capture', { mods: ['opt', 'ctrl'], key: 'Space' })`);
     assert.deepEqual([changed.ok, changed.binds.capture], [true, { mods: ['ctrl', 'opt'], key: 'Space' }]);
     const stored = JSON.parse(fs.readFileSync(path.join(root, '.engelbart', 'shortcuts.json'), 'utf8'));
@@ -251,7 +261,7 @@ app.whenReady().then(async () => {
     const moved = await api(`saveShortcut('next', { mods: ['cmd', 'shift'], key: 'J' })`);
     assert.equal(moved.ok, true);
     const back = await api(`resetShortcut('capture')`);
-    assert.deepEqual(back.binds.capture, { double: 'cmd' });
+    assert.deepEqual(back.binds.capture, CAPTURE_DEFAULT);
     await api(`resetShortcut('next')`);
     // the page itself
     await js(wc, `window.dispatchEvent(new CustomEvent('engelbart:open-settings', { detail: { page: 'shortcuts' } }))`);
@@ -261,8 +271,9 @@ app.whenReady().then(async () => {
     await shot(wc, '07-settings');
     await js(wc, `document.querySelector('[data-shortcut-chip="next"]').click()`);
     await until(() => js(wc, `!!document.querySelector('[data-shortcut-recording="1"]')`), 'recording');
-    wc.sendInputEvent({ type: 'rawKeyDown', keyCode: 'K', modifiers: ['meta', 'shift'] });
-    wc.sendInputEvent({ type: 'keyUp', keyCode: 'K', modifiers: ['meta', 'shift'] });
+    const recordMods = MAC_RUN ? ['meta', 'shift'] : ['control', 'shift'];
+    wc.sendInputEvent({ type: 'rawKeyDown', keyCode: 'K', modifiers: recordMods });
+    wc.sendInputEvent({ type: 'keyUp', keyCode: 'K', modifiers: recordMods });
     await until(async () => (await api('shortcuts()')).binds.next.key === 'K', 'the recorded shortcut kept');
     facts.recorded = (await api('shortcuts()')).binds.next;
     await until(() => js(wc, `!!document.querySelector('[data-shortcut-reset="next"]')`), 'Reset shown');

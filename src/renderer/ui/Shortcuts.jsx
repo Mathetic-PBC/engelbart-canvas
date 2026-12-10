@@ -75,6 +75,8 @@ export function ShortcutsPage({ initial = null }) {
       if (event.key === 'Escape' && !modsOf(event).length) { stop(); return; }
       const name = keyName(event), mods = modsOf(event);
       if (!name) return;
+      // off the Mac the Windows (Super) key is no shortcut's (shared/shortcuts.cjs modsOf)
+      if (mods[0] === 'meta') { setRec((now) => (now ? { ...now, error: 'The Windows or Super key cannot be part of a shortcut. Use Ctrl or Alt.' } : now)); return; }
       if (row.digits) {
         if (!/^[1-9]$/.test(name) || !mods.length) { setRec((now) => (now ? { ...now, error: 'Press a modifier with any number.' } : now)); return; }
         void save(id, { mods, digits: true });
