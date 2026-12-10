@@ -228,7 +228,8 @@ test('D2: not signed in is "unavailable" (no window, or nothing typed); a missin
 
 /* ------------------------------------------------------------------------------------------------- the discovery */
 
-function discoveryOn({ cli = 'none', reply = JSON.stringify(PROJECTS), fail = null, keychain = 'allowed', answers = null, provider = 'anthropic', keychainWaitMs = 2000 } = {}) {
+// The Mac's (the Keychain question is asked there); off the Mac it is answered 'allowed' (platform: 'linux' below).
+function discoveryOn({ cli = 'none', reply = JSON.stringify(PROJECTS), fail = null, keychain = 'allowed', answers = null, provider = 'anthropic', keychainWaitMs = 2000, platform = 'darwin' } = {}) {
   const home = temp();
   if (cli === 'evidence') {
     fs.mkdirSync(path.join(home, 'help-seeking', '.git'), { recursive: true });
@@ -242,7 +243,7 @@ function discoveryOn({ cli = 'none', reply = JSON.stringify(PROJECTS), fail = nu
   const asked = [];
   const assistants = { ask: async (input) => { asked.push(input); return (answers || [{ app: 'Claude', outcome: 'none' }, { app: 'ChatGPT', outcome: 'none' }]); } };
   let last = null;
-  const discovery = createDiscovery({ agents, context: async () => ({ dataRoot }), homeDir: home, providers, notify: (state) => { last = state; }, assistants, keychainWaitMs, keychainPollMs: 5 });
+  const discovery = createDiscovery({ agents, context: async () => ({ dataRoot }), homeDir: home, providers, notify: (state) => { last = state; }, assistants, keychainWaitMs, keychainPollMs: 5, platform });
   const settled = () => until(() => last, (state) => state && state.projects.status !== 'running', 'the project search');
   return { discovery, dataRoot, turns, asked, settled, last: () => last };
 }
@@ -329,6 +330,11 @@ test('D2: the browser\'s sign-ins kept (declined) or never answered: no assistan
   const gave = (await never.settled()).projects;
   assert.equal(never.asked.length, 0);
   assert.deepEqual([gave.status, gave.reason], ['done', 'no-context']);
+  // Off the Mac nobody is asked the question (sign-ins are made in Engelbart's own window): the assistants are asked.
+  const linux = discoveryOn({ keychain: null, platform: 'linux' });
+  await linux.discovery.startProjects({ provider: 'anthropic' });
+  await linux.settled();
+  assert.equal(linux.asked.length, 1, 'off the Mac: asked without a Keychain answer');
 });
 
 test('wired: the assistants are made from Engelbart\'s browser and the sign-ins; one not signed in is not asked', async () => {

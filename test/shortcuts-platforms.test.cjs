@@ -140,3 +140,28 @@ test('Ctrl+K off the Mac: the screen under the pointer at full resolution, named
   await assert.rejects(() => mac.shot({ front: describeFront({ app: 'Preview' }) }), /no window in front/, 'a Mac without a window number: as before');
   assert.equal((await mac.shot({ front: describeFront({ app: 'Preview', title: 'paper.pdf', window: 7 }) })).name, 'Screenshot of paper.pdf');
 });
+
+test('off the Mac quick capture\'s chord is registered as Control+Shift+Space, with no helper; a double tap is refused there', () => {
+  const fs = require('node:fs'), os = require('node:os'), path = require('node:path');
+  const { createShortcuts } = require('../src/main/capture/shortcuts.cjs');
+  assert.equal(s.accelerator({ mods: ['cmd', 'shift'], key: 'Space' }, false), 'Control+Shift+Space');
+  assert.equal(s.accelerator({ mods: ['cmd', 'ctrl'], key: 'K' }, false), 'Control+K', '⌘ and ⌃ are one Ctrl');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'engelbart-shortcuts-off-mac-')), file = path.join(dir, 'shortcuts.json');
+  const held = new Map(), opened = [];
+  const globalShortcut = { register: (accel, fn) => { held.set(accel, fn); return true; }, unregister: (accel) => held.delete(accel) };
+  const keeper = createShortcuts({ file, globalShortcut, keys: null, onCapture: () => opened.push(1), mac: false });
+  assert.deepEqual(keeper.apply(), { ok: true, why: '' });
+  assert.deepEqual([...held.keys()], ['Control+Shift+Space']);
+  held.get('Control+Shift+Space')();
+  assert.equal(opened.length, 1);
+  assert.equal(keeper.state().capture.label, 'Ctrl+Shift+Space');
+  const tapped = keeper.save('capture', { double: 'cmd' });
+  assert.equal(tapped.ok, false);
+  assert.match(tapped.error, /only on a Mac/);
+  const changed = keeper.save('capture', { mods: ['cmd', 'opt'], key: 'N' });
+  assert.deepEqual([changed.ok, [...held.keys()]], [true, ['Control+Alt+N']]);
+  const back = keeper.reset('capture');
+  assert.deepEqual([back.binds.capture, [...held.keys()]], [{ mods: ['cmd', 'shift'], key: 'Space' }, ['Control+Shift+Space']]);
+  assert.deepEqual(Object.keys(JSON.parse(fs.readFileSync(file, 'utf8'))), ['about'], 'the chord is the default there, so nothing is kept');
+  fs.rmSync(dir, { recursive: true, force: true });
+});

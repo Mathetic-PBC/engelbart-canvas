@@ -142,12 +142,13 @@ function matches(press, b, mac = MAC) {
   return name === b.key;
 }
 
-const ACCEL_MOD = MAC ? { cmd: 'Command', ctrl: 'Control', opt: 'Alt', shift: 'Shift' } : { cmd: 'Control', ctrl: 'Control', opt: 'Alt', shift: 'Shift' };
+const ACCEL_MAC = { cmd: 'Command', ctrl: 'Control', opt: 'Alt', shift: 'Shift' }, ACCEL_OFF_MAC = { cmd: 'Control', ctrl: 'Control', opt: 'Alt', shift: 'Shift' };
 const ACCEL_KEY = { '↵': 'Return', '⌫': 'Backspace', '↑': 'Up', '↓': 'Down', '←': 'Left', '→': 'Right' };
 /** A chord as Electron's globalShortcut takes it ('Command+Shift+Space'); null for a double tap or a digits binding. */
-function accelerator(b) {
+function accelerator(b, mac = MAC) {
   if (!b || isDouble(b) || b.digits || !b.key) return null;
-  return [...new Set(sortMods(b.mods).map((m) => ACCEL_MOD[m])), ACCEL_KEY[b.key] || b.key].join('+');
+  const names = mac ? ACCEL_MAC : ACCEL_OFF_MAC;
+  return [...new Set(sortMods(b.mods).map((m) => names[m])), ACCEL_KEY[b.key] || b.key].join('+');
 }
 
 module.exports = { MODS, SYMBOL, OFF_MAC, DIGITS, ROWS, DEFAULTS, defaultsFor, MAC, symbolOf, normalize, withDefaults, comboText, comboLabel, caps, same, conflictFor, keyName, modsOf, matches, accelerator, isDouble };

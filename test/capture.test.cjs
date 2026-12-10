@@ -25,13 +25,14 @@ test.after(async () => { await db.closeAll(); });
 
 /* ------------------------------------------------------------------ shortcuts, as they are written and matched */
 
+// These are the Mac's (2026-12-09: Windows and Linux are test/shortcuts-platforms.test.cjs), so each says it is a Mac.
 test('shortcuts: the three changeable ones and their defaults (⌘ twice, ⌘J, ⌃1–9)', () => {
   assert.deepEqual(keys.ROWS.map((row) => row.id), ['capture', 'next', 'projects']);
-  const binds = keys.withDefaults(null);
+  const binds = keys.withDefaults(null, true);
   assert.deepEqual(binds, { capture: { double: 'cmd' }, next: { mods: ['cmd'], key: 'J' }, projects: { mods: ['ctrl'], digits: true } });
-  assert.deepEqual([keys.comboText(binds.capture), keys.comboLabel(binds.capture), keys.caps(binds.capture)], ['⌘⌘', '⌘ twice', ['⌘']]);
-  assert.deepEqual([keys.comboText(binds.next), keys.caps(binds.next)], ['⌘J', ['⌘', 'J']]);
-  assert.deepEqual([keys.comboText(binds.projects), keys.caps(binds.projects)], ['⌃1–9', ['⌃', '1–9']]);
+  assert.deepEqual([keys.comboText(binds.capture, true), keys.comboLabel(binds.capture, true), keys.caps(binds.capture, true)], ['⌘⌘', '⌘ twice', ['⌘']]);
+  assert.deepEqual([keys.comboText(binds.next, true), keys.caps(binds.next, true)], ['⌘J', ['⌘', 'J']]);
+  assert.deepEqual([keys.comboText(binds.projects, true), keys.caps(binds.projects, true)], ['⌃1–9', ['⌃', '1–9']]);
 });
 
 test('shortcuts: what is stored is kept only where it is a binding of the row\'s kind', () => {
@@ -47,29 +48,29 @@ test('shortcuts: what is stored is kept only where it is a binding of the row\'s
 });
 
 test('shortcuts: a chord that is taken says by what', () => {
-  const binds = keys.withDefaults(null);
-  assert.equal(keys.conflictFor('capture', { mods: ['opt'], key: 'Space' }, binds), '⌥Space is used by ChatGPT. Choose another.');
-  assert.equal(keys.conflictFor('capture', { mods: ['cmd'], key: 'J' }, binds), '⌘J is already “Next agent needing attention”. Choose another.');
-  assert.equal(keys.conflictFor('next', { double: 'cmd' }, binds), 'A double tap works only for Quick capture.');
-  assert.equal(keys.conflictFor('projects', { mods: ['cmd'], digits: true }, binds), '⌘1–9 already switches Stage and Terminal tabs. Choose another.');
-  assert.equal(keys.conflictFor('next', { mods: ['cmd'], key: '\\' }, binds), '⌘\\ already does “Show or hide the sidebar”. Choose another.');
-  assert.equal(keys.conflictFor('capture', { mods: ['ctrl', 'opt'], key: 'Space' }, binds), '');
-  assert.equal(keys.conflictFor('next', { mods: ['cmd'], key: 'J' }, binds), '', 'its own binding is no clash');
+  const binds = keys.withDefaults(null, true);
+  assert.equal(keys.conflictFor('capture', { mods: ['opt'], key: 'Space' }, binds, true), '⌥Space is used by ChatGPT. Choose another.');
+  assert.equal(keys.conflictFor('capture', { mods: ['cmd'], key: 'J' }, binds, true), '⌘J is already “Next agent needing attention”. Choose another.');
+  assert.equal(keys.conflictFor('next', { double: 'cmd' }, binds, true), 'A double tap works only for Quick capture.');
+  assert.equal(keys.conflictFor('projects', { mods: ['cmd'], digits: true }, binds, true), '⌘1–9 already switches Stage and Terminal tabs. Choose another.');
+  assert.equal(keys.conflictFor('next', { mods: ['cmd'], key: '\\' }, binds, true), '⌘\\ already does “Show or hide the sidebar”. Choose another.');
+  assert.equal(keys.conflictFor('capture', { mods: ['ctrl', 'opt'], key: 'Space' }, binds, true), '');
+  assert.equal(keys.conflictFor('next', { mods: ['cmd'], key: 'J' }, binds, true), '', 'its own binding is no clash');
 });
 
 test('shortcuts: a key press matched, from a page\'s event and from main\'s before-input-event', () => {
   const next = { mods: ['cmd'], key: 'J' }, projects = { mods: ['ctrl'], digits: true };
-  assert.equal(keys.matches({ code: 'KeyJ', key: 'j', metaKey: true }, next), true);
-  assert.equal(keys.matches({ code: 'KeyJ', key: 'J', metaKey: true, shiftKey: true }, next), false, 'another modifier held is another chord');
-  assert.equal(keys.matches({ code: 'KeyJ', key: 'j', meta: true, control: false, alt: false, shift: false }, next), true, 'Electron\'s input');
-  assert.equal(keys.matches({ code: 'KeyK', key: 'k', metaKey: true }, next), false);
-  assert.equal(keys.matches({ code: 'Digit3', key: '3', ctrlKey: true }, projects), 3);
-  assert.equal(keys.matches({ code: 'Digit0', key: '0', ctrlKey: true }, projects), 0);
-  assert.equal(keys.matches({ code: 'Digit3', key: '3', ctrlKey: true, metaKey: true }, projects), 0);
-  assert.equal(keys.matches({ code: 'KeyJ', metaKey: true }, { double: 'cmd' }), false, 'a double tap is never a key press');
-  assert.equal(keys.accelerator({ mods: ['cmd', 'shift'], key: 'Space' }), 'Command+Shift+Space');
-  assert.equal(keys.accelerator({ mods: ['ctrl', 'opt'], key: '↵' }), 'Control+Alt+Return');
-  assert.equal(keys.accelerator({ double: 'cmd' }), null);
+  assert.equal(keys.matches({ code: 'KeyJ', key: 'j', metaKey: true }, next, true), true);
+  assert.equal(keys.matches({ code: 'KeyJ', key: 'J', metaKey: true, shiftKey: true }, next, true), false, 'another modifier held is another chord');
+  assert.equal(keys.matches({ code: 'KeyJ', key: 'j', meta: true, control: false, alt: false, shift: false }, next, true), true, 'Electron\'s input');
+  assert.equal(keys.matches({ code: 'KeyK', key: 'k', metaKey: true }, next, true), false);
+  assert.equal(keys.matches({ code: 'Digit3', key: '3', ctrlKey: true }, projects, true), 3);
+  assert.equal(keys.matches({ code: 'Digit0', key: '0', ctrlKey: true }, projects, true), 0);
+  assert.equal(keys.matches({ code: 'Digit3', key: '3', ctrlKey: true, metaKey: true }, projects, true), 0);
+  assert.equal(keys.matches({ code: 'KeyJ', metaKey: true }, { double: 'cmd' }, true), false, 'a double tap is never a key press');
+  assert.equal(keys.accelerator({ mods: ['cmd', 'shift'], key: 'Space' }, true), 'Command+Shift+Space');
+  assert.equal(keys.accelerator({ mods: ['ctrl', 'opt'], key: '↵' }, true), 'Control+Alt+Return');
+  assert.equal(keys.accelerator({ double: 'cmd' }, true), null);
 });
 
 /* ------------------------------------------------------------------ what is typed into the bar */
@@ -563,7 +564,7 @@ test('quick capture\'s shortcut: a double tap is the helper\'s to watch, a chord
   let refuse = '';
   const globalShortcut = { register: (accel, fn) => { if (accel === refuse) return false; held.set(accel, fn); return true; }, unregister: (accel) => held.delete(accel) };
   const helper = { available: true, trusted: false, watch: (mod) => { watched.push(mod); return true; } };
-  const shortcuts = createShortcuts({ file, globalShortcut, keys: helper, onCapture: () => opened.push(1), changed: (state) => states.push(state) });
+  const shortcuts = createShortcuts({ file, globalShortcut, keys: helper, onCapture: () => opened.push(1), changed: (state) => states.push(state), mac: true });
   assert.deepEqual(shortcuts.apply(), { ok: true, why: '' });
   assert.deepEqual([watched, held.size], [['cmd'], 0], 'the default, ⌘ twice, is watched for by the helper');
 

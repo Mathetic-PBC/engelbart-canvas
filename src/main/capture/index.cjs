@@ -84,6 +84,7 @@ function createQuickCapture({ app, BrowserWindow, screen, globalShortcut, ipcMai
     globalShortcut,
     keys,
     enabled: supported && register,
+    mac,
     onCapture: () => { if (!suspended) void trigger(null); }, // eslint-disable-line no-use-before-define
     changed: (state) => broadcast('engelbart:shortcuts-changed', state),
   });

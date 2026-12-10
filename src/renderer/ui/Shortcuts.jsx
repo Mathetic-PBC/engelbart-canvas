@@ -126,7 +126,7 @@ export function ShortcutsPage({ initial = null }) {
       {groups.map((group) => (
         <Group key={group.title} title={group.title} note={<span style={text(12.5, '#8f8f8f')}>{group.title === 'Everywhere' ? 'works in any app' : 'while its window is in front'}</span>}>
           {group.rows.map((row) => {
-            const binding = binds[row.id], on = !!rec && rec.id === row.id, changed = !same(binding, DEFAULTS[row.id]);
+            const binding = binds[row.id], on = !!rec && rec.id === row.id, changed = !same(binding, (state.defaults || DEFAULTS)[row.id]);
             const live = on && rec.held.length ? MODS.filter((mod) => rec.held.includes(mod)).map((mod) => symbolOf(mod)) : null;
             const prompt = row.digits ? 'Press a modifier with any number…' : row.global ? (MAC ? 'Press a shortcut, or tap ⌘ twice…' : 'Press a shortcut…') : 'Press new shortcut…';
             return (
@@ -140,7 +140,7 @@ export function ShortcutsPage({ initial = null }) {
                       ? (live ? <span style={{ display: 'inline-flex', gap: 4 }}>{live.map((cap) => <span key={cap} style={CAP}>{cap}</span>)}</span> : <span style={text(12.5, rec.error ? '#e70022' : '#0070f3', 500)}>{prompt}</span>)
                       : <Keycaps binding={binding} />}
                   </button>
-                  {changed && !on && <button type="button" data-shortcut-reset={row.id} onClick={() => reset(row.id)} style={LINK}>Reset to {comboLabel(DEFAULTS[row.id])}</button>}
+                  {changed && !on && <button type="button" data-shortcut-reset={row.id} onClick={() => reset(row.id)} style={LINK}>Reset to {comboLabel((state.defaults || DEFAULTS)[row.id])}</button>}
                 </div>
               </Row>
             );
