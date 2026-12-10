@@ -977,3 +977,34 @@ Decided 2026-10-06:
 
 On Windows 11 with Git for Windows: install from the CI artifact, open a project, open a terminal, sign in to Claude
 Code, run an @bart line and a Build, save a page from the Stage.
+
+## Windows and Linux brought up to the Mac's 0.1.29 (2026-12-09, branch platforms-0.1.29)
+
+Hudson: "update linux and windows versions to match current macos capabilities". Until now Windows and Linux shipped
+from `linux-beta-deployment`, cut from the Mac's 0.1.25 (d35a572, 2026-10-23) and about seven weeks behind (live 0.1.27,
+beta 0.1.28, while the Mac shipped 0.1.29). This branch is the Mac's 0.1.29 (22b7012) with the platform layer merged in
+(`linux-beta-deployment` c5a487e: `windows-port` and the 2026-10-18 platform round), so all three build from the Mac's
+code. David's 2026-10-25 to 10-28 work on `linux-beta-deployment` (MATH-79 to MATH-168) is not in the Mac's build and is
+not taken here either: Windows and Linux lose it until it reaches the Mac.
+
+What changed for Windows and Linux beyond the merge (the merge's own conflicts: its commit message):
+
+- The changeable shortcuts (Settings › Keyboard shortcuts, 2026-11-17) read and work with Ctrl where a Mac has ⌘ and ⌃,
+  Alt for ⌥ (`src/shared/shortcuts.cjs`: `defaultsFor`, `comboText`, `matches`, `modsOf`, `conflictFor`, `accelerator`;
+  the Settings page). A binding recorded off the Mac keeps Ctrl as ⌘'s, so shortcuts.json reads the same on either.
+  The Windows key matches nothing. Chords Windows and Linux hold (Alt+Space, Alt+Tab, Ctrl+W…) are refused there.
+- Quick capture runs on Windows and Linux, opened by Ctrl+Shift+Space (changeable). Not there: the double tap (⌘⌘ needs
+  the Mac's helper, src/native/keys.swift), and what only the helper knows of the app in front (Save page with its
+  highlight, the picture of the window in front). Its window is a plain frameless one (no panel, no vibrancy, no glass:
+  the page paints the bar's ground, capture.css). On Linux a window cannot let the mouse through and still hear it move,
+  so the overlay stays solid while shown and a press beside the bar closes it (capture.js).
+- Scholar-reader highlights are read from Chrome's profile where Windows and Linux keep it (`chromeRootFor`).
+- build/icon.ico is the Mathetic mark (it was the 2026-10-05 artwork).
+- CI runs on pushes to `platforms-*`.
+
+Still Mac only, on purpose: file follow (a moved or deleted file's library row follows it; it needs macOS's /.vol and
+Foundation, src/main/store/file-follow.cjs returns at once elsewhere), Apple Notes, HEIC and Word previews, the bundled
+Git (Windows uses Git for Windows, Linux the system's), signing (the Windows installer is unsigned: SmartScreen warns).
+
+Left for a hand test on real machines: quick capture's bar (look, focus, a press beside it, dragging) on Windows 11 and a
+GNOME/KDE Linux desktop; Ctrl+J and Ctrl+1–9 in a project.

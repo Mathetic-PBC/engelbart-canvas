@@ -23,7 +23,13 @@ const { HIGHLIGHTS, LEGACY_PDF, cleanStyle } = require('../../shared/annotation-
 
 const SCHOLAR_ID = 'dahenjhkoodjbpjheillcadbppiidmhp';
 const SCHOLAR_IDB = `IndexedDB/chrome-extension_${SCHOLAR_ID}_0.indexeddb.leveldb`;
-const DEFAULT_CHROME_ROOT = path.join(os.homedir(), 'Library', 'Application Support', 'Google', 'Chrome');
+/** Where Chrome keeps its profiles on this computer (Windows and Linux since 2026-12-09). */
+function chromeRootFor(platform = process.platform, env = process.env, home = os.homedir()) {
+  if (platform === 'win32') return path.join(env.LOCALAPPDATA || path.join(home, 'AppData', 'Local'), 'Google', 'Chrome', 'User Data');
+  if (platform === 'linux') return path.join(env.XDG_CONFIG_HOME || path.join(home, '.config'), 'google-chrome');
+  return path.join(home, 'Library', 'Application Support', 'Google', 'Chrome');
+}
+const DEFAULT_CHROME_ROOT = chromeRootFor();
 const MATCH = 0.5; // share of a highlight's words that must be under its rects for it to count as placed
 const NEAR = 3; // pages either side of the stored one searched first when a highlight is not where it says
 
@@ -705,4 +711,4 @@ async function importHighlights({ bytes, chromeRoot = DEFAULT_CHROME_ROOT, tmpRo
   return result;
 }
 
-module.exports = { importHighlights, DEFAULT_CHROME_ROOT, SCHOLAR_ID, SCHOLAR_IDB, nearestHighlight, findOnPage, wordShare, crc32c, maskCrc, snappyUncompress, readLevelDb };
+module.exports = { importHighlights, DEFAULT_CHROME_ROOT, SCHOLAR_ID, SCHOLAR_IDB, nearestHighlight, findOnPage, wordShare, crc32c, maskCrc, snappyUncompress, readLevelDb, chromeRootFor };

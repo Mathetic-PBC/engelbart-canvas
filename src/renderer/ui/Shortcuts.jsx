@@ -9,7 +9,7 @@ import React from 'react';
 import { api } from '../api.js';
 import { Group, Row, BUTTON, text } from './SettingsRows.jsx';
 import { useShortcuts, setShortcutState } from '../model/shortcuts.js';
-import { ROWS, DEFAULTS, SYMBOL, MODS, caps, comboLabel, same, keyName, modsOf, isDouble } from '../../shared/shortcuts.cjs';
+import { ROWS, DEFAULTS, MODS, MAC, symbolOf, caps, comboLabel, same, keyName, modsOf, isDouble } from '../../shared/shortcuts.cjs';
 
 const DOUBLE_MS = 450; // as the helper's (src/native/keys.swift)
 const MOD_OF_KEY = { Meta: 'cmd', Control: 'ctrl', Alt: 'opt', Shift: 'shift' };
@@ -91,7 +91,8 @@ export function ShortcutsPage({ initial = null }) {
       t.alone = false;
       const at = performance.now();
       // The same modifier pressed and released twice inside DOUBLE_MS, alone each time: a double tap.
-      if (t.last && t.lastMod === mod && at - t.last < DOUBLE_MS) { t.last = 0; void save(id, { double: mod }); return; }
+      // (a Mac's helper watches for it; off the Mac there is none, so a double tap is not taken there)
+      if (MAC && t.last && t.lastMod === mod && at - t.last < DOUBLE_MS) { t.last = 0; void save(id, { double: mod }); return; }
       t.last = at; t.lastMod = mod;
     };
     window.addEventListener('keydown', down, true);
@@ -114,7 +115,7 @@ export function ShortcutsPage({ initial = null }) {
           <span style={{ color: '#e70022', display: 'flex' }}>{WARN}</span>
           <div style={{ flex: 1, minWidth: 0 }}>
             {state.capture.why === 'helper'
-              ? <><b style={{ fontWeight: 600 }}>Engelbart can’t watch for {label} on this Mac.</b> Pick a shortcut with a key.</>
+              ? <><b style={{ fontWeight: 600 }}>Engelbart can’t watch for {label} on this {MAC ? 'Mac' : 'computer'}.</b> Pick a shortcut with a key.</>
               : <><b style={{ fontWeight: 600 }}>Engelbart couldn’t register {label}.</b> Another app may be using it. Pick another shortcut.</>}
           </div>
           <button type="button" className="hov-bd2" data-shortcut-pick="1" onClick={() => start('capture')} style={BUTTON}>Pick another</button>
@@ -124,8 +125,8 @@ export function ShortcutsPage({ initial = null }) {
         <Group key={group.title} title={group.title} note={<span style={text(12.5, '#8f8f8f')}>{group.title === 'Everywhere' ? 'works in any app' : 'while its window is in front'}</span>}>
           {group.rows.map((row) => {
             const binding = binds[row.id], on = !!rec && rec.id === row.id, changed = !same(binding, DEFAULTS[row.id]);
-            const live = on && rec.held.length ? MODS.filter((mod) => rec.held.includes(mod)).map((mod) => SYMBOL[mod]) : null;
-            const prompt = row.digits ? 'Press a modifier with any number…' : row.global ? 'Press a shortcut, or tap ⌘ twice…' : 'Press new shortcut…';
+            const live = on && rec.held.length ? MODS.filter((mod) => rec.held.includes(mod)).map((mod) => symbolOf(mod)) : null;
+            const prompt = row.digits ? 'Press a modifier with any number…' : row.global ? (MAC ? 'Press a shortcut, or tap ⌘ twice…' : 'Press a shortcut…') : 'Press new shortcut…';
             return (
               <Row key={row.id} label={row.label} hint={row.hint} data-shortcut-row={row.id}
                 detail={on && rec.error ? <div role="alert" data-shortcut-error="1" style={{ display: 'flex', alignItems: 'center', gap: 6, marginTop: 5, ...text(12.5, '#e70022') }}>{rec.error}</div> : null}>
@@ -151,7 +152,7 @@ export function ShortcutsPage({ initial = null }) {
           ) : null}
         </Group>
       ))}
-      <div style={{ marginTop: 18, ...text(12.5, '#8f8f8f') }}>⌘1–9 switches Stage and Terminal tabs and ⌘\ shows or hides the sidebar; they aren’t changeable yet.</div>
+      <div style={{ marginTop: 18, ...text(12.5, '#8f8f8f') }}>{MAC ? '⌘1–9 switches Stage and Terminal tabs and ⌘\\ shows or hides the sidebar' : 'Ctrl+\\ shows or hides the sidebar'}; {MAC ? 'they aren’t' : 'it isn’t'} changeable yet.</div>
     </div>
   );
 }

@@ -6,8 +6,10 @@
 //
 // This file is what the app holds of it: the helper (./keys.cjs), the shortcuts (./shortcuts.cjs), the windows
 // (./window.cjs) and what the bar does (./actions.cjs), and the channels its page (src/renderer/capture, with
-// ./preload.cjs) and Settings' Keyboard shortcuts page call them by. Mac only: elsewhere `createQuickCapture` answers
-// an object that does nothing, and the shortcuts page still changes the in-app ones.
+// ./preload.cjs) and Settings' Keyboard shortcuts page call them by. On Windows and Linux too since 2026-12-09, opened by a
+// chord (Ctrl+Shift+Space unless changed; the Mac's ⌘⌘ needs its helper), without what only the helper knows: what is
+// in front of it (the page to save, the window to picture). Elsewhere `createQuickCapture` answers an object that does
+// nothing.
 
 const fs = require('node:fs');
 const os = require('node:os');
@@ -47,6 +49,7 @@ function shootWindow(number, { run = execFile, dir = os.tmpdir() } = {}) {
 
 function createQuickCapture({ app, BrowserWindow, screen, globalShortcut, ipcMain, shell, homeRoot, appRoot, context, projects, library, search, docs, reveal, focusedPlace = () => null, ownState = async () => null, chatStep = () => '', bart = () => null, nameChat = () => null, classify = null, importHighlights = null, shoot = shootWindow, clipboard = null, broadcast = () => {}, trustedHandler, platform = process.platform, headless = false, register = !headless, log = () => {} }) {
   const mac = platform === 'darwin';
+  const supported = mac || platform === 'win32' || platform === 'linux';
   let frontNow = describeFront(null);
   let suspended = false;
 
@@ -56,15 +59,15 @@ function createQuickCapture({ app, BrowserWindow, screen, globalShortcut, ipcMai
     log,
   }) : null;
   // The reader's run is started as the bar opens and dropped when it closes with nothing sent (./classify.cjs).
-  const win = mac ? createCaptureWindow({
-    BrowserWindow, screen, preload: path.join(__dirname, 'preload.cjs'), headless,
+  const win = supported ? createCaptureWindow({
+    BrowserWindow, screen, preload: path.join(__dirname, 'preload.cjs'), headless, platform,
     onClosed: () => { if (classify && classify.cool) classify.cool(); background(); }, // eslint-disable-line no-use-before-define
   }) : null;
   const shortcuts = createShortcuts({
     file: path.join(homeRoot, SHORTCUTS_FILE),
     globalShortcut,
     keys,
-    enabled: mac && register,
+    enabled: supported && register,
     onCapture: () => { if (!suspended) void trigger(null); }, // eslint-disable-line no-use-before-define
     changed: (state) => broadcast('engelbart:shortcuts-changed', state),
   });
@@ -227,7 +230,7 @@ function createQuickCapture({ app, BrowserWindow, screen, globalShortcut, ipcMai
   };
   const answer = async (work) => { try { return { ok: true, ...(await work()) }; } catch (error) { log(`capture: ${error && error.message}`); return { ok: false, error: String((error && error.message) || error).slice(0, 300) }; } };
 
-  if (mac) {
+  if (supported) {
     ipcMain.handle('capture:tree', fromBar(() => actions.tree()));
     ipcMain.handle('capture:find', fromBar((query) => actions.find(text(query, 2000))));
     ipcMain.handle('capture:preview', fromBar((id) => actions.preview(text(id, 64))));

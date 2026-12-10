@@ -7,7 +7,8 @@ name: CI
 
 on:
   push:
-    branches: [windows-port]
+    # platforms-*: Windows and Linux brought up to a Mac release (2026-12-09, platforms-0.1.29)
+    branches: [windows-port, 'platforms-*']
   pull_request:
   workflow_dispatch:
 

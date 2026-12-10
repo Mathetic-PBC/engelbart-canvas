@@ -10,6 +10,11 @@ const subscribe = (channel, callback) => {
   return () => ipcRenderer.removeListener(channel, listener);
 };
 
+// The platform on <html> (2026-12-09): off the Mac there is no glass under the bar, so the page paints the bar's own ground
+// (capture.css [data-platform]); on Linux the mouse cannot pass through the window, so a press beside the bar closes it.
+const markPlatform = () => { if (document.documentElement) document.documentElement.dataset.platform = process.platform; };
+if (document.documentElement) markPlatform(); else document.addEventListener('DOMContentLoaded', markPlatform, { once: true });
+
 contextBridge.exposeInMainWorld('captureAPI', Object.freeze({
   onOpen: (callback) => subscribe('capture:open', callback),
   onClosed: (callback) => subscribe('capture:closed', callback),
@@ -19,6 +24,7 @@ contextBridge.exposeInMainWorld('captureAPI', Object.freeze({
   prefetch: (text) => ipcRenderer.send('capture:prefetch', String(text || '')),
   openToday: invoke('open-today'),
   close: () => ipcRenderer.send('capture:close'),
+  platform: process.platform,
   bar: (rect) => ipcRenderer.send('capture:bar', rect),
   solid: (on) => ipcRenderer.send('capture:solid', on === true),
   // the bar dragged by its own surface: { start: true }, then { dx, dy } from where it began, then { end: true }

@@ -113,6 +113,11 @@ document.addEventListener('mousemove', (e) => {
   api.drag({ dx: e.screenX - drag.x, dy: e.screenY - drag.y });
 });
 function endDrag() { if (!drag) return; drag = null; api.drag({ end: true }); }
+// Linux (2026-12-09): the window there cannot let a press through to the app behind it (main/capture/window.cjs), so a press
+// beside what the bar draws closes it, as a press on the app behind does on a Mac and on Windows.
+if (api.platform === 'linux') {
+  document.addEventListener('mousedown', (e) => { if (bar.open && !(e.target && e.target.closest && e.target.closest('[data-solid]'))) api.close(); }, true);
+}
 document.addEventListener('mouseup', endDrag);
 window.addEventListener('blur', endDrag);
 
@@ -208,7 +213,7 @@ function renderBar() {
 // to the right of the Command+S … also add a Command+K pill when it applies. There should be a button to go to …
 // today's note … It should just say today's note, maybe with an icon of a note").
 function renderUnder() {
-  const caps = (key) => `<span class="caps"><span class="cap sm">⌘</span><span class="cap sm">${key}</span></span>`;
+  const caps = (key) => `<span class="caps"><span class="cap sm">${api.platform === 'darwin' ? '⌘' : 'Ctrl'}</span><span class="cap sm">${key}</span></span>`;
   under.innerHTML = [
     front.noun
       ? `<button type="button" class="act" id="save-page" data-solid title="${esc(front.title)} · ${esc(front.where)}">${caps('S')}<span>Save ${esc(front.noun)}</span>${front.marks ? '<span class="x">+ highlight</span>' : ''}</button>`

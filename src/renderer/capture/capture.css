@@ -42,6 +42,8 @@ input::placeholder,textarea::placeholder{color:var(--fnt2)}
 
 /* The bar: only its contents; the glass under it has the window's own corners and shadow. */
 .bar{position:relative;border-radius:13px;overflow:hidden;box-shadow:inset 0 1px 0 var(--edge)}
+/* Off the Mac (2026-12-09) no glass lies under the bar: it paints its own ground and shadow. */
+html[data-platform]:not([data-platform=darwin]) .bar{background:var(--pan);box-shadow:inset 0 1px 0 var(--edge),0 0 0 1px var(--pan-bd),0 12px 28px rgba(0,0,0,.18),0 2px 6px rgba(0,0,0,.08)}
 /* One row at 48px: a one-line textarea (24px line + 4px above and below) between 8px of padding. As it grows, the
    logo keeps to the first line and the destination and send buttons keep to the bottom right. */
 .row{display:flex;align-items:flex-start;gap:10px;min-height:48px;padding:8px 8px 8px 16px}

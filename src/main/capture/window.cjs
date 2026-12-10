@@ -40,17 +40,22 @@ function placeOverlay(area) {
   return { x: barX - PAD.left, y: barY - PAD.top, width, height, side };
 }
 
-function createCaptureWindow({ BrowserWindow, screen, preload, headless = false, onClosed = () => {}, url = CAPTURE_URL }) {
+// Off the Mac (2026-12-09): no panels and no vibrancy, so no glass is shown (the page paints the bar's own ground), and the
+// overlay is a plain frameless window over everything. On Linux a window cannot let the mouse through to what is behind
+// it and still hear it move, so the overlay stays solid while shown and its page closes the bar on a press beside it.
+function createCaptureWindow({ BrowserWindow, screen, preload, headless = false, onClosed = () => {}, url = CAPTURE_URL, platform = process.platform }) {
+  const mac = platform === 'darwin';
+  const clickThrough = platform !== 'linux';
   let glass = null, overlay = null, shown = false, ready = null, solid = false, barRect = null, dragFrom = null;
 
   const alive = () => overlay && !overlay.isDestroyed() && glass && !glass.isDestroyed();
-  const common = { frame: false, transparent: true, resizable: false, movable: false, minimizable: false, maximizable: false, fullscreenable: false, skipTaskbar: true, show: false, type: 'panel', alwaysOnTop: true };
+  const common = { frame: false, transparent: true, resizable: false, movable: false, minimizable: false, maximizable: false, fullscreenable: false, skipTaskbar: true, show: false, alwaysOnTop: true, ...(mac ? { type: 'panel' } : {}) };
 
   function make() {
     if (alive()) return ready;
-    glass = new BrowserWindow({ ...common, width: BAR_WIDTH, height: BAR_HEIGHT, focusable: false, hasShadow: true, vibrancy: 'popover', visualEffectState: 'active', backgroundColor: '#00000000' });
+    glass = new BrowserWindow({ ...common, width: BAR_WIDTH, height: BAR_HEIGHT, focusable: false, hasShadow: mac, ...(mac ? { vibrancy: 'popover', visualEffectState: 'active' } : {}), backgroundColor: '#00000000' });
     overlay = new BrowserWindow({
-      ...common, parent: glass, width: PAD.left + BAR_WIDTH + SIDE + PAD.right, height: PAD.top + BAR_HEIGHT + BELOW + PAD.bottom, hasShadow: false, backgroundColor: '#00000000', acceptFirstMouse: true,
+      ...common, ...(mac ? { parent: glass } : {}), width: PAD.left + BAR_WIDTH + SIDE + PAD.right, height: PAD.top + BAR_HEIGHT + BELOW + PAD.bottom, hasShadow: false, backgroundColor: '#00000000', acceptFirstMouse: true,
       webPreferences: { preload, contextIsolation: true, sandbox: true, nodeIntegration: false, webSecurity: true, backgroundThrottling: false },
     });
     for (const win of [glass, overlay]) {
@@ -60,7 +65,7 @@ function createCaptureWindow({ BrowserWindow, screen, preload, headless = false,
       if (typeof win.setHiddenInMissionControl === 'function') win.setHiddenInMissionControl(true);
     }
     glass.setIgnoreMouseEvents(true);
-    overlay.setIgnoreMouseEvents(true, { forward: true });
+    overlay.setIgnoreMouseEvents(clickThrough, clickThrough ? { forward: true } : undefined);
     solid = false;
     overlay.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
     overlay.webContents.on('will-navigate', (event) => event.preventDefault());
@@ -101,7 +106,7 @@ function createCaptureWindow({ BrowserWindow, screen, preload, headless = false,
     const pointer = screen.getCursorScreenPoint(), bar = glass.getBounds();
     setSolid(pointer.x >= bar.x && pointer.x <= bar.x + bar.width && pointer.y >= bar.y && pointer.y <= bar.y + bar.height);
     if (headless) return true; // a smoke's run: the page is told and answers, and nothing is put on the desktop
-    glass.showInactive();
+    if (mac) glass.showInactive(); // off the Mac the page paints the bar's ground itself
     // A panel's show() makes it the key window and leaves the app in front as it is. Not focus(): that brings Engelbart
     // itself forward, and the page behind would lose its selection.
     overlay.show();
@@ -111,6 +116,7 @@ function createCaptureWindow({ BrowserWindow, screen, preload, headless = false,
 
   /** Whether the pointer is over something the overlay draws: elsewhere the mouse goes through to the app behind. */
   function setSolid(on) {
+    if (!clickThrough) { solid = true; return; } // Linux: solid while shown (see createCaptureWindow)
     if (!alive() || solid === !!on) return;
     solid = !!on;
     overlay.setIgnoreMouseEvents(!solid, { forward: true });
@@ -120,7 +126,7 @@ function createCaptureWindow({ BrowserWindow, screen, preload, headless = false,
     if (!alive()) { shown = false; return; }
     const was = shown;
     shown = false; dragFrom = null;
-    overlay.setIgnoreMouseEvents(true, { forward: true });
+    if (clickThrough) overlay.setIgnoreMouseEvents(true, { forward: true });
     solid = false;
     overlay.hide();
     glass.hide();
