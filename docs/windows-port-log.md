@@ -1002,6 +1002,16 @@ What changed for Windows and Linux beyond the merge (the merge's own conflicts: 
   screen": with no helper nothing says which window is in front. Save page has no stand-in yet: a link pasted into the
   bar is saved to the library as on the Mac, without the page's highlight. A helper that reads the browser in front
   (Windows UI Automation; on Linux X11 only) is what it would take.
+- Windows got that helper the same day (45ee01f): `src/native/keys-windows.cs`, the Mac helper's protocol over stdin and
+  stdout, built by scripts/build-keys.mjs with the C# compiler of the .NET Framework every Windows has (nothing added to
+  the build machine) and shipped as resources/keys/engelbart-keys.exe. It says the app in front (its file description,
+  else its process name), the window's handle and title, and for a browser (Chrome, Edge, Brave, Vivaldi, Opera,
+  Firefox, Arc…) the address in its address bar, through UI Automation (no permission asked on Windows; 300 ms at most,
+  the bar opens with what is known then). So on Windows Ctrl+K pictures the window in front (desktopCapturer's
+  `window:<handle>:0`, the bar stepped aside; the screen when that window gives no picture), and the bar offers Save
+  page for the browser's page by its address and title. Not read: the selection in front (browsers' pages do not offer
+  UI Automation's text reliably). No double tap: telling one means polling every key, a keylogger's pattern to
+  antivirus, and the app is unsigned. Linux has no helper: Wayland gives an app nothing of another's window.
 - Scholar-reader highlights are read from Chrome's profile where Windows and Linux keep it (`chromeRootFor`).
 - build/icon.ico is the Mathetic mark (it was the 2026-10-05 artwork).
 - CI runs on pushes to `platforms-*`.

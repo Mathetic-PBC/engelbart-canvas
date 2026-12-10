@@ -46,10 +46,7 @@ test('the helper, compiled and asked: ready, then what is in front for each ques
   const { buildWindowsKeys } = await import(pathToFileURL(path.join(__dirname, '..', 'scripts', 'build-keys.mjs')).href);
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'engelbart-keys-win-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
-  const cwd = process.cwd();
-  process.chdir(path.join(__dirname, '..')); // the source is named from the repository's root
-  let file;
-  try { file = buildWindowsKeys({ out: path.join(dir, 'engelbart-keys.exe') }); } finally { process.chdir(cwd); }
+  const file = buildWindowsKeys({ out: path.join(dir, 'engelbart-keys.exe') });
   assert.ok(file && fs.existsSync(file), 'compiled with the .NET Framework\'s C# compiler');
 
   const child = spawn(file, [], { stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });

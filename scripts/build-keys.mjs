@@ -6,7 +6,7 @@
 import { execFileSync } from 'node:child_process';
 import { mkdirSync, statSync, existsSync } from 'node:fs';
 import path from 'node:path';
-import { pathToFileURL } from 'node:url';
+import { pathToFileURL, fileURLToPath } from 'node:url';
 
 const SOURCE = 'src/native/keys.swift';
 const TRIPLE = { arm64: 'arm64-apple-macos12.0', x64: 'x86_64-apple-macos12.0' };
@@ -14,8 +14,10 @@ const TRIPLE = { arm64: 'arm64-apple-macos12.0', x64: 'x86_64-apple-macos12.0' }
 // Windows (2026-12-09): src/native/keys-windows.cs, what is in front (no double tap there), compiled with the C# compiler
 // of the .NET Framework every Windows has → vendor/keys/win32-x64/engelbart-keys.exe (electron-builder.config.cjs ships
 // it as resources/keys). `out` for a test's own copy.
-const WINDOWS_SOURCE = 'src/native/keys-windows.cs';
-export function buildWindowsKeys({ quiet = false, out = path.join('vendor', 'keys', 'win32-x64', 'engelbart-keys.exe'), env = process.env } = {}) {
+// csc reads a '/' in an argument as an option's start (src/native/… came out as …\\keys-windows.cs at the root, CI run
+// 48446898497): the source goes to it as a full Windows path, from this script's own folder.
+const WINDOWS_SOURCE = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'src', 'native', 'keys-windows.cs');
+export function buildWindowsKeys({ quiet = false, out = path.join(path.dirname(WINDOWS_SOURCE), '..', '..', 'vendor', 'keys', 'win32-x64', 'engelbart-keys.exe'), env = process.env } = {}) {
   if (process.platform !== 'win32') return null;
   const framework = path.join(env.SystemRoot || env.windir || 'C:\\Windows', 'Microsoft.NET', 'Framework64', 'v4.0.30319');
   const csc = path.join(framework, 'csc.exe'), wpf = path.join(framework, 'WPF');

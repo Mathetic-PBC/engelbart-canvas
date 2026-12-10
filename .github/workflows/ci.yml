@@ -41,6 +41,14 @@ jobs:
         shell: bash
         run: |
           apt_opts=(-o Acquire::Retries=3 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 -o DPkg::Lock::Timeout=60)
+          # The ubuntu-26.04 image of 2026-12-07 came with Microsoft's source alone, no Ubuntu archive ("Package 'zsh'
+          # has no installation candidate"; 20261129 had it): put the archive back when it is missing.
+          if ! grep -rqsE "archive\.ubuntu\.com|apt-mirrors\.txt|ports\.ubuntu\.com" /etc/apt/sources.list /etc/apt/sources.list.d/; then
+            codename=$(. /etc/os-release && echo "$VERSION_CODENAME")
+            key=$(ls /usr/share/keyrings/ubuntu-archive-keyring.* 2>/dev/null | head -1)
+            { echo "Types: deb"; echo "URIs: http://azure.archive.ubuntu.com/ubuntu/"; echo "Suites: $codename $codename-updates $codename-backports $codename-security"
+              echo "Components: main restricted universe multiverse"; if [ -n "$key" ]; then echo "Signed-By: $key"; fi; } | sudo tee /etc/apt/sources.list.d/engelbart-ubuntu.sources
+          fi
           for try in 1 2 3; do
             sudo timeout 240 apt-get "${apt_opts[@]}" update && sudo timeout 240 apt-get "${apt_opts[@]}" install -y xvfb libnss3 libgbm1 libasound2t64 zsh && exit 0
             echo "apt-get failed (try $try); trying again"; sleep 15
