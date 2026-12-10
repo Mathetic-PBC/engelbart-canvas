@@ -455,7 +455,7 @@ function createCapture({ context, projects, library, search, changeDoc, addLink,
     if (projectId) { try { projects.findProject(ctx, projectId); } catch { projectId = null; } }
     // a project's own document, or a file in a project's folder
     if (!projectId && path.isAbsolute(address)) {
-      const held = (await projects.listProjects(ctx)).map((project) => { try { return projects.findProject(ctx, project.id); } catch { return null; } }).find((project) => project && project.dir && address.startsWith(`${project.dir}${path.sep}`));
+      const held = (await projects.listProjects(ctx)).map((project) => { try { return projects.findProject(ctx, project.id); } catch { return null; } }).find((project) => project && project.dir && path.normalize(address).startsWith(`${project.dir}${path.sep}`)); // C:/… or mixed slashes on Windows too
       if (held) projectId = held.id;
     }
     if (!projectId) projectId = await someProject(ctx);

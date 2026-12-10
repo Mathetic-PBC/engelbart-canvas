@@ -135,7 +135,8 @@ test('the Engelbart terminal: a login shell, the terminal\'s questions answered,
   assert.deepEqual(lines, ['{"type":"a"}', '{"type":"b"}', 'partial']);
   assert.equal(out.exitCode, 0);
   const run = pty.spawned[0];
-  assert.equal(run.file, '/bin/zsh');
+  if (process.platform === 'win32') assert.match(run.file, /bash(?:\.exe)?$/i, 'Windows: Git for Windows\' bash, whatever SHELL says');
+  else assert.equal(run.file, '/bin/zsh');
   assert.ok(run.args.includes('exec claude -p'), JSON.stringify(run.args));
   assert.equal(run.options.env.TERM, 'xterm-256color');
   assert.equal(run.options.env.SECRET, 'kept-as-given', 'the caller\'s environment is the whole of it');

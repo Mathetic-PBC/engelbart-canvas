@@ -75,6 +75,7 @@
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+const { rulePath } = require('./rule-path.cjs');
 const { execFile } = require('node:child_process');
 const { randomUUID, createHash } = require('node:crypto');
 const { resolveShell, sanitizeEnvironment, loginShellArgs } = require('../terminal/launch.cjs');
@@ -693,8 +694,8 @@ const createdRow = (file) => ({ name: file.name, type: file.type, path: file.rel
  * and what is under it alone, written as Claude Code writes an absolute path in a rule ("//" then the path without its
  * leading "/"). With --permission-mode dontAsk a write anywhere else is refused, not asked.
  */
-function createRules(draft) {
-  const under = `/${path.resolve(draft)}/**`;
+function createRules(draft, platform = process.platform) {
+  const under = `${rulePath(draft, platform)}/**`;
   return `${CLAUDE_TOOLS},Edit(${under}),Write(${under})`;
 }
 
@@ -702,7 +703,7 @@ function createRules(draft) {
  * The Claude Code rule that refuses `dir` (an absolute path) and everything under it to Read, and so to Grep and Glob
  * (2026-12-05, ./day-record.cjs: what a recorder's importer keeps out of Engelbart), written as createRules writes a path.
  */
-const closedRule = (dir) => `Read(/${path.resolve(dir)}/**)`;
+const closedRule = (dir, platform = process.platform) => `Read(${rulePath(dir, platform)}/**)`;
 
 /**
  * @create's Codex settings (each a `-c key=value` in TOML): the workspace-write sandbox, its working directory the one

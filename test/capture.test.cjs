@@ -436,7 +436,7 @@ test('⌘K\'s picture and pasted ones go with what is typed; a citation or link 
   assert.deepEqual(await capture.openLink('https://example.com/awmt#cite=source'), { name: 'As We May Think' });
   assert.equal(revealed.pop().place.projectId, tutors.id);
   // A file inside a project's folder that the library does not hold: that project's window.
-  await capture.openLink(`${projects.findProject(ctx, memex.id).dir}/workspace.md#find=x&cite=you`);
+  await capture.openLink(`${path.join(projects.findProject(ctx, memex.id).dir, 'workspace.md')}#find=x&cite=you`);
   assert.equal(revealed.pop().place.projectId, memex.id);
   await assert.rejects(() => capture.openLink('javascript:alert(1)'), /cannot be opened/);
 
@@ -637,8 +637,8 @@ test('the helper: started when first needed, told what to watch, its tap and its
   assert.equal(createKeys({ file: null }).available, false);
   assert.deepEqual(await createKeys({ file: null }).front(), {});
   assert.equal(helperPath({ platform: 'linux' }), null);
-  assert.equal(helperPath({ platform: 'darwin', packaged: true, resourcesPath: '/App/Resources', exists: () => true }), '/App/Resources/keys/engelbart-keys');
-  assert.equal(helperPath({ platform: 'darwin', packaged: false, root: '/repo', arch: 'arm64', exists: () => true }), '/repo/vendor/keys/darwin-arm64/engelbart-keys');
+  assert.equal(helperPath({ platform: 'darwin', packaged: true, resourcesPath: '/App/Resources', exists: () => true }), path.join('/App/Resources', 'keys', 'engelbart-keys'));
+  assert.equal(helperPath({ platform: 'darwin', packaged: false, root: '/repo', arch: 'arm64', exists: () => true }), path.join('/repo', 'vendor', 'keys', 'darwin-arm64', 'engelbart-keys'));
   assert.equal(helperPath({ platform: 'darwin', packaged: false, root: '/repo', arch: 'arm64', exists: () => false }), null);
 });
 

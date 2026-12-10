@@ -51,9 +51,9 @@ test('documentLinks: a Discover reply\'s passage links, by who answered; citatio
   ].join('\n');
   const links = guide.documentLinks(text, '/Users/h');
   assert.deepEqual(links.map((l) => [l.key, l.label, l.find, l.to]), [
-    ['path:/Users/h/Scim.pdf', '3.2 Design Goals', 'We introduce seven design goals', 'a tool that supports'],
+    [`path:${path.normalize('/Users/h/Scim.pdf')}`, '3.2 Design Goals', 'We introduce seven design goals', 'a tool that supports'],
     ['arxiv:2312.10893', '4 Results', 'Readers skimmed', ''],
-    ['path:/Users/h/My Paper.pdf', '5 Evaluation', 'We ran a study', ''],
+    [`path:${path.normalize('/Users/h/My Paper.pdf')}`, '5 Evaluation', 'We ran a study', ''],
   ]);
 });
 
@@ -62,8 +62,11 @@ test('sourceKey: one paper however its address is spelled', () => {
   for (const spelled of ['https://arxiv.org/abs/2312.10893', 'https://www.arxiv.org/abs/2312.10893/', 'http://arxiv.org/pdf/2312.10893v3', 'https://arxiv.org/pdf/2312.10893.pdf', 'https://arxiv.org/html/2312.10893v1', 'arXiv:2312.10893']) assert.equal(k(spelled), 'arxiv:2312.10893', spelled);
   assert.equal(k('https://doi.org/10.1145/3544548.3581258'), k('doi:10.1145/3544548.3581258'));
   assert.equal(k('https://www.example.org/a/?utm_source=x'), k('http://example.org/a'));
-  assert.equal(k('file:///Users/h/My%20Paper.pdf'), k('/Users/h/My Paper.pdf'));
-  assert.equal(k('~/My Paper.pdf'), 'path:/Users/h/My Paper.pdf');
+  const paper = path.resolve('/Users/h/My Paper.pdf'); // C:\Users\h\My Paper.pdf on Windows (2026-12-09)
+  assert.equal(k(pathToFileURL(paper).href), k(paper));
+  assert.ok(k(paper).startsWith('path:'), 'a path of this computer is a source');
+  assert.equal(k('~/My Paper.pdf'), `path:${path.normalize('/Users/h/My Paper.pdf')}`);
+  assert.equal(guide.sourceKey('C:\\Users\\h\\My Paper.pdf', '/Users/h').startsWith('path:'), true, 'a Windows path is one on any computer');
   assert.equal(k('http://localhost:3000/a'), '', 'a preview is no source');
   assert.equal(k('about:blank'), '');
   assert.equal(k('some words'), '');
@@ -115,7 +118,7 @@ test('projectFiles: notes and the page, then each workspace\'s document, its arc
   fs.writeFileSync(path.join(parent, '.archive', 'x.md'), '');
   fs.mkdirSync(path.join(dir, 'assets'));
   fs.writeFileSync(path.join(dir, 'assets', 'a.md'), '');
-  const files = guide.projectFiles(dir).map((f) => path.relative(dir, f)).sort();
+  const files = guide.projectFiles(dir).map((f) => path.relative(dir, f).split(path.sep).join('/')).sort();
   assert.deepEqual(files, ['.project.md', 'Note.md', 'Parent/.archive/x.md', 'Parent/Child/workspace.md', 'Parent/workspace.md']);
   fs.rmSync(root, { recursive: true, force: true });
 });

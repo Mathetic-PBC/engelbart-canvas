@@ -464,11 +464,15 @@ test('views: a tab\'s pdf is saved aside and sent to the viewer; other downloads
 });
 
 test('passageLink: a file: address and its passage, as a document\'s link spells them (2026-12-01)', () => {
-  assert.equal(passageLink('file:///Users/h/My%20Notes/Cosmos%20Outline.md#:~:text=a%20workspace%20with'), '/Users/h/My Notes/Cosmos Outline.md#find=a%20workspace%20with&cite=you', 'a text fragment is the passage, in the person\'s own words');
-  assert.equal(passageLink('file:///Users/h/a.md#:~:text=pre-,well%2Dknown%20words,the%20end,-suf'), '/Users/h/a.md#find=well-known%20words&cite=you', 'its prefix, end and suffix let go; an encoded dash is a dash');
-  assert.equal(passageLink('file:///Users/h/a.md#find=x%20y&cite=other'), '/Users/h/a.md#find=x%20y&cite=other', 'a passage already in Engelbart\'s own spelling is kept as it is');
-  assert.equal(passageLink('file:///Users/h/How%20Might%20We%20Learn%3F.md'), '/Users/h/How Might We Learn?.md', 'no passage: the path');
-  assert.equal(passageLink('file:///Users/h/a.md#section-2'), '/Users/h/a.md', 'an ordinary anchor is no passage');
+  // the computer's own paths (C:\Users\h on Windows, 2026-12-09), as a file: address spells them there
+  const home = process.platform === 'win32' ? 'C:\\Users\\h' : '/Users/h';
+  const at = (...parts) => path.join(home, ...parts), url = (...parts) => pathToFileURL(at(...parts)).href;
+  assert.equal(passageLink(`${url('My Notes', 'Cosmos Outline.md')}#:~:text=a%20workspace%20with`), `${at('My Notes', 'Cosmos Outline.md')}#find=a%20workspace%20with&cite=you`, 'a text fragment is the passage, in the link\'s own spelling');
+  assert.equal(passageLink(`${url('a.md')}#:~:text=pre-,well%2Dknown%20words,the%20end,-suf`), `${at('a.md')}#find=well-known%20words&cite=you`, 'its prefix, end and suffix let go; an encoded dash is a dash');
+  assert.equal(passageLink(`${url('a.md')}#find=x%20y&cite=other`), `${at('a.md')}#find=x%20y&cite=other`, 'a passage already in Engelbart\'s own spelling is kept as it is');
+  assert.equal(passageLink(url('How Might We Learn?.md')), at('How Might We Learn?.md'), 'no passage: the path');
+  assert.equal(passageLink(`${url('a.md')}#section-2`), at('a.md'), 'an ordinary anchor is no passage');
+  if (process.platform !== 'win32') assert.equal(passageLink('file:///Users/h/How%20Might%20We%20Learn%3F.md'), '/Users/h/How Might We Learn?.md', 'an address written by hand');
 });
 
 test('views: a page on disk linking to a note on disk opens it as a document\'s link does, not as raw text (2026-12-01)', () => {

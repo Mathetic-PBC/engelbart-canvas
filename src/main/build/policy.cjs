@@ -20,6 +20,7 @@
 //   · network: what each CLI allows by default (web search yes; Codex's sandboxed shell no)
 
 const path = require('node:path');
+const { rulePath } = require('../bart/rule-path.cjs');
 
 // The person's MCP servers that would hand the agent the screen (Claude Code's built-in one; a Codex one of that name).
 const COMPUTER_USE = Object.freeze(['computer-use']);
@@ -57,7 +58,7 @@ function buildPolicy({ project, dataRoot, papers = [], gitDir = null }) {
  */
 function claudeSettings(policy) {
   const deny = [];
-  const rule = (target) => `/${target}`; // an absolute path is written //… (a single / is the settings file's folder)
+  const rule = (target) => rulePath(target); // an absolute path is written //… (a single / is the settings file's folder; ../bart/rule-path.cjs)
   for (const dir of policy.kept) for (const tool of EDIT_TOOLS) deny.push(`${tool}(${rule(dir)}/**)`);
   for (const record of policy.records) {
     const folder = !/\.json$/.test(record);

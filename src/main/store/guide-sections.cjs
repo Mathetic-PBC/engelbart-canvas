@@ -56,7 +56,9 @@ function sourceKey(value, home = os.homedir()) {
   if ((m = where.match(DOI_RE))) return `doi:${m[1].toLowerCase()}`;
   if (/^file:\/\//i.test(where)) { try { return `path:${path.normalize(fileURLToPath(where.replace(/#.*$/, '')))}`; } catch { return ''; } }
   if (where.startsWith('/')) return `path:${path.normalize(where)}`;
-  if (where.startsWith('~/')) return `path:${path.normalize(path.join(home, where.slice(2)))}`;
+  // Windows (2026-12-09): C:\… and \\server\share\… are paths too (until then every saved pdf there had no key)
+  if (/^(?:[A-Za-z]:[\\/]|\\\\)/.test(where)) return `path:${path.normalize(where)}`;
+  if (where.startsWith('~/') || where.startsWith('~\\')) return `path:${path.normalize(path.join(home, where.slice(2)))}`;
   if (/^https?:\/\//i.test(where)) return isPreviewAddress(where) ? '' : `url:${addressKey(where)}`;
   return '';
 }

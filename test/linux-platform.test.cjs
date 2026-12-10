@@ -23,6 +23,10 @@ const write = (file, text = '') => { fs.mkdirSync(path.dirname(file), { recursiv
 const vault = (dir) => { write(path.join(dir, '.obsidian', 'app.json'), '{}'); write(path.join(dir, 'Note.md'), '# Note\nhttps://example.org/a\n'); return dir; };
 const obsidianJson = (file, vaults) => write(file, JSON.stringify({ vaults: Object.fromEntries(vaults.map(([id, dir, ts, open]) => [id, { path: dir, ts, ...(open ? { open: true } : {}) }])) }));
 
+// Linux's own lookups that a Windows host cannot stand in for (a ':'-separated XDG_DATA_DIRS beside drive letters, a
+// command found by its mode bits): they run on the Linux runner (2026-12-09).
+const LINUX_HOST_ONLY = { skip: process.platform === 'win32' && 'Linux\'s own lookups: run on the Linux runner' };
+
 test('Obsidian on Linux: ~/.config/obsidian (or $XDG_CONFIG_HOME), Flatpak\'s and Snap\'s, all read, a vault named twice once', () => {
   const home = temp();
   const a = vault(path.join(home, 'Notes', 'Deb vault'));
@@ -69,7 +73,7 @@ test('Chromium browsers on Linux: ~/.config\'s, Flatpak\'s and Snap\'s profiles;
   profile(path.join(home, '.config', 'vivaldi'));
   profile(path.join(home, '.var', 'app', 'com.google.Chrome', 'config', 'google-chrome'));
   const found = readers.browserProfiles(home, 'linux', {});
-  const seen = found.map((one) => `${one.browser}:${path.relative(home, one.dir)}`).sort();
+  const seen = found.map((one) => `${one.browser}:${path.relative(home, one.dir).split(path.sep).join('/')}`).sort();
   assert.deepEqual(seen, [
     'Brave:.config/BraveSoftware/Brave-Browser/Default',
     'Chrome:.config/google-chrome/Default',
@@ -87,7 +91,7 @@ test('Chromium browsers on Linux: ~/.config\'s, Flatpak\'s and Snap\'s profiles;
   assert.deepEqual(readers.browserProfiles(home, 'darwin', {}), [], 'a Mac does not read ~/.config');
 });
 
-test('a browser\'s history without the sqlite3 command: read in this process (node:sqlite), as on Windows', async (t) => {
+test('a browser\'s history without the sqlite3 command: read in this process (node:sqlite), as on Windows', LINUX_HOST_ONLY, async (t) => {
   let DatabaseSync;
   try { ({ DatabaseSync } = require('node:sqlite')); } catch { t.skip('no node:sqlite'); return; }
   const dir = path.join(temp(), 'Default');
@@ -119,7 +123,7 @@ test('Firefox\'s history on Linux: ~/.mozilla/firefox, Snap\'s and Flatpak\'s pr
   assert.deepEqual(sites, [{ host: 'scholar.google.com', visits: 9 }]);
 });
 
-test('apps on Linux: found by their .desktop entries (deb, Flatpak, Snap, an AppImage\'s) and Obsidian by its settings', () => {
+test('apps on Linux: found by their .desktop entries (deb, Flatpak, Snap, an AppImage\'s) and Obsidian by its settings', LINUX_HOST_ONLY, () => {
   const home = temp();
   const system = temp();
   const entry = (dir, id, name) => write(path.join(dir, `${id}.desktop`), `[Desktop Entry]\nType=Application\nName=${name}\nName[de]=Anders\nExec=x\n\n[Desktop Action new]\nName=New Window\n`);
@@ -140,7 +144,7 @@ test('apps on Linux: found by their .desktop entries (deb, Flatpak, Snap, an App
   assert.equal(evidence.apps.Zotero.found, false, 'Zotero is found by its sign-in or ~/Zotero, as on the Mac');
 });
 
-test('the browsers on Linux: by their .desktop entries; Safari, Arc and Comet never', async () => {
+test('the browsers on Linux: by their .desktop entries; Safari, Arc and Comet never', LINUX_HOST_ONLY, async () => {
   const home = temp();
   const system = temp();
   const entry = (dir, id, name) => write(path.join(dir, `${id}.desktop`), `[Desktop Entry]\nName=${name}\n`);

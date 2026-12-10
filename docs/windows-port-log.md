@@ -1027,3 +1027,17 @@ Runs, 2026-12-09:
 - Linux container at 451e8e8, `xvfb-run electron scripts/smoke-capture.cjs`: ok. The bar opened by its channel; the pill
   "Ctrl K Add screenshot"; Ctrl+K's picture "Screenshot of the screen" (image/png); entries, questions, the picker as on
   the Mac; Settings' chips Ctrl Shift Space, Ctrl J, Ctrl 1–9; a shortcut recorded with Ctrl.
+- CI run 48438035270 (779a44e): ubuntu-latest and macos-latest green; windows-latest `npm test` 2641 tests, 2578 pass,
+  19 fail, 44 skipped (packaging and the install steps after it did not run). Seven weeks of the Mac's work had never run
+  on Windows. Real bugs among them, fixed:
+  - Claude Code's permission rules wrote a Windows path as `/C:\…`, which matches nothing: @create's Write and Edit
+    rules (its drafts could not be written), the recordings' Read rule, Build's deny rules. Now
+    `src/main/bart/rule-path.cjs` writes `//c/Users/…`, the form Claude Code matches on Windows.
+  - Guide passages (`store/guide-sections.cjs sourceKey`) had no key for a `C:\…` path: a saved pdf on Windows never lit
+    up its passages.
+  - A Codex rollout's id (`terminal/restore-plan.cjs codexRolloutId`) and the Claude app's own Claude Code
+    (`tools/detect.cjs isDesktopCopy`) were matched by `/` alone: on Windows no Codex session was found to restore.
+  - Quick capture's Open in Engelbart normalizes a file's path before finding its project (C:/… or mixed slashes).
+  The rest were tests that spelled paths with `/`, a file: address as on a Mac, or a Mac's behaviour (zsh, chmod 000):
+  written with the computer's own paths, or skipped on Windows with the reason (Linux's own lookups run on the Linux
+  runner).

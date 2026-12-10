@@ -309,7 +309,8 @@ const claudeProjectSlug = (cwd) => String(cwd || '').replace(/[^A-Za-z0-9]/g, '-
 
 /** A Codex rollout file's session id: …/sessions/YYYY/MM/DD/rollout-<time>-<uuid>.jsonl */
 function codexRolloutId(file) {
-  const match = /\/sessions\/\d{4}\/\d{2}\/\d{2}\/rollout-[^/]*?([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.jsonl$/i.exec(String(file || ''));
+  // either separator (Windows, 2026-12-09: with / alone no rollout was ever found there)
+  const match = /[\\/]sessions[\\/]\d{4}[\\/]\d{2}[\\/]\d{2}[\\/]rollout-[^\\/]*?([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.jsonl$/i.exec(String(file || ''));
   return match ? match[1].toLowerCase() : null;
 }
 

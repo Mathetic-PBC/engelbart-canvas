@@ -324,7 +324,7 @@ test('expandDoc: Copy of a note that mentions a note holding @create rows counts
   const result = await expandDoc(ctx, made.id, { kind: 'note', id: outer.id });
   assert.ok(result.text.includes(`<file name="outline.html" type="html" path="${path.join(dir, 'outline.html')}" />`), result.text);
   assert.ok(result.text.includes(`<file name="cards.json" type="json" path="${path.join(dir, 'cards.json')}" />`), result.text);
-  assert.ok(result.text.includes('<file name="gone.html" path="') && result.text.includes('gone-run/gone.html" missing="true" />'), result.text);
+  assert.ok(result.text.includes('<file name="gone.html" path="') && result.text.includes(`${path.join('gone-run', 'gone.html')}" missing="true" />`), result.text);
   assert.ok(!/made:[^"]*" missing/.test(result.text) && !result.text.includes('name="outline.html](made:'), 'no mention read as a name');
   assert.deepEqual({ files: result.files, missing: result.missing }, { files: 3, missing: 1 }, 'Inner, and the two kept files that are there; the run that is gone is missing');
 });

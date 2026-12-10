@@ -70,7 +70,7 @@ function promptOf(dataRoot, agent) {
 function toolsOf(agent) {
   if (agent === 'create') {
     return {
-      anthropic: { tools: CREATE_TOOLS, allowedTools: `${createRules(DRAFT)} --permission-mode dontAsk`, papers: false },
+      anthropic: { tools: CREATE_TOOLS, allowedTools: `${createRules(DRAFT, 'darwin')} --permission-mode dontAsk`, papers: false },
       openai: { overrides: [`-C ${DRAFT}`, ...CREATE_CODEX, 'tools.web_search=true'] },
     };
   }

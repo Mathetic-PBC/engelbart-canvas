@@ -20,6 +20,7 @@ const { ensureHome } = require('../src/main/store/home.cjs');
 const projects = require('../src/main/store/projects.cjs');
 const { normalizeModels } = require('../src/main/bart/models.cjs');
 const { createBart, createFakeBart, CLAUDE_TOOLS, CREATE_TOOLS, CREATE_CODEX, createRules, AGENTS } = require('../src/main/bart/ask.cjs');
+const { rulePath } = require('../src/main/bart/rule-path.cjs');
 const { CREATE_DIR, MAX_CREATED, SAVED_FILE, draftPath, openDraft, createdDir, createdFile, keepCreated, createdBody, createdSentence, requestSentence, readCreated, saveCreated, saveAllCreated } = require('../src/main/bart/create.cjs');
 const { CREATE_SYSTEM_PROMPT } = require('../src/main/bart/create-system-prompt.cjs');
 const { stripAgentReplies, OMITTED } = require('../src/main/bart/strip.cjs');
@@ -108,8 +109,10 @@ test('Claude Code: Write and Edit on the draft folder alone (dontAsk refuses any
   assert.ok(!/Bash/.test(call.command) && !/Bash/.test(call.env.ENGELBART_BART_RULES), 'no Bash');
   assert.match(call.command, /--restricted --setting-sources "" /);
   assert.match(call.command, /--allowedTools "\$ENGELBART_BART_RULES" --permission-mode dontAsk /);
-  assert.equal(call.env.ENGELBART_BART_RULES, `${CLAUDE_TOOLS},Edit(/${call.cwd}/**),Write(/${call.cwd}/**)`, 'writes allowed under the draft alone, an absolute path written //…');
-  assert.equal(createRules('/a/b'), `${CLAUDE_TOOLS},Edit(//a/b/**),Write(//a/b/**)`);
+  assert.equal(call.env.ENGELBART_BART_RULES, `${CLAUDE_TOOLS},Edit(${rulePath(call.cwd)}/**),Write(${rulePath(call.cwd)}/**)`, 'writes allowed under the draft alone, an absolute path written //…');
+  assert.equal(createRules('/a/b', 'darwin'), `${CLAUDE_TOOLS},Edit(//a/b/**),Write(//a/b/**)`);
+  // Windows: the drive as Claude Code matches it there (../src/main/bart/rule-path.cjs)
+  assert.equal(createRules('C:\\Users\\a\\.engelbart\\.create\\q1', 'win32'), `${CLAUDE_TOOLS},Edit(//c/Users/a/.engelbart/.create/q1/**),Write(//c/Users/a/.engelbart/.create/q1/**)`);
   for (let n = 0; call.env[`ENGELBART_BART_DIR${n}`]; n++) assert.ok(!call.env.ENGELBART_BART_RULES.includes(`(/${call.env[`ENGELBART_BART_DIR${n}`]}/**)`), 'the folders it reads (the data root holds the draft) get no write rule');
   assert.equal(call.timeout, undefined, 'no time limit (2026-12-05): a 10-minute one ended a run that was writing its page');
   assert.equal(call.prompt, withPass(CREATE_SYSTEM_PROMPT, 'create'));

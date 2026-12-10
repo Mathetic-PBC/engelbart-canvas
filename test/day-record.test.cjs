@@ -18,6 +18,7 @@ const { buildContext } = require('../src/main/bart/context.cjs');
 const { checkCitations, resolveSource } = require('../src/main/bart/cite.cjs');
 const { BART_SYSTEM_PROMPT } = require('../src/main/bart/system-prompt.cjs');
 const { createBart, closedRule } = require('../src/main/bart/ask.cjs');
+const { rulePath } = require('../src/main/bart/rule-path.cjs');
 const models = require('../src/main/bart/models.cjs');
 const { citeHref } = require('../src/shared/passage-link.cjs');
 
@@ -132,8 +133,9 @@ test('Chat\'s and Create\'s context carries the lines and may read the recording
   const last = calls.at(-1), granted = Object.keys(last.env).filter((key) => /^ENGELBART_BART_DIR\d+$/.test(key));
   assert.match(last.command, new RegExp(`--add-dir "\\$ENGELBART_BART_DIR${granted.length - 1}" --disallowedTools "\\$ENGELBART_BART_CLOSED0" --model `));
   assert.ok(granted.some((key) => last.env[key] === voice.dir));
-  assert.equal(last.env.ENGELBART_BART_CLOSED0, `Read(/${path.join(voice.dir, HELD)}/**)`);
-  assert.equal(closedRule('/a/b c'), 'Read(//a/b c/**)');
+  assert.equal(last.env.ENGELBART_BART_CLOSED0, `Read(${rulePath(path.join(voice.dir, HELD))}/**)`);
+  assert.equal(closedRule('/a/b c', 'darwin'), 'Read(//a/b c/**)');
+  assert.equal(closedRule('D:\\a\\b c\\', 'win32'), 'Read(//d/a/b c/**)');
   assert.ok(!JSON.parse(chat.contextJson.replace(/^<context_json>\n|\n<\/context_json>$/g, '')).some((entry) => entry.name === 'Omi' || entry.name === today.name), 'neither is listed: they are no project\'s, and nothing summarizes them');
 
   // Create reads them too (2026-12-05, Hudson: "create should also be able to read omi"), the importer's folder closed.

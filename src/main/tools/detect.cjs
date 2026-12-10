@@ -153,7 +153,7 @@ function desktopCopies(name, home) {
   }
   return out;
 }
-const isDesktopCopy = (file) => /\/Application Support\/Claude\/claude-code\//.test(String(file || ''));
+const isDesktopCopy = (file) => /[\\/]Application Support[\\/]Claude[\\/]claude-code[\\/]/.test(String(file || '')); // either separator
 
 /** How a program was installed, from where its file really is: this decides how it updates and whether an update can be undone. */
 function sourceOf(name, file, platform = process.platform) {

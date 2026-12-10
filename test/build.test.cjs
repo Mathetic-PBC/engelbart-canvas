@@ -21,6 +21,7 @@ const { createBuilds, createShell, checkOutput } = require('../src/main/build/ma
 const store = require('../src/main/build/store.cjs');
 const { readEnding, loadBuildPrompt, BUILD_SYSTEM_PROMPT } = require('../src/main/build/prompt.cjs');
 const { buildPolicy, claudeSettings } = require('../src/main/build/policy.cjs');
+const { rulePath } = require('../src/main/bart/rule-path.cjs');
 const { createRunner, createFakeRunner } = require('../src/main/build/runner.cjs');
 const { normalizeModels, buildChoices, resolveBuildChoice, DEFAULT_MODELS } = require('../src/main/bart/models.cjs');
 
@@ -155,9 +156,9 @@ test('the policy (2026-10-07): notes written, saved copies, papers and Engelbart
   const deny = settings.permissions.deny;
   assert.deepEqual(settings.permissions.allow, ['mcp__engelbart'], 'Engelbart\'s own tools need no classifier');
   for (const tool of ['Edit', 'Write', 'NotebookEdit']) {
-    for (const rule of [`/${assets}/**`, `/${path.join(project.dir, 'assets')}/**`, `/${paper}`, `/${path.join(project.dir, 'builds')}/**`, `/${path.join(project.dir, 'notes.pglite')}/**`, `/${path.join(project.dir, 'project.json')}`, `/${path.join(project.dir, '**', 'meta.json')}`, `/${path.join(ctx.dataRoot, 'library.pglite')}/**`]) assert.ok(deny.includes(`${tool}(${rule})`), `${tool}(${rule})`);
+    for (const rule of [`${rulePath(assets)}/**`, `${rulePath(path.join(project.dir, 'assets'))}/**`, rulePath(paper), `${rulePath(path.join(project.dir, 'builds'))}/**`, `${rulePath(path.join(project.dir, 'notes.pglite'))}/**`, rulePath(path.join(project.dir, 'project.json')), rulePath(path.join(project.dir, '**', 'meta.json')), `${rulePath(path.join(ctx.dataRoot, 'library.pglite'))}/**`]) assert.ok(deny.includes(`${tool}(${rule})`), `${tool}(${rule})`);
   }
-  assert.ok(!deny.includes(`Edit(/${project.dir}/**)`), 'notes and workspaces can be written');
+  assert.ok(!deny.includes(`Edit(${rulePath(project.dir)}/**)`), 'notes and workspaces can be written');
   assert.ok(!deny.some((rule) => rule.includes('worktrees')), 'the worktrees under the data root stay writable');
   assert.ok(deny.includes('mcp__computer-use'));
 });
