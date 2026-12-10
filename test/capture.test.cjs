@@ -591,13 +591,13 @@ test('quick capture\'s shortcut: a double tap is the helper\'s to watch, a chord
   assert.deepEqual([back.binds.capture, back.capture.ok, watched[watched.length - 1]], [{ double: 'cmd' }, true, 'cmd']);
   assert.deepEqual(Object.keys(JSON.parse(fs.readFileSync(file, 'utf8'))).sort(), ['about', 'projects'], 'only what differs from the defaults is kept');
   // read again from the file
-  assert.deepEqual(createShortcuts({ file, globalShortcut, keys: helper, onCapture: () => {} }).read().projects, { mods: ['opt'], digits: true });
+  assert.deepEqual(createShortcuts({ file, globalShortcut, keys: helper, onCapture: () => {}, mac: true }).read().projects, { mods: ['opt'], digits: true });
 
   // with no helper a double tap cannot be watched
-  const none = createShortcuts({ file: path.join(dir, 'other.json'), globalShortcut, keys: null, onCapture: () => {} });
+  const none = createShortcuts({ file: path.join(dir, 'other.json'), globalShortcut, keys: null, onCapture: () => {}, mac: true });
   assert.deepEqual(none.apply(), { ok: false, why: 'helper' });
   // a hidden run registers nothing
-  const off = createShortcuts({ file: path.join(dir, 'off.json'), globalShortcut, keys: helper, onCapture: () => {}, enabled: false });
+  const off = createShortcuts({ file: path.join(dir, 'off.json'), globalShortcut, keys: helper, onCapture: () => {}, enabled: false, mac: true });
   assert.deepEqual(off.apply(), { ok: false, why: 'off' });
 });
 
