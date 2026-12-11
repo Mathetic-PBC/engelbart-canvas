@@ -1368,6 +1368,12 @@ export default function Workspace({ tree, library, initialWorkspaceId, initialTa
       : { state: 'made', busy: !!pageMadeFile.saving, crumb: '', onSave: () => saveMade({ ...pageMade, name: pageMadeFile.name || pageMade.name }), onNote: topic ? () => noteOnMade({ ...pageMade, name: pageMadeFile.name || pageMade.name }) : null }
     : null;
 
+  // Recordings (2026-12-11, workspace/RecordingsPanel.jsx): the readable page main made of a session, on the Stage.
+  const openRecording = React.useCallback((file) => {
+    if (!stageRef.current || !file) return;
+    showRight('stage');
+    stageRef.current.openFile(file, {});
+  }, [showRight]);
   const openZoteroPdf = React.useCallback((file) => {
     if (!stageRef.current || !file) return;
     showRight('stage');
@@ -2780,6 +2786,7 @@ export default function Workspace({ tree, library, initialWorkspaceId, initialTa
           onDropItems={addDroppedHere}
           onAddInput={(input, folderId) => addInputTo(input, folderId)}
           onPickDisk={pickFromDiskTo}
+          onOpenRecording={openRecording}
           onNewNote={topic ? newNoteIn : null}
           onPickRepo={pickRepoTo}
           folders={folders}

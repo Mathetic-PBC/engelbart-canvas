@@ -13,7 +13,7 @@ const db = require('../src/main/store/db.cjs');
 const { ensureHome } = require('../src/main/store/home.cjs');
 const projects = require('../src/main/store/projects.cjs');
 const daily = require('../src/main/store/daily.cjs');
-const { dayRecord, quickNotes, voiceRecordings, nowLine, localDay, withDirs, isHeld, HELD } = require('../src/main/bart/day-record.cjs');
+const { dayRecord, quickNotes, voiceRecordings, recordingFolders, nowLine, localDay, withDirs, isHeld, HELD } = require('../src/main/bart/day-record.cjs');
 const { buildContext } = require('../src/main/bart/context.cjs');
 const { checkCitations, resolveSource } = require('../src/main/bart/cite.cjs');
 const { BART_SYSTEM_PROMPT } = require('../src/main/bart/system-prompt.cjs');
@@ -58,6 +58,8 @@ test('dayRecord: the time now, a line per folder, and the recordings\' folder to
 
   const voice = recordings(), plain = tmp('plain');
   write(path.join(plain, '2026-12-04', 'notes.md'), 'a folder of the library that no importer keeps');
+  // 2026-12-11: a day of audio alone (not transcribed yet, or every conversation held) is no day Chat can read.
+  write(path.join(voice.dir, '2026-12-06', '2026-12-06 08-00-00.opus'), 'OggS');
   const rows = [
     { id: 'a', type: 'folder', name: 'Omi', folder_path: voice.dir, path: null },
     { id: 'b', type: 'folder', name: 'Plain', folder_path: plain, path: null },
@@ -65,7 +67,8 @@ test('dayRecord: the time now, a line per folder, and the recordings\' folder to
     { id: 'd', type: 'md', name: 'A note', path: path.join(voice.dir, 'x.md') },
     { id: 'e', type: 'folder', name: 'Omi again', folder_path: voice.dir, path: null },
   ];
-  assert.deepEqual(voiceRecordings(rows), [{ name: 'Omi', dir: voice.dir, days: ['2026-12-04', '2026-12-05'] }], 'the folder the importer keeps, once');
+  assert.deepEqual(voiceRecordings(rows), [{ name: 'Omi', dir: voice.dir, days: ['2026-12-04', '2026-12-05'] }], 'the folder the importer keeps, once, and only its days with a transcript');
+  assert.deepEqual(recordingFolders(rows), [{ id: 'a', name: 'Omi', dir: voice.dir, dayFolders: ['2026-12-04', '2026-12-05', '2026-12-06'] }], 'every day folder, for the Recordings panel');
   assert.deepEqual(voiceRecordings([{ type: 'folder', name: 'Home', folder_path: voice.dir }], voice.dir), [], 'never the home folder');
 
   const today = daily.dailyName(now), out = dayRecord({ dataRoot: root, rows, now });
@@ -74,7 +77,8 @@ test('dayRecord: the time now, a line per folder, and the recordings\' folder to
   assert.equal(out.lines[0], nowLine(now));
   assert.match(out.lines[0], /^now: Saturday,? 5 December 2026, 14:40 where the person is \(UTC[+-]\d\d:\d\d\); \d\d:\d\d UTC on \d\d-\d\d-2026$/);
   assert.equal(out.lines[1], `quick notes: ${notes} (what the person typed into the quick capture bar; a file a day named mm-dd-yyyy.md by the UTC date; 3 days from 11-22-2026 to 01-02-2027; none yet for today, ${today})`);
-  assert.equal(out.lines[2], `voice recordings: ${voice.dir} ("Omi": transcripts of what was said around the person; a folder a day named yyyy-mm-dd by their local date, a .md per conversation named by when it started; 2 days from 2026-12-04 to 2026-12-05; today's is 2026-12-05; never open its .omi-import folder)`);
+  assert.equal(out.lines[2], `voice recordings: ${voice.dir} ("Omi": transcripts of what was said around the person; a folder a day named yyyy-mm-dd by their local date, a .md per conversation named by when it started; those from Omi's cloud mark a turn "**Speaker A** · m:ss", minutes into the conversation, its words on the next line; 2 days from 2026-12-04 to 2026-12-05; today's is 2026-12-05; never open its .omi-import folder)`);
+  assert.match(dayRecord({ dataRoot: root, rows, now: new Date(2026, 11, 6, 9) }).lines[2], /; none yet for today, 2026-12-06;/, 'a day of audio alone is not sent to as today\'s');
   assert.equal(localDay(now), '2026-12-05');
 
   // Today's note, once there is one; a single day reads as one.

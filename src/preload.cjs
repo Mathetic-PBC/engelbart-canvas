@@ -126,6 +126,12 @@ const engelbartAPI = Object.freeze({
   // mentioned item opens: { path, source } a pdf for the paper viewer, { url, external } a page for the default browser, or { error }.
   // Build 5: the status's `sync` also has { groups, problems }; zoteroList('') is My Library and each group; an item's key
   // here and on the channels below is its ref, `g<groupID>:<key>` for a group's.
+  // The Recordings panel (2026-12-11, main/omi/ipc.cjs): the voice recordings' folders and days, one day's sessions, the
+  // readable page of some of a day's conversations (its path, opened on the Stage), and Engelbart Recorder opened.
+  recordings: invoke('recordings'),
+  recordingsDay: invoke('recordings-day'),
+  recordingsPage: invoke('recordings-page'),
+  openRecorder: invoke('open-recorder'),
   zoteroSync: invoke('zotero-sync'),
   zoteroList: invoke('zotero-list'),
   zoteroOpen: invoke('zotero-open'),
