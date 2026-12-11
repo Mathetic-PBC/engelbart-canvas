@@ -674,6 +674,21 @@ const Stage = React.forwardRef(function Stage({ projectId, visible, full, onFull
     setCuriusNow((now) => (now ? { ...now, [key]: on } : now));
     Promise.resolve(api.curiusOptions({ [key]: on })).then((status) => { if (status) setCuriusNow(status); }, (error) => { if (onError) onError(error); });
   };
+  // The ad blocker (2026-11-30, main/browser/adblock.cjs): a web page's menu has its switch, the same one Settings ›
+  // Stage has; a switch in either (or another window) is heard here.
+  const [adblockOn, setAdblockOn] = React.useState(null); // null until main says, or an app without it
+  React.useEffect(() => {
+    if (typeof api.adblock !== 'function') return undefined;
+    let live = true;
+    api.adblock().then((value) => { if (live) setAdblockOn(!(value && value.on === false)); }).catch(() => {});
+    const off = typeof api.onAdblock === 'function' ? api.onAdblock((value) => { if (live && value) setAdblockOn(value.on !== false); }) : () => {};
+    return () => { live = false; off(); };
+  }, []);
+  const setAdblock = (on) => {
+    if (typeof api.setAdblock !== 'function') return;
+    setAdblockOn(on);
+    Promise.resolve(api.setAdblock(on)).then((value) => { if (value) setAdblockOn(value.on !== false); }, (error) => { setAdblockOn(!on); if (onError) onError(error); });
+  };
   const pdfRow = pdf && pdf.rowId ? (library || []).find((r) => r && r.id === pdf.rowId) || null : null;
   const pdfAddress = pdf ? (pdfRow ? pdfRow.url || '' : pdf.url || '') : '';
   const curiusHere = curiusOn && (pdf ? /^https?:/i.test(pdfAddress) : !!web && /^https?:/i.test(web.url || ''));
@@ -1796,7 +1811,7 @@ const Stage = React.forwardRef(function Stage({ projectId, visible, full, onFull
           <button type="button" className="hov-wash" data-stage-box={boxing === tab.id ? 'on' : 'off'} aria-pressed={boxing === tab.id} onClick={() => quiet(api.browserBox(tab.id))} aria-label="Box part of the page" title="Box part of the page (or hold ⌥ and drag)" style={{ ...ICON_BUTTON, display: 'flex', alignItems: 'center', justifyContent: 'center', background: boxing === tab.id ? '#f2f2f2' : 'transparent', color: boxing === tab.id ? '#0070f3' : '#4d4d4d' }}><BoxGlyph /></button>
         )}
         {annotMenu && source && !typing && (
-          <AnnotationMenu at={annotMenu} anchor={slidersRef} settings={annot} sections={sectionsHere ? sectionsHere.length : 0} onStyle={pickStyle} onSections={showSections} curius={null /* its own switch for the page went (2026-11-22, Hudson: "Get rid of the top one because it's redundant"): Write and Read are the switches */} onCurius={setCurius} curiusOptions={curiusOn ? { write: curiusNow.write !== false, read: curiusNow.read !== false } : null} onCuriusOption={setCuriusOption} onClose={closeAnnotMenu} />
+          <AnnotationMenu at={annotMenu} anchor={slidersRef} settings={annot} sections={sectionsHere ? sectionsHere.length : 0} onStyle={pickStyle} onSections={showSections} curius={null /* its own switch for the page went (2026-11-22, Hudson: "Get rid of the top one because it's redundant"): Write and Read are the switches */} onCurius={setCurius} curiusOptions={curiusOn ? { write: curiusNow.write !== false, read: curiusNow.read !== false } : null} onCuriusOption={setCuriusOption} adblock={!pdf && web ? adblockOn : null} onAdblock={setAdblock} onClose={closeAnnotMenu} />
         )}
         {saving && saveState === 'none' && <SaveCard key={pageInput} title={pageTitle || stripScheme(pageInput)} onSave={save.onSave} onClose={() => setSaving(false)} cardRef={saveCard} />}
         {/* A note on what is in front (2026-11-15, where the ⋮ menu was): named after it, its first line the item's

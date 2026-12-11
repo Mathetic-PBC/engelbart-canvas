@@ -54,8 +54,10 @@ module.exports = {
   files: [
     'package.json',
     ...(source
-      ? [{ from: source, to: 'src', filter: ['main/**/*.cjs', 'main/**/*.html', 'shared/**/*.cjs', 'preload.cjs', 'post-it-preload.cjs'] }]
-      : ['src/main/**/*.cjs', 'src/main/**/*.html', 'src/shared/**/*.cjs', 'src/preload.cjs', 'src/post-it-preload.cjs']),
+      ? [{ from: source, to: 'src', filter: ['main/**/*.cjs', 'main/**/*.html', 'main/browser/adblock/*.{gz,json,txt}', 'shared/**/*.cjs', 'preload.cjs', 'post-it-preload.cjs'] }]
+      : ['src/main/**/*.cjs', 'src/main/**/*.html', 'src/main/browser/adblock/*.{gz,json,txt}', 'src/shared/**/*.cjs', 'src/preload.cjs', 'src/post-it-preload.cjs']),
+    // src/main/browser/adblock: the Stage's ad blocker's lists (lists.txt.gz, lists.json) and the
+    // vendored engine's licences, read at runtime (browser/adblock.cjs); the engine itself is a .cjs.
     // src/main/**/*.html: pages main opens itself (2026-10-13: the Full Disk Access helper, the Agent trace).
     // The E2B sandbox's helpers (src/main/sandbox): uploaded into each sandbox and run there, never on the Mac.
     'src/main/sandbox/*.py',

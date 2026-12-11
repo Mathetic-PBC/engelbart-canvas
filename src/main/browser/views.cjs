@@ -566,7 +566,7 @@ function decide(shared, member, contents, permission, details) {
   return shared.decided.get(key);
 }
 
-function joinSession(browsing, member) {
+function joinSession(browsing, member, adblock = null) {
   let shared = sessions.get(browsing);
   if (!shared) {
     shared = { members: new Set(), decided: new Map() };
@@ -598,6 +598,8 @@ function joinSession(browsing, member) {
     // Every page in the session has the highlights' preload (MATH-54 build 2): a tab adopt() built around a webContents
     // Chromium made gets it as well, which a preload in a view's webPreferences would not reach.
     if (typeof browsing.registerPreloadScript === 'function') browsing.registerPreloadScript({ type: 'frame', id: PAGE_PRELOAD_ID, filePath: PAGE_PRELOAD });
+    // The ad blocker (2026-11-30, ./adblock.cjs) takes the session's onBeforeRequest, for requests a Stage page makes.
+    if (adblock) adblock.attach(browsing, { owns: (contents) => !!ownerOf(contents) });
   }
   shared.members.add(member);
   return shared;
@@ -607,7 +609,7 @@ function joinSession(browsing, member) {
 // the Stage (2026-11-30; shared/page-zoom.cjs).
 const { ZOOM_STEPS, nextZoom, zoomCommand } = require('../../shared/page-zoom.cjs');
 
-function createBrowserViews({ electron, getWindow, send, appName, fileRoot, onLayerChange = () => {}, pdfDir = path.join(os.tmpdir(), 'engelbart-pdf'), partition = PARTITION, pageMarks = null, pageTheirs = null, saveLink = null, pageText = null, mention = null, newId = randomUUID, nextShortcut = () => null }) {
+function createBrowserViews({ electron, getWindow, send, appName, fileRoot, onLayerChange = () => {}, pdfDir = path.join(os.tmpdir(), 'engelbart-pdf'), partition = PARTITION, pageMarks = null, pageTheirs = null, saveLink = null, pageText = null, mention = null, newId = randomUUID, nextShortcut = () => null, adblock = null }) {
   const { WebContentsView, session, Menu, clipboard, dialog, shell, screen = null } = electron;
   const entries = new Map(); // tab id -> { view, error, requested, pending, seq, found }
   const popups = new Set(); // child windows opened by pages
@@ -647,7 +649,7 @@ function createBrowserViews({ electron, getWindow, send, appName, fileRoot, onLa
   function configureSession() {
     if (configured) return;
     configured = true;
-    shared = joinSession(session.fromPartition(partition), member);
+    shared = joinSession(session.fromPartition(partition), member, adblock);
   }
 
   /** GitHub's sign-in cookies in the Stage's session, gone (endedGithubSession): the next GitHub page is asked for signed out. */
@@ -1827,6 +1829,7 @@ function createBrowserViews({ electron, getWindow, send, appName, fileRoot, onLa
     popups.add(popup);
     const contents = popup.webContents;
     protect(contents, from);
+    if (adblock) adblock.page(contents);
     contents.setWindowOpenHandler(windowOpenHandler(from, contents));
     const title = () => {
       if (popup.isDestroyed()) return;
@@ -1866,6 +1869,7 @@ function createBrowserViews({ electron, getWindow, send, appName, fileRoot, onLa
 
     const contents = view.webContents;
     protect(contents, id);
+    if (adblock) adblock.page(contents);
     listenToPage(contents, id, entry);
     contents.setWindowOpenHandler(windowOpenHandler(id, contents));
     contents.on('did-create-window', (popup) => watchPopup(popup, id));

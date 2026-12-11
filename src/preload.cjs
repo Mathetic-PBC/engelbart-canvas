@@ -484,6 +484,10 @@ const engelbartAPI = Object.freeze({
   spellingGuesses: (word) => { try { return webFrame.getWordSuggestions(String(word)); } catch { return []; } },
   onSpellingReplace: (callback) => subscribe('spelling:replace', callback),
   onSpellingLearned: (callback) => subscribe('spelling:learned', callback),
+  // The Stage's ad blocker (2026-11-30): { on }, a switch of it (true | false) → { on }, and every switch heard.
+  adblock: invoke('adblock'),
+  setAdblock: invoke('set-adblock'),
+  onAdblock: (callback) => subscribe('engelbart:adblock', callback),
   annotationSettings: invoke('annotation-settings'),
   setAnnotationStyle: invoke('set-annotation-style'),
   setSectionsHidden: invoke('set-sections-hidden'),

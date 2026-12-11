@@ -1,0 +1,10 @@
+lists.txt.gz holds EasyList and EasyPrivacy, unchanged, as published at https://easylist.to/:
+  Version: 202612112237; Title: EasyList; Last modified: 11 Dec 2026 22:37 UTC
+  Version: 202612112237; Title: EasyPrivacy; Last modified: 11 Dec 2026 22:37 UTC
+
+The EasyList authors (https://easylist.to/) are the source of this material.
+
+EasyList's repository is dual licensed under the GNU General Public License version 3 (or later) and Creative Commons
+Attribution-ShareAlike 3.0 Unported (or later), at the user's option (https://easylist.to/pages/licence.html).
+Engelbart uses these two lists under Creative Commons Attribution-ShareAlike 3.0 Unported:
+https://creativecommons.org/licenses/by-sa/3.0/legalcode
