@@ -499,6 +499,7 @@ const engelbartAPI = Object.freeze({
   curiusDisconnect: invoke('curius-disconnect'),
   curiusOptions: invoke('curius-options'), // { write?, read? } → the status (2026-11-22: the two switches)
   curiusPage: invoke('curius-page'), // (address) → { linkId, people, highlights } | null: what Curius has on a page
+  curiusSaved: invoke('curius-saved'), // (address, title): a web page saved here, to Curius too when that is on (2026-12-11)
   curiusPast: invoke('curius-past'), // 'all' | 'none': the highlights made before connecting
   onCurius: (callback) => subscribe('engelbart:curius', callback),
   onAnnotationSettings: (callback) => subscribe('engelbart:annotation-settings', callback),

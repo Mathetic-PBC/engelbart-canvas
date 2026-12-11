@@ -999,6 +999,8 @@ module.exports = {
   normalizeSafari,
   shownLocation,
   withCopy,
+  chromiumProfiles,
+  chromiumKept,
   checkResult,
   probe,
   CHECK_TIMEOUT_MS,

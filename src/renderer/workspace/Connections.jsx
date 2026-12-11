@@ -143,7 +143,7 @@ export function CuriusConnection({ status, busy, error, onAction, onOption = () 
   const pending = (!connected || signedOut) && (!!status?.pending || busy === 'connect');
   const problem = error || status?.error || '';
   const named = status?.name ? ` · ${status.name}` : '';
-  const description = !status ? 'Checking connection…' : pending ? 'Sign in to Curius in the window that opened' : signedOut ? `Signed out${named}` : connected ? `Connected${named}` : 'Not connected';
+  const description = !status ? 'Checking connection…' : pending && status.reading ? `Reading ${status.browserName || 'Chrome'}'s sign-in to Curius` : pending ? 'Sign in to Curius in the window that opened' : signedOut ? `Signed out${named}` : connected ? `Connected${named}` : 'Not connected';
   return <Row data-connection="curius" icon={<CuriusIcon />} label="Curius"
     hint={<span role="status" style={{ display: 'flex', alignItems: 'center', gap: 6, overflowWrap: 'anywhere' }}>{(pending || (connected && status.syncing)) && <Spinner />}<span style={{ minWidth: 0 }}>{description}</span></span>}
     detail={<>
@@ -153,6 +153,20 @@ export function CuriusConnection({ status, busy, error, onAction, onOption = () 
       {connected && <CuriusSwitch label="Read from Curius" name="read" on={status.read !== false} onChange={(on) => onOption('read', on)} />}
       {/* whose highlights reading shows (2026-11-22, Hudson: "the default should be only people I follow"): off, the people followed */}
       {connected && status.read !== false && <CuriusSwitch label="Show everyone, not only people I follow" name="everyone" on={status.everyone === true} onChange={(on) => onOption('everyone', on)} />}
+      {/* Chrome's sign-in (2026-12-11, Hudson: "Add the ability for Curious to take Chrome sign-in"): taken when the one here is
+          refused or missing, so a sign-in Curius renewed in Chrome reaches Engelbart without signing in twice */}
+      {connected && status.browserName && <CuriusSwitch label={`Use ${status.browserName}'s sign-in`} name="browser" on={status.browser !== false} onChange={(on) => onOption('browser', on)} />}
+      {/* ⌘S (2026-12-11, Hudson: "when I do Command+S and save a website, that should also save it to my Curius ... I should
+          be able to toggle that off as well in the Curius settings"): on unless switched off; only what is saved from now */}
+      {connected && <CuriusSwitch label="Save pages to Curius when I save them" name="saves" on={status.saves !== false} onChange={(on) => onOption('saves', on)} />}
+      {/* the website (2026-12-11): the Stage's sliders menu has the same switch; its folder named, and chosen again here */}
+      {connected && status.siteable && <CuriusSwitch label="Save to my website" name="site" on={status.site === true} onChange={(on) => onOption('site', on)} />}
+      {connected && status.siteable && status.siteName && (
+        <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginTop: 8 }}>
+          <span data-curius-site-name style={{ flex: 1, minWidth: 0, ...text(13, '#4d4d4d'), overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{status.siteName}</span>
+          <button type="button" className="hov-bd2" data-curius-option="chooseSite" onClick={() => onOption('chooseSite', true)} style={bordered(false)}>Change</button>
+        </div>
+      )}
       {problem && <p role="alert" style={note('var(--red-600)')}>{problem}</p>}
     </>}>
     {signedOut && <button type="button" className="hov-bd2" data-connection-action="connect" disabled={!!busy} onClick={() => onAction('connect')} style={bordered(!!busy)}>Sign in again</button>}

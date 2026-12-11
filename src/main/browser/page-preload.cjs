@@ -126,6 +126,11 @@ const MAX_SECTIONS = 100;
 // names them in the page's highlight registry too, with no paint of its own: which passages are Curius's can be read
 // there.
 const THEIRS = 'engelbart-curius';
+// Other people's are drawn in a look of their own (2026-12-11; Hudson, Dec 1: "curius highlights from others should look
+// different"): a dotted grey underline, as a reader's popular highlights are, where the person's own are a band or a solid
+// line in their colour. The person's own highlights there (made in Chrome) keep the page's style, as before.
+/** The ::highlight() name another person's Curius highlight is painted under, on its passage's ground (main's MARK_CSS). */
+const theirsPaint = (ground) => `${THEIRS}-${ground === 'dark' ? 'dark' : 'light'}`;
 /** The hue Curius gives a name (its extension's own sum over the first name's letters), for a person's pale colour. */
 function curiusHue(name) {
   let sum = 0;
@@ -339,6 +344,43 @@ function textAround(text, start, end, size = PAGE_TEXT) {
   if (from > 0) { const space = text.indexOf(' ', from); from = space >= 0 && space < start ? space + 1 : from; }
   if (to < text.length) { const space = text.lastIndexOf(' ', to); to = space >= end ? space : to; }
   return text.slice(from, to).trim();
+}
+
+// A highlight as Curius's extension finds it on a page (2026-12-11; its content script, 0.3.18: the selection's text nodes
+// as they are, and context grown a letter at a time on each side until the whole is one of a kind in the page's text and
+// has more than CURIUS_MIN letters each side). Its page text is every text node under <body> joined, script and style
+// included, nothing collapsed but a carriage return made a line feed. Engelbart's quote (textMap) spaces the words out, so
+// a highlight sent with it was found in Chrome only where the source had no line break inside it.
+const CURIUS_MIN = 15;
+const CURIUS_GROW = 4000; // letters of context grown at most (the extension has no limit; a passage the page repeats endlessly stops here)
+const curiusLetters = (value) => String(value).replace(/\r/g, '\n');
+/** Whether `part` is in `text` once and only once (the extension's own test: split's pieces, so not overlapping). */
+function onceIn(text, part) {
+  const at = text.indexOf(part);
+  return at >= 0 && text.indexOf(part, at + part.length) < 0;
+}
+/**
+ * Curius's form of a highlight → { rawText, contextBefore, contextAfter }, or null. `texts`: every text node under the
+ * body, in order, as they are; the highlight runs from `startOffset` in texts[from] to `endOffset` in texts[to].
+ */
+function curiusForm(texts, from, startOffset, to, endOffset) {
+  if (!Array.isArray(texts) || !(from >= 0) || !(to >= from) || to >= texts.length) return null;
+  const nodes = texts.slice(from, to + 1).map(String);
+  const rawText = curiusLetters(nodes.map((v, i) => (nodes.length === 1 ? v.slice(startOffset, endOffset) : i === 0 ? v.slice(startOffset) : i === nodes.length - 1 ? v.slice(0, endOffset) : v)).join(''));
+  if (!rawText.trim()) return null;
+  const page = curiusLetters(texts.join(''));
+  let grown = rawText, left = 0, grew = 0;
+  let back = from, r = startOffset - 1; // the letter before, walking back through the nodes before
+  let ahead = to, i = endOffset; // the letter after, walking on
+  while ((!onceIn(page, grown) || (left <= CURIUS_MIN && back != null) || (grown.length - left - rawText.length <= CURIUS_MIN && ahead != null)) && (ahead != null || back != null) && grew < CURIUS_GROW) {
+    if (ahead != null) {
+      if (i < texts[ahead].length) { grown += curiusLetters(texts[ahead][i]); i += 1; grew += 1; } else { ahead = ahead + 1 < texts.length ? ahead + 1 : null; i = 0; }
+    }
+    if (back != null) {
+      if (r >= 0) { grown = curiusLetters(texts[back][r]) + grown; r -= 1; left += 1; grew += 1; } else { back = back > 0 ? back - 1 : null; if (back != null) r = texts[back].length - 1; }
+    }
+  }
+  return { rawText, contextBefore: grown.slice(0, left), contextAfter: grown.slice(left + rawText.length) };
 }
 
 /** A quote as main keeps it, spaced as the text is: each run of whitespace one space. */
@@ -874,9 +916,10 @@ function runInPage() {
       if (!groups.has(name)) groups.set(name, []);
       groups.get(name).push(range);
     }
-    // Curius's, in the style this page's new marks get (never in focus: they are not the person's to remove)
+    // Curius's: the person's own in the style this page's new marks get, other people's in their own look (theirsPaint);
+    // never in focus: they are not the person's to remove
     for (const one of theirs.values()) {
-      const name = paintName(ink.current, one.ground, false);
+      const name = one.me ? paintName(ink.current, one.ground, false) : theirsPaint(one.ground);
       if (!groups.has(name)) groups.set(name, []);
       groups.get(name).push(one.range);
     }
@@ -907,18 +950,48 @@ function runInPage() {
     return range;
   }
 
+  /**
+   * Curius's form (curiusForm) of each [id, Range], over the body's text nodes as its extension walks them (every one,
+   * nothing skipped) → Map id → form. A range that does not start and end in text is left out (sent with its words).
+   */
+  function curiusForms(pairs) {
+    const out = new Map(), body = document.body;
+    if (!body || !pairs.length) return out;
+    const walker = document.createTreeWalker(body, NodeFilter.SHOW_TEXT), index = new Map(), texts = [];
+    for (let n = walker.nextNode(); n; n = walker.nextNode()) { index.set(n, texts.length); texts.push(n.nodeValue || ''); }
+    for (const [id, range] of pairs) {
+      try {
+        const a = index.get(range.startContainer);
+        let b = index.get(range.endContainer), end = range.endOffset;
+        if (b != null && end === 0 && b > 0) { b -= 1; end = texts[b].length; } // ends where a text node begins: the one before, whole
+        if (a == null || b == null || b < a) continue;
+        const form = curiusForm(texts, a, range.startOffset, b, end);
+        if (form) out.set(id, form);
+      } catch { /* left without: sent with its words, as before */ }
+    }
+    return out;
+  }
+  // The marks kept before Curius's form was (main says which have it, `curius`): theirs worked out once, as the page shows
+  // them, and kept on the mark, so a highlight Curius was sent that its extension cannot find goes again (curius.cjs).
+  function formsLater(pairs) {
+    if (!pairs.length) return;
+    const run = () => { for (const [id, form] of curiusForms(pairs.filter(([id]) => painted.has(id)))) ipcRenderer.send(CHANNELS.patch, { id, curius: form }); };
+    if (typeof requestIdleCallback === 'function') requestIdleCallback(run, { timeout: 5000 }); else setTimeout(run, 500);
+  }
+
   /** Each mark found and tinted; → the ones not found. */
   function place(marks) {
     if (!marks.length) return [];
-    const map = textMap(textNodes()), missed = [];
+    const map = textMap(textNodes()), missed = [], formless = [];
     for (const m of marks) {
       // a note with no passage (2026-11-11): where it was typed; its "passage" is an empty range that paints nothing
       if (m && !m.quote && !m.box && spotInput(m.spot)) { painted.set(m.id, noPassage()); spots.set(m.id, spotInput(m.spot)); learn(m); continue; }
       if (!m || !m.quote || m.box) continue; // a box is no passage (boxes, below)
       const at = anchor(map.text, m.quote), range = at && domRange(rangeOf(map, at.start, at.end));
-      if (range) { painted.set(m.id, range); quotes.set(m.id, m.quote); learn(m); } else missed.push(m);
+      if (range) { painted.set(m.id, range); quotes.set(m.id, m.quote); learn(m); if (!m.curius) formless.push([m.id, range]); } else missed.push(m);
     }
     reground();
+    formsLater(formless);
     return missed;
   }
 
@@ -1949,7 +2022,9 @@ function runInPage() {
     if (selection) selection.removeAllRanges();
     reground();
     if (note) editNote(id); else focusHighlight(id);
-    ipcRenderer.invoke(CHANNELS.keep, { quote: got.quote, note }).then((mark) => mark, () => null).then((mark) => {
+    let curius = null;
+    try { curius = curiusForms([[id, got.range]]).get(id) || null; } catch { curius = null; }
+    ipcRenderer.invoke(CHANNELS.keep, { quote: got.quote, note, ...(curius ? { curius } : {}) }).then((mark) => mark, () => null).then((mark) => {
       if (!painted.has(id)) return;
       if (!mark || typeof mark.id !== 'string') { forget(id); paint(); drawNotes(); return; }
       rekey(id, mark, note);
@@ -2441,4 +2516,4 @@ function runInPage() {
 }
 
 if (typeof window !== 'undefined' && typeof document !== 'undefined' && typeof require === 'function') runInPage();
-else if (typeof module === 'object' && module && module.exports) module.exports = { CHANNELS, HIGHLIGHT, PAINT, THEIRS, theirsInput, anchorTheirs, curiusHue, stepMark, SECTION, SECTIONS, MAX_SECTIONS, SECTION_MAX, SECTION_WAIT, findWords, matchWords, sectionEnd, CONTEXT, MAX_EXACT, MAX_AFFIX, PAGE_TEXT, BOX_TEXT, EDGE, HANDLES, HANDLE_HIT, MIN_BOX, CURSORS, EDGE_CURSOR, LIVE_RESIZE, VISIBILITY, CLICK_SLOP, inRects, highlightAt, holdingHighlight, textMap, rangeOf, snapWords, quoteOf, textAround, anchor, alike, chooseAnchor, fractionsOf, placeIn, sameElement, refind, boxAt, handleAt, cursorFor, resizeRect, shows, NOTE_W, NOTE_MIN, NOTE_MAX, NOTE_GAP, NOTE_EDGE, NOTE_SPACE, UNDER_GAP, NOTE_THIN, COLUMN_SHARE, COLUMN_SLACK, PRESS_MOVE, HANDLE, FONT_NAME, lineBoxes, colorOf, groundOfRgb, groundBehind, columnIndex, notePlace, spaceNotes, pageKey, noteParts, askOf, mdTokens, toggleCheck, mentionQuery, mentionToken, spotInput, noteQuestion, paintName };
+else if (typeof module === 'object' && module && module.exports) module.exports = { CHANNELS, HIGHLIGHT, PAINT, THEIRS, theirsPaint, theirsInput, curiusForm, CURIUS_MIN, anchorTheirs, curiusHue, stepMark, SECTION, SECTIONS, MAX_SECTIONS, SECTION_MAX, SECTION_WAIT, findWords, matchWords, sectionEnd, CONTEXT, MAX_EXACT, MAX_AFFIX, PAGE_TEXT, BOX_TEXT, EDGE, HANDLES, HANDLE_HIT, MIN_BOX, CURSORS, EDGE_CURSOR, LIVE_RESIZE, VISIBILITY, CLICK_SLOP, inRects, highlightAt, holdingHighlight, textMap, rangeOf, snapWords, quoteOf, textAround, anchor, alike, chooseAnchor, fractionsOf, placeIn, sameElement, refind, boxAt, handleAt, cursorFor, resizeRect, shows, NOTE_W, NOTE_MIN, NOTE_MAX, NOTE_GAP, NOTE_EDGE, NOTE_SPACE, UNDER_GAP, NOTE_THIN, COLUMN_SHARE, COLUMN_SLACK, PRESS_MOVE, HANDLE, FONT_NAME, lineBoxes, colorOf, groundOfRgb, groundBehind, columnIndex, notePlace, spaceNotes, pageKey, noteParts, askOf, mdTokens, toggleCheck, mentionQuery, mentionToken, spotInput, noteQuestion, paintName };

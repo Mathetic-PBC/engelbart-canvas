@@ -115,9 +115,12 @@ function server() {
   return { fetch, links, networks, calls, state, marks, notes, named };
 }
 
-function make({ token = 'token', off = async () => false, past = async () => [], signIn = null, forget = null, dataRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'curius-')), srv = server() } = {}) {
+function make({ token = 'token', off = async () => false, past = async () => [], signIn = null, forget = null, chrome = null, clock = () => 0, logs = [], website = null, pickFolder = null, now = () => '2026-11-11T12:00:00.000Z', dataRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'curius-')), srv = server() } = {}) {
   const state = { token }, waits = [];
-  const curius = createCurius({ fetch: srv.fetch, cookie: async () => state.token, signIn: signIn && ((options) => signIn(state, options)), forget: forget && (() => forget(state)), dataRoot: async () => dataRoot, off, past, now: () => '2026-11-11T12:00:00.000Z', wait: async (ms) => { waits.push(ms); } });
+  // `chrome` (2026-12-11): Chrome's sign-ins as ./chrome-signin.cjs gives them, best first; a function, so a test can change
+  // them or throw as a refused Keychain does. What is kept is written as the Stage's sign-in.
+  const browser = chrome ? { fromBrowser: async () => chrome(state), keep: async (entry) => { (state.kept || (state.kept = [])).push(entry.token); state.token = entry.token; } } : {};
+  const curius = createCurius({ fetch: srv.fetch, cookie: async () => state.token, signIn: signIn && ((options) => signIn(state, options)), forget: forget && (() => forget(state)), ...browser, clock, website, pickFolder, log: (line) => logs.push(line), dataRoot: async () => dataRoot, off, past, now, wait: async (ms) => { waits.push(ms); } });
   // most tests have already answered the popup: everything from before goes too
   const connect = async (which = 'all') => { await curius.connect(); if (which) await curius.choosePast(which); await curius.idle(); return curius.status(); };
   return { curius, srv, dataRoot, state, connect, waits };
@@ -311,6 +314,233 @@ test('a new sign-in made in a Stage tab is taken up at once, and what waited goe
   await curius.idle();
   assert.equal((await curius.status()).signedOut, false);
   assert.deepEqual(srv.marks(URL1).map(([words]) => words).sort(), ['from before', 'new words', 'third words'], 'the one that waited went, without the page being opened');
+});
+
+test('Chrome\'s sign-in (2026-12-11): Connect with none here, or a refused one, takes the first of Chrome\'s Curius takes, keeps it, and opens no window', async () => {
+  const opened = [];
+  const signIn = async () => { opened.push(true); return { status: 'closed' }; };
+  const looked = [];
+  const chrome = () => { looked.push(true); return [{ token: 'old-there', hostOnly: true }, { token: 'fresh', hostOnly: false, profile: 'Default' }]; };
+  const srv = server();
+  srv.state.accepted = 'fresh';
+  const seen = [];
+  const { curius, state } = make({ token: '', signIn, chrome: (jar) => { seen.push(curius.status()); return chrome(jar); }, srv });
+  const now = await curius.connect();
+  assert.equal((await seen[0]).reading, true, 'while Chrome\'s is read, the status says so');
+  assert.equal(now.reading, false);
+  assert.equal(now.connected, true);
+  assert.equal(now.name, 'Ada L');
+  assert.deepEqual(opened, [], 'no sign-in window: Chrome\'s was taken');
+  assert.deepEqual(state.kept, ['fresh'], 'the one Curius took is kept as the Stage\'s; the refused one is not');
+  assert.deepEqual(srv.named('user.me').map((c) => c.auth), ['Bearer old-there', 'Bearer fresh'], 'each of Chrome\'s tried in turn, best first');
+  assert.equal(looked.length, 1);
+  assert.equal(now.browser, true, 'on unless switched off');
+  assert.equal(now.browserName, 'Chrome');
+});
+
+test('Chrome\'s sign-in refused too, or switched off: the sign-in window opens as before, the refused one let go first', async () => {
+  const opened = [], forgotten = [];
+  const signIn = async (jar) => { opened.push(true); jar.token = 'fresh'; return { status: 'signed-in' }; };
+  const forget = async (jar) => { forgotten.push(jar.token); jar.token = ''; };
+  const { curius, srv, state, connect } = make({ signIn, forget, chrome: () => [{ token: 'also-old', hostOnly: true }] });
+  await connect();
+  srv.state.accepted = 'fresh';
+  await curius.markChanged(URL1, mark('a', 'words'), 'Essay');
+  await curius.idle();
+  await curius.connect();
+  assert.deepEqual(opened, [true], 'Chrome\'s refused: the window');
+  assert.deepEqual(forgotten, ['token']);
+  assert.equal(state.kept, undefined, 'nothing of Chrome\'s kept');
+  assert.equal((await curius.status()).signedOut, false);
+
+  const off = make({ token: '', signIn: async (jar) => { jar.token = 'token'; return { status: 'signed-in' }; }, chrome: () => { throw new Error('not to be read'); } });
+  await off.curius.connect();
+  await off.curius.setOptions({ browser: false });
+  assert.equal((await off.curius.status()).browser, false);
+  await off.curius.disconnect();
+  off.state.token = '';
+  await off.curius.connect();
+  assert.equal((await off.curius.status()).connected, true, 'switched off, Chrome is not read: the window signs in');
+});
+
+test('connected, the sign-in here refused: Chrome\'s is taken by itself, what waited goes, and Chrome is not read again for ten minutes', async () => {
+  let at = 0, reads = 0, there = [{ token: 'token', hostOnly: true }];
+  const pages = [{ url: URL1, title: 'Essay', marks: [mark('a', 'from before')] }];
+  const { curius, srv, state, connect } = make({ past: async () => pages, chrome: () => { reads += 1; return there; }, clock: () => at });
+  await connect('all');
+  assert.equal(reads, 0, 'the Stage\'s sign-in works: Chrome is not read');
+  srv.state.accepted = 'fresh';
+  const made = { ...mark('n', 'new words'), at: '2026-12-11T19:40:00.000Z' };
+  pages[0].marks.push(made);
+  await curius.markChanged(URL1, made, 'Essay');
+  await curius.idle();
+  assert.equal(reads, 1, 'refused: Chrome looked at once');
+  assert.equal((await curius.status()).signedOut, true, 'Chrome has only the same old one');
+  assert.equal(srv.calls.filter((c) => c.auth === 'Bearer token' && c.name === 'user.me').length, 1, 'the refused one, Chrome\'s too, is not sent again');
+  at = 5 * 60 * 1000;
+  there = [{ token: 'fresh', hostOnly: true }];
+  await curius.markChanged(URL1, made, 'Essay');
+  await curius.idle();
+  assert.equal(reads, 1, 'not again within ten minutes');
+  at = 11 * 60 * 1000;
+  const third = { ...mark('c', 'third words'), at: '2026-12-11T19:41:00.000Z' };
+  pages[0].marks.push(third);
+  await curius.markChanged(URL1, third, 'Essay');
+  await curius.idle();
+  assert.equal(reads, 2);
+  assert.deepEqual(state.kept, ['fresh']);
+  assert.equal((await curius.status()).signedOut, false);
+  assert.deepEqual(srv.marks(URL1).map(([words]) => words).sort(), ['from before', 'new words', 'third words'], 'what waited went');
+});
+
+test('Chrome\'s Keychain key refused: said in the log, not asked again by itself, asked again on Connect', async () => {
+  let asks = 0, at = 0;
+  const logs = [];
+  const chrome = () => { asks += 1; throw Object.assign(new Error('Keychain access was denied'), { denied: true }); };
+  const { curius, srv, connect } = make({ chrome, clock: () => at, logs, signIn: async () => ({ status: 'closed' }) });
+  await connect();
+  srv.state.accepted = 'fresh';
+  await curius.markChanged(URL1, mark('a', 'words'), 'Essay');
+  await curius.idle();
+  assert.equal(asks, 1);
+  at = 60 * 60 * 1000;
+  await curius.markChanged(URL1, mark('b', 'more words'), 'Essay');
+  await curius.idle();
+  assert.equal(asks, 1, 'refused once: not asked again by itself');
+  assert.ok(logs.some((line) => /Chrome's sign-in could not be read \(its Keychain key was refused\)/.test(line)));
+  assert.ok(logs.every((line) => !/fresh|token/.test(line)), 'no sign-in in the log');
+  await curius.connect();
+  assert.equal(asks, 2, 'Connect asks again');
+});
+
+test('a highlight goes with the page\'s own words when the page gave them (2026-12-11), so Curius\'s extension finds it in Chrome', async () => {
+  const { curius, srv, connect } = make();
+  await connect();
+  const curiusForm = { rawText: 'it can be learned.\n    It is not fixed', contextBefore: 'about taste is that ', contextAfter: ' at birth, and the people' };
+  await curius.markChanged(URL1, { ...mark('a', 'it can be learned. It is not fixed', 'a thought'), curius: curiusForm }, 'Essay');
+  await curius.idle();
+  const sent = srv.named('highlight.saveSnippet').map((c) => c.input);
+  assert.equal(sent.length, 1);
+  assert.equal(sent[0].text, 'it can be learned. It is not fixed', 'the words read, spaced');
+  assert.equal(sent[0].rawText, curiusForm.rawText, 'the page\'s own text, its line break kept');
+  assert.equal(sent[0].contextBefore, curiusForm.contextBefore);
+  assert.equal(sent[0].contextAfter, curiusForm.contextAfter);
+  assert.deepEqual(srv.marks(URL1), [['it can be learned. It is not fixed', 'a thought']]);
+});
+
+test('sent before with spaced words the extension cannot find: made again with the page\'s words, its note with it; one it can find is left', async () => {
+  const pages = [];
+  const { curius, srv, connect } = make({ past: async () => pages });
+  await connect();
+  const wrapped = mark('a', 'it can be learned. It is not fixed', 'a thought'), plain = mark('b', 'plain words here', '');
+  await curius.markChanged(URL1, wrapped, 'Essay');
+  await curius.markChanged(URL1, plain, 'Essay');
+  await curius.idle();
+  const firstIds = srv.links.get(pageKey(URL1)).highlights.map((h) => h.id);
+  const before = srv.calls.length;
+  // the page opened again: it worked out each one's form (page-preload curiusForm) and they were kept on the marks
+  const formed = { ...wrapped, curius: { rawText: 'it can be learned.\n    It is not fixed', contextBefore: 'x'.repeat(16), contextAfter: 'y'.repeat(16) } };
+  const same = { ...plain, curius: { rawText: 'plain words here', contextBefore: 'z'.repeat(16), contextAfter: 'w'.repeat(16) } };
+  await curius.seen(URL1, [formed, same], 'Essay');
+  await curius.idle();
+  const after = srv.calls.slice(before);
+  assert.equal(after.filter((c) => c.name === 'highlight.delete').length, 1, 'only the one the extension could not find goes again');
+  assert.deepEqual(after.filter((c) => c.name === 'highlight.saveSnippet').map((c) => c.input.rawText), ['it can be learned.\n    It is not fixed']);
+  const there = srv.links.get(pageKey(URL1)).highlights;
+  assert.deepEqual(there.map((h) => [h.rawText, (h.comments[0] || {}).text || null]).sort(), [['it can be learned.\n    It is not fixed', 'a thought'], ['plain words here', null]], 'the note went with it again');
+  assert.ok(there.some((h) => h.id === firstIds[1]), 'the one it could find is the same one');
+  // and once made again, never again
+  const settled = srv.calls.length;
+  await curius.seen(URL1, [formed, same], 'Essay');
+  await curius.markChanged(URL1, formed, 'Essay');
+  await curius.idle();
+  assert.equal(srv.calls.filter((c, i) => i >= settled && /highlight\.(delete|saveSnippet)/.test(c.name)).length, 0);
+});
+
+test('⌘S saves a web page to Curius too (2026-12-11): while connected, writing on and the switch on; never a page switched off', async () => {
+  const URL2 = 'https://example.com/another';
+  let offPages = new Set();
+  const { curius, srv, connect } = make({ off: async (url) => offPages.has(url) });
+  await curius.saved(URL1, 'Essay');
+  await curius.idle();
+  assert.equal(srv.named('bookmark.create').length, 0, 'not connected: nothing');
+  await connect('none');
+  assert.equal((await curius.status()).saves, true, 'on unless switched off');
+  await curius.saved(URL1, 'Essay');
+  await curius.idle();
+  assert.deepEqual(srv.named('bookmark.create').map((c) => [c.input.url, c.input.title]), [[pageKey(URL1), 'Essay']]);
+  await curius.saved(URL1, 'Essay');
+  await curius.idle();
+  assert.equal(srv.named('bookmark.create').length, 1, 'there already: not saved twice');
+  await curius.setOptions({ saves: false });
+  assert.equal((await curius.status()).saves, false);
+  await curius.saved(URL2, 'Another');
+  offPages = new Set([URL2]);
+  await curius.setOptions({ saves: true });
+  await curius.saved(URL2, 'Another');
+  await curius.saved('file:///Users/x/a.html', 'Local');
+  await curius.idle();
+  assert.equal(srv.named('bookmark.create').length, 1, 'switched off, a page switched off, a local file: none went');
+});
+
+test('the website (2026-12-11): off until switched on; on asks for its folder once; what is saved to Curius from then on is listed there, nothing from before', async () => {
+  const added = [], picks = [];
+  let clockIso = '2026-12-11T10:00:00.000Z';
+  const website = { check: async (folder) => { if (folder !== '/Users/x/site.github.io') throw new Error('site is not a git repository.'); return { name: 'site.github.io' }; }, add: async (entry) => { added.push(entry); return { added: true }; } };
+  let folder = '/Users/x/site.github.io';
+  const pickFolder = async () => { picks.push(true); return folder; };
+  const { curius, srv, connect } = make({ website, pickFolder, now: () => clockIso });
+  await connect('all');
+  let now = await curius.status();
+  assert.deepEqual([now.site, now.siteable, now.siteName], [false, true, ''], 'off at first');
+  const before = { ...mark('a', 'made before'), at: '2026-12-11T09:00:00.000Z' };
+  // switched on: its folder asked for and checked
+  now = await curius.setOptions({ site: true });
+  assert.deepEqual([now.site, now.siteName, picks.length], [true, 'site.github.io', 1]);
+  await curius.markChanged(URL1, before, 'Essay');
+  await curius.idle();
+  assert.equal(srv.named('bookmark.create').length, 1, 'the page goes to Curius');
+  assert.deepEqual(added, [], 'but a highlight from before the switch puts nothing on the website');
+  clockIso = '2026-12-11T11:00:00.000Z';
+  const URL2 = 'https://example.com/fresh';
+  await curius.markChanged(URL2, { ...mark('b', 'made after'), at: '2026-12-11T10:30:00.000Z' }, 'Fresh one');
+  await curius.idle();
+  assert.deepEqual(added, [{ folder: '/Users/x/site.github.io', url: pageKey(URL2), title: 'Fresh one' }], 'a page saved to Curius by a highlight made now: listed');
+  await curius.markChanged(URL2, { ...mark('c', 'another after'), at: '2026-12-11T10:40:00.000Z' }, 'Fresh one');
+  await curius.idle();
+  assert.equal(added.length, 1, 'once: the page was on Curius already');
+  await curius.saved(URL1, 'Essay');
+  await curius.idle();
+  assert.deepEqual(added.map((e) => e.url), [pageKey(URL2), pageKey(URL1)], '⌘S lists the page saved now, on Curius before or not');
+  // off: nothing; on again: no folder asked, and on only from then
+  await curius.setOptions({ site: false });
+  await curius.saved('https://example.com/third', 'Third');
+  await curius.idle();
+  assert.equal(added.length, 2);
+  await curius.setOptions({ site: true });
+  assert.equal(picks.length, 1, 'its folder is remembered');
+  // a folder chosen again that cannot take them: said, the one before kept
+  folder = '/Users/x/plain';
+  now = await curius.setOptions({ chooseSite: true });
+  assert.equal(picks.length, 2);
+  assert.match(now.error, /not a git repository/);
+  assert.equal(now.siteName, 'site.github.io');
+  // what git says when it fails is in the status
+  website.add = async () => { throw new Error('Permission denied (publickey).'); };
+  await curius.saved('https://example.com/fourth', 'Fourth');
+  await curius.idle();
+  assert.match((await curius.status()).error, /Your website was not updated: Permission denied/);
+});
+
+test('the website switched on with no folder chosen (the picker closed): stays off', async () => {
+  const website = { check: async () => ({ name: 'x' }), add: async () => ({ added: true }) };
+  const { curius, connect } = make({ website, pickFolder: async () => '' });
+  await connect('none');
+  const now = await curius.setOptions({ site: true });
+  assert.equal(now.site, false);
+  const without = make({});
+  await without.connect('none');
+  assert.deepEqual([(await without.curius.status()).siteable, (await without.curius.setOptions({ site: true })).site], [false, false], 'no website here: nothing to switch on');
 });
 
 test('Curius busy (429): the call waits and is asked again; still busy after three, said in the status', async () => {

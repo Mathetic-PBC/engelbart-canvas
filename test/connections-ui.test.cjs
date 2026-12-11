@@ -482,3 +482,49 @@ test('Curius: a refused sign-in says so and offers Sign in again beside Disconne
   assert.match(html, /Sign in to Curius in the window that opened/);
   assert.equal(action('connect').props.disabled, true, 'no second sign-in while one waits');
 });
+
+// Chrome's sign-in (2026-12-11): a switch beside Curius's others when this Mac can read it, and Connect says it is reading
+// it (macOS may be asking for Chrome's key) before any window opens.
+test('Curius: Use Chrome\'s sign-in is a switch of its own; Connect says when it is reading Chrome\'s', () => {
+  const curiusStatus = { connected: true, name: 'Hudson M', sent: 3, write: true, read: true, everyone: false, signedOut: false, error: '', browser: true, browserName: 'Chrome' };
+  const options = [];
+  const renderCurius = (status, extra = {}) => { elements.length = 0; return renderToStaticMarkup(React.createElement(CuriusConnection, { status, onAction: () => {}, onOption: (name, on) => options.push([name, on]), ...extra })); };
+  let html = renderCurius(curiusStatus);
+  assert.match(html, /Use Chrome&#x27;s sign-in/);
+  assert.match(html, /data-curius-option="browser" data-on="1"/);
+  const browserSwitch = elements.find((el) => el.props && el.props['data-curius-option'] === 'browser');
+  browserSwitch.props.onClick();
+  assert.deepEqual(options, [['browser', false]]);
+  html = renderCurius({ ...curiusStatus, browser: false });
+  assert.match(html, /data-curius-option="browser" data-on="0"/);
+  html = renderCurius({ ...curiusStatus, browserName: '' });
+  assert.doesNotMatch(html, /data-curius-option="browser"/, 'no switch where Chrome cannot be read');
+  html = renderCurius({ ...curiusStatus, signedOut: true, pending: true, reading: true });
+  assert.match(html, /Reading Chrome&#x27;s sign-in to Curius/);
+});
+
+// ⌘S and the website (2026-12-11): a page saved here goes to Curius too unless switched off; the website is off until
+// switched on (here or in the Stage's sliders menu), and its folder, once chosen, is named with Change beside it.
+test('Curius: the ⌘S switch (on by default) and the website switch (off), its folder named with Change', () => {
+  const base = { connected: true, name: 'Hudson M', sent: 3, write: true, read: true, everyone: false, signedOut: false, error: '', browser: true, browserName: '' };
+  const options = [];
+  const renderCurius = (status) => { elements.length = 0; return renderToStaticMarkup(React.createElement(CuriusConnection, { status, onAction: () => {}, onOption: (name, on) => options.push([name, on]) })); };
+  let html = renderCurius({ ...base, saves: true, siteable: true, site: false, siteName: '' });
+  assert.match(html, /Save pages to Curius when I save them/);
+  assert.match(html, /data-curius-option="saves" data-on="1"/);
+  assert.match(html, /data-curius-option="site" data-on="0"/);
+  assert.doesNotMatch(html, /data-curius-site-name/, 'no folder named before one is chosen');
+  elements.find((el) => el.props && el.props['data-curius-option'] === 'saves').props.onClick();
+  elements.find((el) => el.props && el.props['data-curius-option'] === 'site').props.onClick();
+  assert.deepEqual(options, [['saves', false], ['site', true]]);
+  html = renderCurius({ ...base, saves: false, siteable: true, site: true, siteName: 'hudsonmp.github.io' });
+  assert.match(html, /data-curius-option="saves" data-on="0"/);
+  assert.match(html, /data-curius-option="site" data-on="1"/);
+  assert.match(html, /data-curius-site-name[^>]*>hudsonmp\.github\.io</);
+  elements.find((el) => el.props && el.props['data-curius-option'] === 'chooseSite').props.onClick();
+  assert.deepEqual(options.at(-1), ['chooseSite', true]);
+  html = renderCurius({ ...base, siteable: false });
+  assert.doesNotMatch(html, /data-curius-option="site"/, 'no website switch where there is no website to write');
+  html = renderCurius({ ...base, connected: false });
+  assert.doesNotMatch(html, /data-curius-option="saves"|data-curius-option="site"/, 'not connected: neither');
+});

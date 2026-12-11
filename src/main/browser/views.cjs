@@ -143,7 +143,9 @@ const STYLED_CSS = STYLE.HIGHLIGHTS.flatMap((h) => STYLE.HIGHLIGHT_STYLES.flatMa
 const MARK_CSS = `::highlight(${PAGE.HIGHLIGHT}){${important(MARK_LOOK)}}::highlight(${PAGE.HIGHLIGHT}-focus){${important(MARK_LOOK.replace('.22)', '.4)'))}}`
   + `::highlight(${PAGE.SECTION}){background-color:rgba(255,196,0,.13) !important}` // a guide's section as a pdf's (PaperView)
   + `::highlight(${PAGE.SECTIONS}){background-color:rgba(255,196,0,.07) !important}` // every section a guide suggested, lighter
-  + STYLED_CSS;
+  + STYLED_CSS
+  // other people's Curius highlights (2026-12-11, page-preload theirsPaint): a dotted grey line, unlike any style of the person's own
+  + ['light', 'dark'].map((ground) => `::highlight(${PAGE.theirsPaint(ground)}){${important(`text-decoration-line:underline;text-decoration-style:dotted;text-decoration-color:${ground === 'dark' ? 'rgba(235,235,235,.75)' : 'rgba(60,60,60,.7)'};text-decoration-thickness:2px;text-underline-offset:3px`)}}`).join('');
 /** A note's type for every font and ink (STYLE.noteType), [on a light ground, on a dark one], keyed `<font>-<ink>`, with
  *  Caveat under the name the page knows it by (caveatFaces). */
 const PAGE_TYPES = Object.freeze(Object.fromEntries(STYLE.FONTS.flatMap((f) => STYLE.INKS.map((i) => [`${f.id}-${i.id}`, ['light', 'dark'].map((ground) => STYLE.noteType({ font: f.id, ink: i.id }, ground).replace("'Caveat'", `'${PAGE.FONT_NAME}','Caveat'`))]))));
@@ -386,6 +388,19 @@ function quoteInput(value) {
   return { exact, prefix, suffix };
 }
 
+// A highlight's words as Curius's extension finds them on the page (2026-12-11, PAGE.curiusForm; curius.cjs rawOf): kept
+// on the mark as `curius`, the raw text at most twice a quote's longest (its spaces kept), each side's context at most
+// what the page grows.
+const CURIUS_RAW_MAX = PAGE.MAX_EXACT * 2;
+const CURIUS_SIDE_MAX = 4100;
+function curiusInput(value) {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+  const { rawText, contextBefore, contextAfter } = value;
+  if (typeof rawText !== 'string' || typeof contextBefore !== 'string' || typeof contextAfter !== 'string') return null;
+  if (!rawText.trim() || rawText.length > CURIUS_RAW_MAX || contextBefore.length > CURIUS_SIDE_MAX || contextAfter.length > CURIUS_SIDE_MAX) return null;
+  return { rawText, contextBefore, contextAfter };
+}
+
 /** A live selection as a page's preload sends it: { quote (quoteInput's), pageText (at most MAX_PAGE_TEXT) }, or null. */
 function selectionInput(value) {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
@@ -421,6 +436,7 @@ function forPage(m) {
   const quote = spot ? null : quoteInput({ exact: m.quote.exact, prefix: String(m.quote.prefix || '').slice(-PAGE.MAX_AFFIX), suffix: String(m.quote.suffix || '').slice(0, PAGE.MAX_AFFIX) });
   if (!quote && !spot) return null;
   const out = spot ? { id: m.id, spot } : { id: m.id, quote };
+  if (!spot && curiusInput(m.curius)) out.curius = true; // its Curius form is kept: the page need not work it out
   const style = STYLE.cleanStyle(m.style);
   if (style) out.style = style;
   if (typeof m.note === 'string' && m.note.trim()) out.note = m.note.slice(0, NOTE_MAX);
@@ -453,6 +469,7 @@ function patchInput(value) {
   if ('pos' in value) { const pos = posInput(value.pos); if (!pos && value.pos !== null) return null; patch.pos = pos; }
   if ('w' in value) { const w = widthInput(value.w); if (!w) return null; patch.w = w; }
   if ('h' in value) { const h = heightInput(value.h); if (!h) return null; patch.h = h; }
+  if ('curius' in value) { const curius = curiusInput(value.curius); if (!curius) return null; patch.curius = curius; }
   return Object.keys(patch).length ? { id: value.id, patch } : null;
 }
 
@@ -1387,6 +1404,7 @@ function createBrowserViews({ electron, getWindow, send, appName, fileRoot, onLa
     const spot = !quote && value && typeof value === 'object' ? PAGE.spotInput(value.spot) : null;
     if ((!quote && !spot) || !pageMarks || contents.isDestroyed()) return null;
     const note = typeof value.note === 'string' && value.note.length <= NOTE_MAX ? value.note : '';
+    const curius = quote ? curiusInput(value.curius) : null;
     const url = contents.getURL();
     if (!fileablePage(url)) return null;
     const style = await styleFor(url);
@@ -1396,7 +1414,7 @@ function createBrowserViews({ electron, getWindow, send, appName, fileRoot, onLa
       try { list = await pageMarks.list(url); } catch { list = []; }
       const twin = (Array.isArray(list) ? list : []).find((m) => m && !BOX.isBox(m) && sameQuote(m.quote, quote));
       if (twin) return twin;
-      const mark = { id: newId(), quote, note: note || null, at: new Date().toISOString(), ...(style ? { style } : {}) };
+      const mark = { id: newId(), quote, note: note || null, at: new Date().toISOString(), ...(style ? { style } : {}), ...(curius ? { curius } : {}) };
       return (await pageMarks.add(url, mark)) ? mark : null;
     }).catch(() => null);
     entry.saving = filed.then(() => null);
