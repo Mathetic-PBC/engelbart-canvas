@@ -45,7 +45,7 @@ function shootWindow(number, { run = execFile, dir = os.tmpdir() } = {}) {
   });
 }
 
-function createQuickCapture({ app, BrowserWindow, screen, globalShortcut, ipcMain, shell, homeRoot, appRoot, context, projects, library, search, docs, reveal, focusedPlace = () => null, ownState = async () => null, chatStep = () => '', bart = () => null, nameChat = () => null, classify = null, importHighlights = null, shoot = shootWindow, clipboard = null, broadcast = () => {}, trustedHandler, platform = process.platform, headless = false, register = !headless, log = () => {} }) {
+function createQuickCapture({ app, BrowserWindow, screen, globalShortcut, ipcMain, shell, homeRoot, appRoot, context, projects, library, search, folders = null, zotero = null, docs, reveal, focusedPlace = () => null, ownState = async () => null, chatStep = () => '', bart = () => null, nameChat = () => null, classify = null, importHighlights = null, shoot = shootWindow, clipboard = null, broadcast = () => {}, trustedHandler, platform = process.platform, headless = false, register = !headless, log = () => {} }) {
   const mac = platform === 'darwin';
   let frontNow = describeFront(null);
   let suspended = false;
@@ -69,7 +69,7 @@ function createQuickCapture({ app, BrowserWindow, screen, globalShortcut, ipcMai
     changed: (state) => broadcast('engelbart:shortcuts-changed', state),
   });
   const actions = createCapture({
-    context, projects, library, search,
+    context, projects, library, search, folders, zotero,
     changeDoc: docs.changeDoc, addLink: docs.addLink, describeLink: docs.describeLink,
     reveal, placeNow: focusedPlace, announce: (channel, payload) => broadcast(channel, payload), bart, nameChat, importHighlights, log,
     shoot: mac ? (number) => shoot(number) : null,
@@ -231,6 +231,11 @@ function createQuickCapture({ app, BrowserWindow, screen, globalShortcut, ipcMai
     ipcMain.handle('capture:tree', fromBar(() => actions.tree()));
     ipcMain.handle('capture:find', fromBar((query) => actions.find(text(query, 2000))));
     ipcMain.handle('capture:preview', fromBar((id) => actions.preview(text(id, 64))));
+    // The @ menu (2026-11-30): what it offers, as the document's in today's note does; the search its rows are ranked
+    // by; a library folder's (or Zotero's) level opened in it.
+    ipcMain.handle('capture:mentions', fromBar(async () => actions.mentionData({ front: await frontSettled() })));
+    ipcMain.handle('capture:mention-search', fromBar((query) => actions.mentionSearch(text(query, 2000))));
+    ipcMain.handle('capture:list-folder', fromBar((id, rel) => actions.listFolder(text(id, 64), rel == null ? '' : text(rel, 4096))));
     ipcMain.handle('capture:link', fromBar((url) => actions.link(text(url, 4096))));
     ipcMain.handle('capture:remember', fromBar((input) => answer(async () => actions.remember({ text: text(input && input.text), dest: destOf(input && input.dest), front: await frontSettled() }))));
     // What was typed, sent: kept, or asked (kindOf). A question's answer follows on `capture:answer`, each with the id

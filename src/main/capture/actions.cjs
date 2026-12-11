@@ -36,7 +36,8 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { randomUUID } = require('node:crypto');
 const { dailyTime, ensureDaily, isDaily } = require('../store/daily.cjs');
-const { bodyOf, agentOf, firstLink } = require('../../shared/capture-text.cjs');
+const { bodyOf, agentOf, firstLink, mentionNames } = require('../../shared/capture-text.cjs');
+const { letGo } = require('../../shared/project-holds.cjs');
 const { splitTarget } = require('../../shared/passage-link.cjs');
 const { addressKey } = require('../../shared/address-key.cjs');
 const { failureLines, REPLY_PREFIX } = require('../bart/reply.cjs');
@@ -192,7 +193,7 @@ function shownAnswer(lines, meta) {
 const STOP = new Set('a an and are as at be but by can could did do does for from had has have how i if in into is it its me my of on or our should so that the their them then there these they this to was we were what when where which who why will with would you your about any all some more most not no than too very just also been being am im ive dont didnt write wrote written say said says know think find found show tell'.split(' '));
 /** The words of a question worth searching for, longest first, at most six. */
 function keywords(question) {
-  const words = oneLine(bodyOf(question)).toLowerCase().replace(/[^\p{L}\p{N}\s'-]/gu, ' ').split(/\s+/).map((w) => w.replace(/^['-]+|['-]+$/g, '')).filter((w) => w.length > 1 && !STOP.has(w.replace(/'/g, '')));
+  const words = oneLine(mentionNames(bodyOf(question))).toLowerCase().replace(/[^\p{L}\p{N}\s'-]/gu, ' ').split(/\s+/).map((w) => w.replace(/^['-]+|['-]+$/g, '')).filter((w) => w.length > 1 && !STOP.has(w.replace(/'/g, '')));
   return [...new Set(words)].slice(0, 6);
 }
 
@@ -220,7 +221,7 @@ const previews = (row) => row.type === 'md' && !!row.path;
  * `announce(channel, payload)`: to every window. `shoot(windowNumber)`: a picture of that window → its png bytes
  * (index.cjs: macOS's screencapture).
  */
-function createCapture({ context, projects, library, search, changeDoc, addLink, describeLink = async () => null, reveal, placeNow = () => null, announce = () => {}, bart = () => null, nameChat = () => null, importHighlights = null, shoot = null, now = () => new Date(), newId = randomUUID, log = () => {} }) {
+function createCapture({ context, projects, library, search, folders = null, zotero = null, changeDoc, addLink, describeLink = async () => null, reveal, placeNow = () => null, announce = () => {}, bart = () => null, nameChat = () => null, importHighlights = null, shoot = null, now = () => new Date(), newId = randomUUID, log = () => {} }) {
   /** Where an entry goes: today's note, or the document of the project (or the project in it) picked. */
   async function destination(ctx, dest, at) {
     if (dest && typeof dest === 'object' && dest.projectId) {
@@ -553,7 +554,55 @@ function createCapture({ context, projects, library, search, changeDoc, addLink,
     return out;
   }
 
-  return { remember, ask, stopAsk, find, preview, open, openPlace, openToday, openLink, savePage, shot, link, tree };
+  /**
+   * What the bar's @ menu offers (2026-11-30, Hudson: "i should be able to @mention and use the same keybindings within
+   * the cmd cmd thing"): what the document's @ menu offers in today's note opened in Engelbart (screens/Workspace.jsx
+   * mentionItems), so a pick is a live mention there. Today's note opens in the project the window used last, else the
+   * one edited last (someProject); that project's own projects are listed (the ones worked in last first, state.json
+   * `recent`), and the whole library less the notes that project let go of (shared/project-holds.cjs letGo, which reads
+   * its notes' database: that project's alone). The page in front comes first when the library holds it (the document
+   * adds a page it does not hold when it is picked; from the bar ⌘S saves one). Its address is not told to the bar.
+   * → { library, workspaces: [{ id, name, above }], zotero, page: { title, input } | null, pageRow | null }
+   */
+  async function mentionData({ front = null } = {}) {
+    const ctx = await context(), projectId = await someProject(ctx);
+    let workspaces = [], gone = new Set();
+    if (projectId) {
+      try {
+        const loaded = await projects.loadProject(ctx, projectId), flat = [];
+        (function walk(nodes, above) { for (const node of nodes || []) { flat.push({ ...node, above }); walk(node.children, [...above, node.name]); } })(loaded.workspaces, []);
+        gone = letGo(flat, new Map((loaded.notes || []).map((note) => [note.id, note.workspaceId || null])));
+        const order = new Map();
+        (projects.readNav(ctx).recent || []).forEach((entry, i) => { if (entry.projectId === projectId && !order.has(entry.workspaceId)) order.set(entry.workspaceId, i); });
+        const rank = (workspace) => (order.has(workspace.id) ? order.get(workspace.id) : Infinity);
+        workspaces = flat.map((workspace, i) => ({ workspace, i })).sort((a, b) => rank(a.workspace) - rank(b.workspace) || a.i - b.i)
+          .map(({ workspace }) => ({ id: workspace.id, name: workspace.name, above: workspace.above }));
+      } catch (error) { log(`capture mentions: ${error && error.message}`); }
+    }
+    const rows = (await ctx.libraryDb.list()).filter((row) => !gone.has(row.id));
+    const slim = (row) => ({ id: row.id, name: row.name, type: row.type, tags: Array.isArray(row.tags) ? row.tags : [], url: row.url || null, path: row.path || null, folder_path: row.folder_path || null, summary: typeof row.summary === 'string' ? row.summary.slice(0, 2000) : '', last_edited: row.last_edited || null, created: row.created || null });
+    let pageRow = null;
+    if (front && front.kind === 'engelbart' && front.stage && front.stage.rowId) pageRow = rows.find((row) => row.id === front.stage.rowId) || null;
+    else if (front && front.url && (front.kind === 'page' || front.kind === 'pdf')) { try { pageRow = (await library.lookupItem(ctx, front.url)).row || null; } catch { pageRow = null; } }
+    if (pageRow && gone.has(pageRow.id)) pageRow = null;
+    const title = pageRow ? oneLine((front.stage && front.stage.title) || front.title || pageRow.name) : '';
+    let zoteroOn = false;
+    try { zoteroOn = !!(zotero && zotero.on()); } catch { zoteroOn = false; }
+    return { library: rows.map(slim), workspaces, zotero: zoteroOn, page: pageRow ? { title, input: '' } : null, pageRow: pageRow ? slim(pageRow) : null };
+  }
+  /** The search the @ menu's rows are ranked by (store/search.cjs), for what is typed after the @, as the document asks it. */
+  async function mentionSearch(query) {
+    const ctx = await context();
+    return search.searchLibrary(ctx, String(query || '').trim(), { projectId: await someProject(ctx) });
+  }
+  /** A level of a library folder, or of Zotero, opened in the @ menu (store/folder-files.cjs listFolder, zotero-list). */
+  async function listFolder(id, rel = '') {
+    if (id === 'zotero') return zotero && zotero.on() ? zotero.list(rel) : { error: 'Zotero is not connected' };
+    if (!folders) return { error: 'This folder could not be read' };
+    return folders.listFolder(await context(), id, rel);
+  }
+
+  return { remember, ask, stopAsk, find, preview, open, openPlace, openToday, openLink, savePage, shot, link, tree, mentionData, mentionSearch, listFolder };
 }
 
 module.exports = { createCapture, describeFront, entryLines, appended, answered, shownAnswer, titleLine, fromLine, keywords, MAX_HITS, MAX_PICTURES, PICTURE_TYPES };

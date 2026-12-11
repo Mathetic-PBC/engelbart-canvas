@@ -216,9 +216,10 @@ app.whenReady().then(async () => {
     facts.held = await js(bc, `({names:[...document.querySelectorAll('#atts .att')].map((el)=>el.title), q:document.querySelector('#q').value, saved:document.querySelector('#bar').classList.contains('is-saved'), focus:document.activeElement.id, send:document.querySelector('#send').disabled, barH:Math.round(document.querySelector('#bar').getBoundingClientRect().height), closed: window.__closed})`);
     assert.deepEqual([facts.held.names, facts.held.q, facts.held.saved, facts.held.focus, facts.held.send, facts.held.closed], [['Pasted image', 'Figure 2'], 'The figure in section two', false, 'q', false, closedBefore], 'held with the words; the bar still open on its field');
     await shot(bc, 'bar-pictures');
-    // text pasted is the field's own paste
-    facts.textPaste = await js(bc, `(()=>{const dt=new DataTransfer();dt.setData('text/plain','words');const e=new ClipboardEvent('paste',{clipboardData:dt,bubbles:true,cancelable:true});document.querySelector('#q').dispatchEvent(e);return e.defaultPrevented;})()`);
-    assert.equal(facts.textPaste, false, 'text is left to the field');
+    // text pasted goes in where the caret is, as a document takes it (2026-11-30: a PDF's line breaks out, links kept,
+    // scripts/smoke-capture-mentions.cjs), the pictures kept
+    facts.textPaste = await js(bc, `(()=>{const q=document.querySelector('#q');q.setSelectionRange(q.value.length,q.value.length);const dt=new DataTransfer();dt.setData('text/plain',' words');const e=new ClipboardEvent('paste',{clipboardData:dt,bubbles:true,cancelable:true});q.dispatchEvent(e);return {prevented:e.defaultPrevented,q:q.value,pictures:document.querySelectorAll('#atts .att').length};})()`);
+    assert.deepEqual(facts.textPaste, { prevented: true, q: 'The figure in section two words', pictures: 2 }, 'text goes into the field');
     // a picture's × takes it out
     await paste('extra.png', 10, 200, 10);
     await until(() => js(bc, `document.querySelectorAll('#atts .att').length === 3`), 'a third');

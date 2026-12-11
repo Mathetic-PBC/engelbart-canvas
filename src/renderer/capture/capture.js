@@ -25,10 +25,23 @@
 //              elsewhere left it up).
 //   drag       a press on the bar away from the field, its buttons and an answer's text moves it (2026-11-28).
 //   pills      under the bar: ⌘S's and ⌘K's when they apply, and Today's note, which opens it in Engelbart.
+//   @          the document's @ menu (2026-11-30, Hudson: "i should be able to @mention and use the same keybindings
+//              within the cmd cmd thing"): its rows, its search and its keys (./mention.js). A pick is shown `@Name`, in
+//              blue, and sent as the token a document writes, so it is a live mention in today's note. The words the
+//              bar asks agents by (@chat, @bart, @discover, @create, @brainstorm, @orient) are its first rows, and
+//              Enter on one writes it.
+//   text keys  as a document's (./mention.js): ⌘B and ⌘I, Tab and Shift+Tab a step in and back, Shift+Enter goes on
+//              with a list, Backspace takes a mention whole (Delete too, before one) and a list's mark at its start, a
+//              paste from a PDF loses the page's line breaks and one from a web page keeps its links. ⌘Z is the field's.
 import './capture.css';
 import { parseMode, bodyOf, agentOf, AGENT_LABEL, urlOf, previewHtml, answerHtml, markWords, esc } from '../../shared/capture-text.cjs';
 import { citationTip } from '../model/cite.js';
+import { hitMaps, nameParts, parentRel, isFolderRow } from '../model/rail.js';
+import { kindKey } from '../model/kind.js';
+import { withLinks } from '../model/doc.js';
+import { pdfText } from '../model/paste.js';
 import { answerBody } from './answer.js';
+import { Picks, readMention, menuRows, startIndex, pickOf, folderPath, namesOf, wrapEdit, indentEdit, newLineEdit, deleteEdit } from './mention.js';
 
 const api = window.captureAPI;
 const $ = (s, el = document) => el.querySelector(s);
@@ -70,9 +83,13 @@ function indexTree(tree) {
 }
 const destOf = () => (bar.dest === 'today' ? null : NODES.get(bar.dest) || null);
 const destInput = () => { const d = destOf(); return d ? { projectId: d.node.projectId, workspaceId: d.node.workspaceId } : null; };
-const modeOf = (text) => parseMode(text, bar.forcedAsk);
-// What the library is searched for and the Ask row shows: what is typed without its command and the agent it names.
-const queryOf = (text) => agentOf(text).rest;
+// The mentions picked into the field from the @ menu: shown `@Name`, sent as their tokens (./mention.js Picks).
+const picks = new Picks();
+const wired = (text) => picks.wire(text);
+const modeOf = (text) => parseMode(wired(text), bar.forcedAsk);
+// What the library is searched for and the Ask row shows: what is typed without its command and the agent it names,
+// a mention as its name.
+const queryOf = (text) => namesOf(agentOf(wired(text)).rest);
 
 // The textarea grows a line at a time, up to six (24px lines + 8px padding), then scrolls.
 const MAX_Q = 6 * 24 + 8;
@@ -99,7 +116,7 @@ document.addEventListener('mouseleave', () => { if (!drag) setSolid(false); });
    and a move: main moves the window by how far the pointer went on the screen since the press. The field, the buttons,
    an answer's text (it can be selected), the pictures, the picker and a preview keep their presses. The caret stays in
    the field. For this opening: the next is placed where the bar always opens. */
-const DRAG_SKIP = 'textarea,input,button,a,[role=option],.ans-body,.atts,.menu,.peek';
+const DRAG_SKIP = 'textarea,input,button,a,[role=option],.ans-body,.atts,.menu,.amenu,.peek';
 barEl.addEventListener('mousedown', (e) => {
   if (e.button !== 0 || !bar.open || (e.target.closest && e.target.closest(DRAG_SKIP))) return;
   e.preventDefault();
@@ -155,7 +172,7 @@ peek.addEventListener('mouseleave', leavePeek);
 /* ---------------------------------------------------------------- the bar */
 let linkTimer = null, lastLink = null, linkSeq = 0;
 function renderBar() {
-  const text = q.value, mode = modeOf(text), url = mode === 'capture' ? urlOf(text) : null;
+  const text = q.value, mode = modeOf(text), url = mode === 'capture' ? urlOf(wired(text)) : null;
   hidePeek();
   fitQ();
   const send = $('#send'), reading = barEl.classList.contains('is-reading');
@@ -192,7 +209,7 @@ function renderBar() {
       linkTimer = setTimeout(async () => {
         let got = null;
         try { got = await api.link(url); } catch { got = null; }
-        if (seq !== linkSeq || urlOf(q.value) !== url || modeOf(q.value) !== 'capture') return;
+        if (seq !== linkSeq || urlOf(wired(q.value)) !== url || modeOf(q.value) !== 'capture') return;
         more.innerHTML = card(got || { title: domain, description: '', host: domain, held: '' });
       }, 350);
     }
@@ -229,7 +246,7 @@ function renderHits(query) {
         <span class="op">Open in Engelbart ↵</span>
       </button>`).join('')}</div>` : ''}
     <button type="button" class="askbart" data-i="${shown.length}" aria-selected="${bar.sel === shown.length}">
-      <span class="what"><span class="bot">Ask ${AGENT_LABEL[agentOf(q.value).agent || 'bart']}</span><b>“${esc(query || q.value.trim())}”</b></span><span class="ic">${icon('up', 13)}</span>
+      <span class="what"><span class="bot">Ask ${AGENT_LABEL[agentOf(wired(q.value)).agent || 'bart']}</span><b>“${esc(query || q.value.trim())}”</b></span><span class="ic">${icon('up', 13)}</span>
     </button>`;
   more.querySelectorAll('[data-i]').forEach((el) => {
     const i = Number(el.dataset.i);
@@ -286,11 +303,11 @@ function setReading(on) {
   q.readOnly = on || !!(ans && !ans.done);
 }
 function submit(intent = '') {
-  const text = q.value;
+  const text = wired(q.value);
   if ((!bodyOf(text) && !pics.length) || bar.busy || ans) return;
   const d = destOf(), id = newId(), pictures = sentPics();
   sendId = id;
-  closeMenu(); hidePeek();
+  closeMenu(); closeAt(); hidePeek();
   clearTimeout(findTimer); clearTimeout(linkTimer); clearTimeout(aheadTimer);
   setReading(true);
   const timing = keep(timings.send, { id, sent: stamp() });
@@ -385,7 +402,7 @@ more.addEventListener('click', (e) => {
 function savePage() {
   if (!front.noun || !bar.open || barEl.classList.contains('is-saved')) return;
   void run(async () => {
-    const out = await api.savePage({ dest: destInput(), note: q.value, pictures: sentPics() });
+    const out = await api.savePage({ dest: destInput(), note: wired(q.value), pictures: sentPics() });
     if (!out.ok) { failed(out, `${front.noun === 'PDF' ? 'PDF' : 'Page'} not saved`); return; }
     clearPics();
     showSaved(out.existed ? `Already in the Library` : `Saved ${out.noun} to Library`,
@@ -473,7 +490,8 @@ document.addEventListener('paste', (e) => {
     })();
     return;
   }
-  if (data.getData('text/plain')) return; // text: the field's own paste
+  const plain = (data.getData('text/plain') || '').replace(/\r/g, '');
+  if (plain) { if (e.target === q) { e.preventDefault(); pasteText(plain, data.getData('text/html')); } return; }
   e.preventDefault();
   void (async () => {
     let out = null;
@@ -496,6 +514,8 @@ q.addEventListener('input', () => {
   // Something else typed: the answer under the bar gives way to it (it is in today's note).
   if (ans) { ans = null; sendId = null; more.innerHTML = ''; }
   bar.forcedAsk = bar.forcedAsk && !!q.value.trim(); bar.sel = Number.MAX_SAFE_INTEGER; renderBar();
+  renderMarks();
+  if (!writing) readAt();
   scheduleAhead();
 });
 // What is typed, sent to be read ahead once the typing rests (main's capture:prefetch): Enter on the same words then
@@ -507,9 +527,10 @@ function scheduleAhead() {
   clearTimeout(aheadTimer);
   const text = q.value;
   if (bar.dest !== 'today' || bar.forcedAsk || modeOf(text) !== 'capture' || bodyOf(text).trim().length < 4) return;
-  aheadTimer = setTimeout(() => { if (bar.open && !bar.busy && !ans && q.value === text) api.prefetch(text); }, AHEAD_MS);
+  aheadTimer = setTimeout(() => { if (bar.open && !bar.busy && !ans && q.value === text) api.prefetch(wired(text)); }, AHEAD_MS);
 }
 q.addEventListener('keydown', (e) => {
+  if (atKey(e) || textKey(e)) return;
   const mode = modeOf(q.value);
   // While a question is read or answered, and over its answer, Enter sends nothing again.
   if (e.key === 'Enter' && !e.shiftKey && (ans || barEl.classList.contains('is-reading'))) { e.preventDefault(); return; }
@@ -647,9 +668,279 @@ function descendants(id) {
 }
 document.addEventListener('click', (e) => { if (bar.menu && !menu.contains(e.target)) closeMenu(); });
 
+/* ---------------------------------------------------------------- the @ menu (2026-11-30)
+   The document's (workspace/DocEditor.jsx, workspace/MentionMenu.jsx), from ./mention.js: what it lists and by which
+   search, which keys pick, what a pick writes. Here: where it hangs, what main is asked for, and the field's edits.
+   `at.menu`: { start (where its @ stands), query, caret, browse (a folder opened in it: { start, path, before, row, rel,
+   listing }) } while it reads what is typed, else null. `at.data`: main's rows for it (capture:mentions), asked the
+   first time an @ is typed in an opening. `at.bodies`: the search's answer for what follows the @. */
+const qbox = $('#qbox'), qm = $('#qm'), amenu = $('#amenu');
+const at = { menu: null, idx: 0, data: null, loading: null, bodies: null, searchFor: '', searchSeq: 0, searchTimer: null, listSeq: 0 };
+let writing = false; // the field changed by this page (a pick, a key's edit): the menu is not read again from it
+const SEARCH_MS = 90; // as the document asks (workspace/useContentSearch.js WAIT_MS)
+const atRows = () => (at.menu ? menuRows(at.menu, at.data, at.bodies) : []);
+function closeAt() {
+  at.menu = null; at.idx = 0;
+  clearTimeout(at.searchTimer);
+  amenu.hidden = true; amenu.innerHTML = '';
+}
+// Main's rows, once an opening: the library, the projects of the project today's note opens in, Zotero, the page in front.
+function ensureData() {
+  if (at.data || at.loading) return;
+  const asked = at.loading = Promise.resolve().then(() => api.mentions()).catch(() => null).then((data) => {
+    if (at.loading !== asked) return;
+    at.loading = null;
+    at.data = data && typeof data === 'object' ? data : { library: [], workspaces: [] };
+    if (bar.open && document.activeElement === q) readAt({ keep: true });
+  });
+}
+// What the search finds for the words after the @ (store/search.cjs), asked once the keys pause.
+function askSearch(query) {
+  const typed = String(query || '').trim();
+  if (typed === at.searchFor) return;
+  at.searchFor = typed;
+  clearTimeout(at.searchTimer);
+  if (!typed) return;
+  const seq = ++at.searchSeq;
+  at.searchTimer = setTimeout(() => {
+    Promise.resolve().then(() => api.mentionSearch(typed)).then((reply) => {
+      if (seq !== at.searchSeq || !bar.open) return;
+      at.bodies = hitMaps(reply);
+      if (at.menu) renderAt();
+    }).catch(() => {});
+  }, SEARCH_MS);
+}
+/**
+ * The menu read again from the field (DocEditor's caret moves and input): open while an @ and what follows it stand
+ * before the caret, closed once they do not. `keep`: the keyboard's row stays where it was when the menu is still at
+ * the same @ with the same words (an answer from main came in); otherwise it goes back to the start, as each key does
+ * in a document.
+ */
+function readAt({ keep = false } = {}) {
+  const busy = !bar.open || q.readOnly || barEl.classList.contains('is-saved');
+  if (busy || q.selectionStart !== q.selectionEnd) { if (at.menu) closeAt(); return; }
+  const caret = q.selectionStart, text = q.value, was = at.menu;
+  const read = readMention(text, caret, { browse: was && was.browse, data: at.data, bodies: at.bodies });
+  if (!read.found) { if (was) closeAt(); return; }
+  ensureData();
+  const same = was && was.start === read.found.start && was.query === read.found.query && (was.browse || null) === (read.browse || null);
+  at.menu = { start: read.found.start, query: read.found.query, caret, browse: read.browse };
+  if (!(keep && same)) at.idx = startIndex(at.menu);
+  if (read.into != null) { browseInto(read.browse.row, read.into, read.browse.before); return; }
+  if (!read.browse) askSearch(read.found.query);
+  renderAt();
+}
+// The field's text from `from` to `to` replaced by `text` through the field's own editing, so ⌘Z takes it back; the
+// selection then `sel`. The field hears it as input (renderBar), with the menu left as this page sets it.
+function putText(from, to, text, sel = null) {
+  if (q.readOnly) return false;
+  if (document.activeElement !== q) q.focus();
+  writing = true;
+  try {
+    q.setSelectionRange(from, to);
+    if (text) document.execCommand('insertText', false, text);
+    else if (to > from) document.execCommand('delete');
+    if (sel) q.setSelectionRange(sel[0], sel[1]);
+  } finally { writing = false; }
+  return true;
+}
+const applyEdit = (change) => !!change && putText(change.from, change.to, change.text, change.sel);
+
+// A row picked (DocEditor pickMention): a folder opens in the menu, the back row goes up a level, a mention or an
+// agent's word takes the place of the @ and what follows it.
+function pickAt(row) {
+  const m = at.menu, out = pickOf(row);
+  if (!m || !out) return;
+  if (out.open) { openFolder(out.open.row, out.open.rel); return; }
+  if (out.up) { leaveFolder(); return; }
+  closeAt();
+  if (out.token) picks.add(out.write, out.token, m.start);
+  putText(m.start, m.caret, out.write);
+  renderMarks();
+}
+// A library folder's level, opened in the menu (DocEditor openFolder, browseInto, leaveFolder): the field keeps its
+// path, `@Folder/sub/`, in place of what was typed to find it; what is typed after it narrows the level, asked of main.
+function openFolder(row, rel, before) {
+  const m = at.menu; if (!m || !row) return;
+  const was = before ?? (m.browse ? m.browse.before : m.query || '');
+  const path = folderPath(row.name || '', rel);
+  putText(m.start, m.caret, path);
+  at.menu = { start: m.start, query: '', caret: m.start + path.length, browse: null };
+  browseInto(row, rel, was);
+}
+function browseInto(row, rel, before) {
+  const m = at.menu; if (!m) return;
+  const path = folderPath(row.name || '', rel), seq = ++at.listSeq;
+  at.menu = { ...m, query: '', caret: m.start + path.length, browse: { start: m.start, path, before, row, rel, listing: undefined } };
+  at.idx = 0;
+  renderAt();
+  Promise.resolve().then(() => api.listFolder(row.id, rel)).catch((error) => ({ error: (error && error.message) || 'This folder could not be read' })).then((listing) => {
+    const now = at.menu;
+    if (seq !== at.listSeq || !now || !now.browse || now.browse.row.id !== row.id || now.browse.rel !== rel) return; // gone elsewhere meanwhile
+    at.menu = { ...now, browse: { ...now.browse, listing: listing || { error: 'This folder could not be read' } } };
+    at.idx = startIndex(at.menu);
+    renderAt();
+  });
+}
+function leaveFolder() {
+  const m = at.menu, b = m && m.browse; if (!b) return;
+  const up = parentRel(b.rel);
+  if (up != null) { openFolder(b.row, up, b.before); return; }
+  const text = `@${b.before}`;
+  putText(m.start, m.caret, text);
+  at.menu = { start: m.start, query: b.before, caret: m.start + text.length, browse: null };
+  at.idx = 0;
+  askSearch(b.before);
+  renderAt();
+}
+
+// Where a character of the field is drawn, in the stack's coordinates: the field's text laid out again, as the copy
+// under it is, up to that character.
+function caretBox(pos) {
+  const probe = document.createElement('div');
+  probe.className = 'qm';
+  probe.style.cssText = 'visibility:hidden;bottom:auto;height:auto;overflow:visible';
+  probe.textContent = q.value.slice(0, pos);
+  const mark = document.createElement('span');
+  mark.textContent = '​';
+  probe.appendChild(mark);
+  qbox.appendChild(probe);
+  const r = mark.getBoundingClientRect(), s = stack.getBoundingClientRect();
+  probe.remove();
+  return { left: r.left - s.left, top: r.top - s.top - q.scrollTop, bottom: r.bottom - s.top - q.scrollTop };
+}
+const GLYPH_SIZE = { note: 15, md: 15, docx: 15, html: 15, website: 14 };
+const KIND_GLYPHS = new Set(['note', 'md', 'docx', 'html', 'pdf', 'git', 'folder', 'website', 'data', 'chat', 'workspace', 'image']);
+function glyphOf(m) {
+  const use = (id) => { const size = GLYPH_SIZE[id] || 12; return `<svg width="${size}" height="${size}" aria-hidden="true"><use href="#k-${id}"/></svg>`; };
+  if (m.kind === 'back') return '<span class="back">←</span>';
+  if (m.kind === 'note') return '';
+  if (m.kind === 'self' || (m.kind === 'entry' && m.dir)) return use('folder');
+  if (m.kind === 'entry') { const k = kindKey({ type: m.type || 'pdf', tags: [] }); return use(KIND_GLYPHS.has(k) ? k : 'md'); }
+  if (m.kind === 'workspace') return use('workspace');
+  if (m.kind === 'verb') return use(m.glyph === 'note' ? 'note' : 'chat');
+  if (m.kind === 'fresh') return use(/^https?:/i.test(m.input || '') ? 'website' : 'md');
+  const k = kindKey(m.row || m);
+  return use(KIND_GLYPHS.has(k) ? k : 'md');
+}
+function rowHtml(m, i) {
+  const say = m.kind === 'note';
+  const { head, tail } = say ? { head: m.name, tail: '' } : nameParts(m.name);
+  const hint = m.kind === 'back' && m.hint ? `<span class="am-hint path">${esc(m.hint)}</span>`
+    : m.kind === 'entry' && m.zotero && m.hint ? `<span class="am-hint">${esc(m.hint)}</span>`
+      : m.kind === 'workspace' && m.above && m.above.length ? `<span class="am-hint">${esc(m.above.join(' / '))}</span>` : '';
+  const go = isFolderRow(m) || (m.kind === 'entry' && m.dir) ? '<span class="am-go">›</span>' : m.kind === 'fresh' ? '<span class="am-go">+</span>' : '';
+  return `<div class="am-row${say ? ' say' : ''}" role="option" data-i="${i}" aria-selected="${i === at.idx}"${say ? '' : ` title="${esc(m.name)}"`}>`
+    + `<span class="am-ic">${glyphOf(m)}</span><span class="am-nm"><span class="h">${esc(head)}</span>${tail ? `<span class="t">${esc(tail)}</span>` : ''}</span>${hint}${go}</div>`;
+}
+// Drawn under the line the @ is on, from the @, kept inside the bar's width and the window's height.
+function renderAt() {
+  const rows = atRows();
+  if (!at.menu || !rows.length || !bar.open) { amenu.hidden = true; amenu.innerHTML = ''; return; }
+  at.idx = Math.max(0, Math.min(at.idx, rows.length - 1));
+  amenu.innerHTML = rows.map(rowHtml).join('');
+  const box = caretBox(at.menu.start), width = Math.min(400, stack.offsetWidth);
+  const top = Math.max(0, box.bottom) + 4;
+  amenu.style.top = `${top}px`;
+  amenu.style.left = `${Math.max(0, Math.min(box.left - 10, stack.offsetWidth - width))}px`;
+  amenu.style.maxHeight = `${Math.max(120, Math.min(420, window.innerHeight - stack.getBoundingClientRect().top - top - 12))}px`;
+  amenu.hidden = false;
+  markAt();
+}
+function markAt() {
+  amenu.querySelectorAll('[data-i]').forEach((el) => el.setAttribute('aria-selected', String(Number(el.dataset.i) === at.idx)));
+  const on = amenu.querySelector('[aria-selected="true"]');
+  if (on) on.scrollIntoView({ block: 'nearest' });
+}
+// A press on a row picks it and leaves the caret in the field (the menu never takes the keyboard: the bar would close);
+// the pointer moved onto a row (not one that appeared under it) makes it the keyboard's.
+amenu.addEventListener('mousedown', (e) => {
+  e.preventDefault();
+  const el = e.target.closest('[data-i]'), row = el && atRows()[Number(el.dataset.i)];
+  if (row && row.kind !== 'note') pickAt(row);
+});
+amenu.addEventListener('mousemove', (e) => {
+  if (!e.movementX && !e.movementY) return;
+  const el = e.target.closest('[data-i]'), i = el ? Number(el.dataset.i) : -1;
+  if (i >= 0 && i !== at.idx) { at.idx = i; markAt(); }
+});
+// The caret moved without typing: the menu follows it.
+q.addEventListener('keyup', (e) => { if (/^(Arrow(Left|Right)|Home|End)$/.test(e.key) || (!at.menu && /^Arrow(Up|Down)$/.test(e.key))) readAt({ keep: true }); });
+q.addEventListener('mouseup', () => readAt({ keep: true }));
+
+/** The menu's keys (DocEditor editorKey), before any of the bar's: ↑ ↓ through its rows, Enter or Tab picks, Backspace right after a folder's `/` goes up. Escape is the page's (it closes the menu first). → whether the key was the menu's */
+function atKey(e) {
+  if (!at.menu || amenu.hidden || e.isComposing) return false;
+  const rows = atRows(), n = Math.max(1, rows.length), mod = e.metaKey || e.ctrlKey;
+  if (e.key === 'Backspace' && !mod && q.selectionStart === q.selectionEnd && at.menu.browse && !at.menu.query && q.selectionStart === at.menu.browse.start + at.menu.browse.path.length) { e.preventDefault(); leaveFolder(); return true; }
+  if (e.key === 'ArrowDown' && !mod) { e.preventDefault(); at.idx = (at.idx + 1) % n; markAt(); return true; }
+  if (e.key === 'ArrowUp' && !mod) { e.preventDefault(); at.idx = (at.idx - 1 + n) % n; markAt(); return true; }
+  // ⌘↵ stays the bar's (it asks); Enter and Tab pick, Shift held or not, as in a document.
+  if ((e.key === 'Enter' || e.key === 'Tab') && !mod && rows.length) { e.preventDefault(); pickAt(rows[at.idx] || rows[0]); return true; }
+  if (e.key === 'Enter' && mod) closeAt();
+  return false;
+}
+
+/** A document's text keys, on the field (./mention.js). → whether the key was one of them */
+function textKey(e) {
+  if (q.readOnly || e.isComposing) return false;
+  const mod = e.metaKey || e.ctrlKey, a = q.selectionStart, b = q.selectionEnd, value = q.value;
+  const key = e.key.length === 1 ? e.key.toLowerCase() : e.key;
+  let change;
+  if (mod && !e.shiftKey && !e.altKey && (key === 'b' || key === 'i')) change = wrapEdit(value, a, b, key === 'b' ? '**' : '*');
+  else if (e.key === 'Tab' && !mod && !e.altKey) { e.preventDefault(); change = indentEdit(value, a, b, e.shiftKey ? -1 : 1); if (!change) return true; }
+  else if (e.key === 'Enter' && e.shiftKey && !mod && !e.altKey) change = newLineEdit(value, a, b);
+  else if ((e.key === 'Backspace' || e.key === 'Delete') && a === b && !mod && !e.altKey) change = deleteEdit(value, a, e.key === 'Backspace', picks);
+  if (!change) return false;
+  e.preventDefault();
+  applyEdit(change);
+  readAt();
+  return true;
+}
+
+// Text pasted into the field, as a document takes it (DocEditor editorPaste): a PDF's line breaks and ligatures out
+// (model/paste.js), a web page's links kept as `[title](address)` (model/doc.js withLinks), and a mention copied from a
+// document kept a mention (shown `@Name`).
+function pasteText(plain, html) {
+  let text = pdfText(plain);
+  if (html && !text.includes('](')) { try { text = withLinks(text, [...new DOMParser().parseFromString(html, 'text/html').querySelectorAll('a[href]')].map((a) => ({ text: a.textContent, href: a.getAttribute('href') }))); } catch { /* as it is */ } }
+  const from = q.selectionStart, to = q.selectionEnd;
+  const shown = picks.adopt(text, from);
+  putText(from, to, shown, [from + shown.length, from + shown.length]);
+  renderMarks();
+  readAt();
+}
+// ⌘C and ⌘X of what holds a mention: copied as its token, so it is a mention where it is pasted (a document, or here).
+function copySelection(e, cut) {
+  if (e.target !== q || q.selectionStart === q.selectionEnd) return;
+  const a = q.selectionStart, b = q.selectionEnd, spans = picks.spans(q.value).filter((span) => span.from >= a && span.to <= b);
+  if (!spans.length || !e.clipboardData) return;
+  let out = '', from = a;
+  for (const span of spans) { out += q.value.slice(from, span.from) + span.token; from = span.to; }
+  out += q.value.slice(from, b);
+  e.preventDefault();
+  e.clipboardData.setData('text/plain', out);
+  if (cut) { putText(a, b, ''); readAt(); }
+}
+document.addEventListener('copy', (e) => copySelection(e, false));
+document.addEventListener('cut', (e) => copySelection(e, true));
+
+// The copy under the field (.qm), with each mention picked drawn in blue; shown only while the field holds one.
+function renderMarks() {
+  const text = q.value, spans = picks.spans(text);
+  qbox.classList.toggle('marked', spans.length > 0);
+  if (!spans.length) { if (qm.textContent) qm.textContent = ''; return; }
+  let html = '', from = 0;
+  for (const span of spans) { html += `${esc(text.slice(from, span.from))}<span class="mn">${esc(text.slice(span.from, span.to))}</span>`; from = span.to; }
+  qm.innerHTML = `${html}${esc(text.slice(from))}​`;
+  qm.style.paddingRight = `${Math.max(0, q.offsetWidth - q.clientWidth)}px`;
+  qm.scrollTop = q.scrollTop;
+}
+q.addEventListener('scroll', () => { qm.scrollTop = q.scrollTop; });
+
 /* ---------------------------------------------------------------- keys that are the bar's wherever the caret is */
 document.addEventListener('keydown', (e) => {
-  if (e.key === 'Escape') { e.preventDefault(); if (bar.menu) { closeMenu(); q.focus(); } else api.close(); return; }
+  if (e.key === 'Escape') { e.preventDefault(); if (at.menu) { closeAt(); q.focus(); } else if (bar.menu) { closeMenu(); q.focus(); } else api.close(); return; }
   if ((e.metaKey || e.ctrlKey) && !e.shiftKey && !e.altKey && e.code === 'KeyS') { e.preventDefault(); savePage(); }
   if ((e.metaKey || e.ctrlKey) && !e.shiftKey && !e.altKey && e.code === 'KeyK') { e.preventDefault(); void addShot(); }
 });
@@ -668,11 +959,13 @@ api.onOpen((payload) => {
   ans = null; sendId = null; setReading(false); more.innerHTML = '';
   clearPics(); shooting = false;
   hits = []; hitWords = []; hitsFor = null; lastLink = null;
+  picks.clear(); closeAt(); at.data = null; at.loading = null; at.bodies = null;
   clearTimeout(savedTimer);
   barEl.classList.remove('is-saved'); stack.classList.remove('saving');
   q.value = '';
   closeMenu();
   renderBar();
+  renderMarks();
   tellBar();
   q.focus();
   timing.drawn = stamp();
@@ -686,7 +979,7 @@ api.onClosed(() => {
   ans = null; sendId = null; setReading(false);
   clearPics(); // nothing was kept of them: they are dropped with the bar
   clearTimeout(savedTimer); clearTimeout(findTimer); clearTimeout(linkTimer); clearTimeout(aheadTimer);
-  closeMenu(); hidePeek();
+  closeMenu(); closeAt(); hidePeek();
   setSolid(false);
 });
 // What is in front, asked again while the bar is up (⌘⌘ gave it the keyboard back): the pills under it follow (an answer or a saved line has none).

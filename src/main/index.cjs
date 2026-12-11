@@ -1703,6 +1703,9 @@ if (!hasSingleInstanceLock) {
       appRoot: path.join(__dirname, '../..'),
       context: () => store.context(),
       projects, library, search: { searchLibrary },
+      // The bar's @ menu opens a library folder, and Zotero, in place as a document's does (ipc.cjs list-folder, zotero-list).
+      folders: require('./store/folder-files.cjs'),
+      zotero: { on: () => { try { return !!zotero.status().connected; } catch { return false; } }, list: (rel) => { const root = zoteroLibrary && zotero.status().connected ? zoteroLibrary.root() : null; return root ? require('./zotero/mirror.cjs').listLibraries(root, String(rel || '')) : { error: 'Zotero is not connected' }; } },
       docs,
       reveal: revealPlace,
       focusedPlace: () => { const ctx = focusedWindow(); return ctx && ctx.place ? ctx.place : null; },

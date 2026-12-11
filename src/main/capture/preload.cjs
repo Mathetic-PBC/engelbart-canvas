@@ -26,6 +26,10 @@ contextBridge.exposeInMainWorld('captureAPI', Object.freeze({
   tree: invoke('tree'),
   find: invoke('find'),
   preview: invoke('preview'),
+  // the @ menu: what it offers, the search its rows are ranked by, a folder's level
+  mentions: invoke('mentions'),
+  mentionSearch: invoke('mention-search'),
+  listFolder: invoke('list-folder'),
   link: invoke('link'),
   send: invoke('send'),
   stopAsk: invoke('stop-ask'),

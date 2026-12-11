@@ -35,8 +35,13 @@ function parseMode(text, forcedAsk = false) {
 }
 
 const LINK_RE = /\b((?:https?:\/\/)?(?:www\.)?[a-z0-9-]+(?:\.[a-z0-9-]+)*\.(?:com|org|net|io|ai|xyz|edu|dev|app|co|me|gov|us|uk|ca|de|fr|so|sh|page|blog)(?:\/[^\s]*)?)/i;
-/** The first web address in what was typed, as typed, or null. */
-const urlOf = (text) => { const m = LINK_RE.exec(String(text || '')); return m ? m[1] : null; };
+// A mention, as a document writes one and the bar's @ menu picks one (2026-11-30): `@[Name]`, then `(ws:…)`, `(lib:…)`,
+// `(zotero:…)` or `(made:…)` (src/renderer/model/doc.js). A page's is named by its title or its address's host and path.
+const MENTION_RE = /@\[([^\]\n]+)\](?:\((?:ws|lib|zotero|made):[^)\s]*\))?/g;
+/** What was typed with each mention as its name alone ("@[Paper](lib:1)" → "Paper"). */
+const mentionNames = (text) => String(text || '').replace(MENTION_RE, '$1');
+/** The first web address in what was typed, as typed, or null. A mention is no address, whatever its name looks like. */
+const urlOf = (text) => { const m = LINK_RE.exec(String(text || '').replace(MENTION_RE, ' ')); return m ? m[1] : null; };
 /** The same, with its scheme ('' for none). */
 const firstLink = (text) => { const url = urlOf(text); return !url ? '' : /^https?:\/\//i.test(url) ? url : `https://${url}`; };
 
@@ -110,4 +115,4 @@ function previewHtml(text, words = [], { link = null } = {}) {
 /** An answer's text as the bar shows it under a question: the same reading, nothing marked; `link(label, href)` draws its links. */
 const answerHtml = (text, { link = null } = {}) => previewHtml(text, [], { link });
 
-module.exports = { CMD_RE, commandOf, bodyOf, agentOf, AGENT_LABEL, parseMode, LINK_RE, urlOf, firstLink, esc, markWords, previewHtml, answerHtml };
+module.exports = { CMD_RE, commandOf, bodyOf, agentOf, AGENT_LABEL, parseMode, LINK_RE, MENTION_RE, mentionNames, urlOf, firstLink, esc, markWords, previewHtml, answerHtml };
