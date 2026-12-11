@@ -298,7 +298,7 @@ async function readWebMark(ctx, where, markId) {
 // 2026-11-11 (notes drawn in the page, browser/page-preload.cjs): a highlight's note moved by hand (`pos`, { x, y } from
 // its passage's first line, null for its own place) and resized (`w`, CSS px). `deleteAsk` (an answer's id) marks that
 // answer deleted, inside the same turn as the write, so an answer landing meanwhile is never lost.
-const PATCHABLE = ['note', 'box', 'text', 'pos', 'w', 'h']; // `h` (2026-11-22): a note's own height, sized by its corner
+const PATCHABLE = ['note', 'box', 'text', 'pos', 'w', 'h', 'curius']; // `h` (2026-11-22): a note's own height, sized by its corner; `curius` (2026-12-11): a highlight's words as Curius's extension finds them (browser/views.cjs curiusInput)
 
 /**
  * Mark `markId` of web page `url` with `patch` ({ note, box, text }: what PATCHABLE allows) put on it, and for a box

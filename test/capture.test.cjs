@@ -185,6 +185,7 @@ test('remember and ⌘S write through the document\'s own save, to today\'s note
   let chatFails = false, nextId = 'mark-1';
   const ROW = '0b0f6f0e-3c1d-4c56-9a51-6f0c8a1d2e3f', PIC = '0b6f6a52-7c1e-4f0a-9d5e-2f4d3c1b7a90';
   const at = new Date('2026-11-17T18:42:00Z');
+  const toCurius = [];
   const capture = createCapture({
     context: async () => ctx, projects, library: {
       lookupItem: async () => ({ row: null }), addWebMark: async (_ctx, url, mark) => { told.push(['mark', url, mark.quote.exact]); return true; },
@@ -210,6 +211,7 @@ test('remember and ⌘S write through the document\'s own save, to today\'s note
       stop: (id) => id === 'capture-mark-1',
     }),
     nameChat: () => async ({ text }) => ({ title: `Named: ${text}`, named: true }),
+    savedPage: (url, title) => { toCurius.push([url, title]); },
     now: () => at,
     newId: () => nextId,
   });
@@ -233,6 +235,9 @@ test('remember and ⌘S write through the document\'s own save, to today\'s note
   assert.deepEqual(told.find(([channel]) => channel === 'mark'), ['mark', 'https://example.com/awmt', 'a web of trails']);
   assert.match(fs.readFileSync(path.join(root, 'assets', 'daily', '11-17-2026.md'), 'utf8'), /\n\n## 18:42 UTC\nSaved @\[As We May Think\]\(lib:[0-9a-f-]{36}\)\nread this\n> a web of trails\n$/);
   await assert.rejects(() => capture.savePage({ front: describeFront({ app: 'Terminal' }) }), /no page or PDF in front/);
+  // (2026-12-11) a web page saved with ⌘S is handed to Curius too, under its library name
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(toCurius, [['https://example.com/awmt', 'As We May Think']]);
 
   // ⌘S on a pdf: the highlights already made on it come with it, added to its ink once however often it is saved.
   const PDF = '7c9e6679-7425-40de-944b-e07fc1f90ae7', pdfFile = path.join(root, 'paper.pdf');
@@ -244,6 +249,7 @@ test('remember and ⌘S write through the document\'s own save, to today\'s note
     changeDoc: async (pid, ref, change) => { const text = change(await projects.readDoc(ctx, pid, ref)); await projects.writeDoc(ctx, pid, ref, text); return { text, revision: 1, changed: true }; },
     addLink: async () => ({ row: await ctx.libraryDb.get(PDF), existed: true }),
     importHighlights: async ({ bytes }) => { imported.push(bytes.length); return { marks: { 3: [{ id: 'scholar-7', rects: [], text: 'a' }, { id: 'pdf-3-ab', rects: [], text: 'b' }], 4: [] } }; },
+    savedPage: (url, title) => { toCurius.push([url, title]); },
     now: () => at,
   });
   ink.set(PDF, { 3: [{ id: 'mine', rects: [] }, { id: 'scholar-7', rects: [], text: 'a' }], web: [] });
@@ -252,6 +258,11 @@ test('remember and ⌘S write through the document\'s own save, to today\'s note
   assert.deepEqual([savedPdf.noun, savedPdf.marks, imported.at(-1)], ['PDF', 1, 19], 'one of the two was there already');
   assert.deepEqual([ink.get(PDF)[3].map((mark) => mark.id), ink.get(PDF).web, ink.get(PDF)[4]], [['mine', 'scholar-7', 'pdf-3-ab'], [], undefined]);
   assert.equal((await pdfCapture.savePage({ front: pdfFront })).marks, 0, 'saved again, nothing is added twice');
+  const webPdf = describeFront({ app: 'Google Chrome', title: 'paper.pdf', url: 'https://example.com/paper.pdf' });
+  assert.equal(webPdf.noun, 'PDF');
+  await pdfCapture.savePage({ front: webPdf });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(toCurius.length, 1, 'a pdf is not a website, from the web or not: not handed to Curius');
 
   // A question is written into today's note under a title line, with what was in front, and Chat answers it there with
   // no window: asked of no project (the whole library is Chat's to read, bart/context.cjs), on Sonnet high whatever was

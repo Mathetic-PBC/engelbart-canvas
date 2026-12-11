@@ -43,6 +43,7 @@ const appearanceStore = require('./store/appearance.cjs'); // whether the app is
 const annotationSettings = require('./store/annotation-settings.cjs'); // the style a web page's new marks get (2026-11-11)
 const { createCurius, paperMarks, ORIGIN: CURIUS_ORIGIN, COOKIE: CURIUS_COOKIE } = require('./curius/curius.cjs'); // a web page's highlights and notes, on the person's Curius
 const { createChromeSignIn, ranked: rankedCuriusSignIns } = require('./curius/chrome-signin.cjs'); // Curius's sign-in, from Chrome
+const { createWebsite } = require('./curius/website.cjs'); // what is saved to Curius, listed on the person's own website too
 const { createRunner } = require('./tools/run.cjs');
 const { detectTools } = require('./tools/detect.cjs');
 const { findBundledGit } = require('./tools/bundled-git.cjs');
@@ -1040,7 +1041,7 @@ if (!hasSingleInstanceLock) {
             remove: async (url, markId) => { const removed = await library.removeWebMark(await store.context(), url, markId); if (curius && removed) void curius.markRemoved(url, markId); return removed; },
             restore: async (url, removed) => { const kept = await library.restoreWebMark(await store.context(), url, removed); if (curius && kept && removed && removed.mark) void curius.markChanged(url, removed.mark, titleOfPage(url)); return kept; },
             // a box resized, or a note written on its card (MATH-70 build 2): → the mark as written, or null
-            update: async (url, markId, patch, extra) => { const mark = await library.updateWebMark(await store.context(), url, markId, patch, extra); if (curius && mark && typeof mark === 'object' && patch && Object.prototype.hasOwnProperty.call(patch, 'note')) void curius.markChanged(url, mark, titleOfPage(url)); return mark; },
+            update: async (url, markId, patch, extra) => { const mark = await library.updateWebMark(await store.context(), url, markId, patch, extra); if (curius && mark && typeof mark === 'object' && patch && (Object.prototype.hasOwnProperty.call(patch, 'note') || Object.prototype.hasOwnProperty.call(patch, 'curius'))) void curius.markChanged(url, mark, titleOfPage(url)); return mark; },
             // the style a page's new marks get (2026-11-11): its source's (its library row's, else its address's), else
             // the one picked last (store/annotation-settings.cjs)
             style: async (url) => {
@@ -1529,6 +1530,14 @@ if (!hasSingleInstanceLock) {
           try { await jar.flushStore(); } catch { /* written; kept on disk at the next flush */ }
         },
       } : {}),
+      // the person's website (curius/website.cjs): a git repository of theirs on this Mac; its folder chosen here
+      website: createWebsite(),
+      pickFolder: async () => {
+        const parent = BrowserWindow.getFocusedWindow();
+        const options = { title: 'Choose your website’s folder', buttonLabel: 'Choose', properties: ['openDirectory'], defaultPath: app.getPath('home') };
+        const result = parent ? await dialog.showOpenDialog(parent, options) : await dialog.showOpenDialog(options);
+        return result.canceled || !result.filePaths.length ? '' : result.filePaths[0];
+      },
       // a sign-in Curius refused, let go when the person presses Connect, so that curius.app asks them to sign in again
       forget: () => electronSession.fromPartition(BROWSER_PARTITION).cookies.remove(CURIUS_ORIGIN, CURIUS_COOKIE),
       off: async (url) => {
@@ -1728,6 +1737,8 @@ if (!hasSingleInstanceLock) {
       projects, library, search: { searchLibrary },
       docs,
       reveal: revealPlace,
+      // ⌘S's web page, to Curius too when that is on (curius.cjs saved)
+      savedPage: (url, title) => (curius && typeof curius.saved === 'function' ? curius.saved(url, title) : undefined),
       focusedPlace: () => { const ctx = focusedWindow(); return ctx && ctx.place ? ctx.place : null; },
       // What the window in front is doing, said by its own page (screens/Workspace.jsx captureState): the document in
       // front, what the Stage shows, the text selected. A web page on the Stage is a view of its own, so its selection

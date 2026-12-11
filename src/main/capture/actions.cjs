@@ -220,7 +220,7 @@ const previews = (row) => row.type === 'md' && !!row.path;
  * `announce(channel, payload)`: to every window. `shoot(windowNumber)`: a picture of that window → its png bytes
  * (index.cjs: macOS's screencapture).
  */
-function createCapture({ context, projects, library, search, changeDoc, addLink, describeLink = async () => null, reveal, placeNow = () => null, announce = () => {}, bart = () => null, nameChat = () => null, importHighlights = null, shoot = null, now = () => new Date(), newId = randomUUID, log = () => {} }) {
+function createCapture({ context, projects, library, search, changeDoc, addLink, describeLink = async () => null, reveal, placeNow = () => null, announce = () => {}, bart = () => null, nameChat = () => null, importHighlights = null, shoot = null, savedPage = () => {}, now = () => new Date(), newId = randomUUID, log = () => {} }) {
   /** Where an entry goes: today's note, or the document of the project (or the project in it) picked. */
   async function destination(ctx, dest, at) {
     if (dest && typeof dest === 'object' && dest.projectId) {
@@ -527,6 +527,10 @@ function createCapture({ context, projects, library, search, changeDoc, addLink,
     if (!to.projectId || typed || front.selection || shown.length) await write(ctx, to, entryLines({ at, withDate: to.withDate, text: typed, front: own ? front : { selection: front.selection }, saved: row, pictures: shown }));
     else announce('engelbart:project-changed', { projectId: to.projectId });
     announce('engelbart:library-changed', {});
+    // a web page saved with ⌘S goes to Curius too (2026-12-11, Hudson: "when I do Command+S and save a website, that
+    // should also save it to my Curius if it's a website"): whether it goes is Curius's to say (connected, its switch);
+    // the save here never waits on it
+    if (front.noun !== 'PDF' && /^https?:\/\//i.test(front.url || '')) Promise.resolve().then(() => savedPage(front.url, row.name || front.title || '')).catch((error) => log(`capture curius: ${error && error.message}`));
     return { name: row.name, rowId: row.id, noun: front.noun, marks, existed, noted: !!typed, where: to.daily ? '' : to.name, daily: to.name, noteId: to.daily ? to.daily.id : null, projectId: to.projectId, workspaceId: to.workspaceId };
   }
 

@@ -45,7 +45,7 @@ function shootWindow(number, { run = execFile, dir = os.tmpdir() } = {}) {
   });
 }
 
-function createQuickCapture({ app, BrowserWindow, screen, globalShortcut, ipcMain, shell, homeRoot, appRoot, context, projects, library, search, docs, reveal, focusedPlace = () => null, ownState = async () => null, chatStep = () => '', bart = () => null, nameChat = () => null, classify = null, importHighlights = null, shoot = shootWindow, clipboard = null, broadcast = () => {}, trustedHandler, platform = process.platform, headless = false, register = !headless, log = () => {} }) {
+function createQuickCapture({ app, BrowserWindow, screen, globalShortcut, ipcMain, shell, homeRoot, appRoot, context, projects, library, search, docs, reveal, focusedPlace = () => null, ownState = async () => null, chatStep = () => '', bart = () => null, nameChat = () => null, classify = null, importHighlights = null, shoot = shootWindow, savedPage = () => {}, clipboard = null, broadcast = () => {}, trustedHandler, platform = process.platform, headless = false, register = !headless, log = () => {} }) {
   const mac = platform === 'darwin';
   let frontNow = describeFront(null);
   let suspended = false;
@@ -71,7 +71,7 @@ function createQuickCapture({ app, BrowserWindow, screen, globalShortcut, ipcMai
   const actions = createCapture({
     context, projects, library, search,
     changeDoc: docs.changeDoc, addLink: docs.addLink, describeLink: docs.describeLink,
-    reveal, placeNow: focusedPlace, announce: (channel, payload) => broadcast(channel, payload), bart, nameChat, importHighlights, log,
+    reveal, placeNow: focusedPlace, announce: (channel, payload) => broadcast(channel, payload), bart, nameChat, importHighlights, savedPage, log,
     shoot: mac ? (number) => shoot(number) : null,
   });
 

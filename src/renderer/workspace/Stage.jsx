@@ -654,7 +654,11 @@ const Stage = React.forwardRef(function Stage({ projectId, visible, full, onFull
   const setCuriusOption = (key, on) => {
     if (typeof api.curiusOptions !== 'function') return;
     setCuriusNow((now) => (now ? { ...now, [key]: on } : now));
-    Promise.resolve(api.curiusOptions({ [key]: on })).then((status) => { if (status) setCuriusNow(status); }, (error) => { if (onError) onError(error); });
+    Promise.resolve(api.curiusOptions({ [key]: on })).then((status) => {
+      if (status) setCuriusNow(status);
+      // the website not switched on (its folder not chosen, or one that cannot take readings): why, said
+      if (key === 'site' && on && status && !status.site && status.error && onError) onError(new Error(status.error));
+    }, (error) => { if (onError) onError(error); });
   };
   const pdfRow = pdf && pdf.rowId ? (library || []).find((r) => r && r.id === pdf.rowId) || null : null;
   const pdfAddress = pdf ? (pdfRow ? pdfRow.url || '' : pdf.url || '') : '';
@@ -1711,7 +1715,7 @@ const Stage = React.forwardRef(function Stage({ projectId, visible, full, onFull
           <button type="button" className="hov-wash" data-stage-box={boxing === tab.id ? 'on' : 'off'} aria-pressed={boxing === tab.id} onClick={() => quiet(api.browserBox(tab.id))} aria-label="Box part of the page" title="Box part of the page (or hold ⌥ and drag)" style={{ ...ICON_BUTTON, display: 'flex', alignItems: 'center', justifyContent: 'center', background: boxing === tab.id ? '#f2f2f2' : 'transparent', color: boxing === tab.id ? '#0070f3' : '#4d4d4d' }}><BoxGlyph /></button>
         )}
         {annotMenu && source && !typing && (
-          <AnnotationMenu at={annotMenu} anchor={slidersRef} settings={annot} sections={sectionsHere ? sectionsHere.length : 0} onStyle={pickStyle} onSections={showSections} curius={null /* its own switch for the page went (2026-11-22, Hudson: "Get rid of the top one because it's redundant"): Write and Read are the switches */} onCurius={setCurius} curiusOptions={curiusOn ? { write: curiusNow.write !== false, read: curiusNow.read !== false } : null} onCuriusOption={setCuriusOption} onClose={closeAnnotMenu} />
+          <AnnotationMenu at={annotMenu} anchor={slidersRef} settings={annot} sections={sectionsHere ? sectionsHere.length : 0} onStyle={pickStyle} onSections={showSections} curius={null /* its own switch for the page went (2026-11-22, Hudson: "Get rid of the top one because it's redundant"): Write and Read are the switches */} onCurius={setCurius} curiusOptions={curiusOn ? { write: curiusNow.write !== false, read: curiusNow.read !== false, site: curiusNow.site === true, siteable: !!curiusNow.siteable } : null} onCuriusOption={setCuriusOption} onClose={closeAnnotMenu} />
         )}
         {saving && saveState === 'none' && <SaveCard key={pageInput} title={pageTitle || stripScheme(pageInput)} onSave={save.onSave} onClose={() => setSaving(false)} cardRef={saveCard} />}
         {/* A note on what is in front (2026-11-15, where the ⋮ menu was): named after it, its first line the item's

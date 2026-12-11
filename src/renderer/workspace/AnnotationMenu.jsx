@@ -79,7 +79,8 @@ function Switch({ on, onChange, label, data = 'sections' }) {
  * source has (0: no switch). `onStyle(style)` a whole style picked; `onSections(shown)`; `onClose()` (Escape, a press
  * outside it and `anchor`). `curius`: whether this page's highlights go to Curius (null: no switch — Curius is not
  * connected, or the source is a pdf); `onCurius(on)`. `curiusOptions` ({ write, read }; null while Curius is not
- * connected): Curius's two switches for every page (2026-11-22), as Settings has them; `onCuriusOption(key, on)`.
+ * connected): Curius's two switches for every page (2026-11-22), as Settings has them, and (`siteable`, `site`) the
+ * website's (2026-12-11); `onCuriusOption(key, on)`.
  */
 export default function AnnotationMenu({ at, settings, sections = 0, onStyle, onSections, curius = null, onCurius, curiusOptions = null, onCuriusOption, onClose, anchor }) {
   const boxRef = React.useRef(null);
@@ -128,6 +129,15 @@ export default function AnnotationMenu({ at, settings, sections = 0, onStyle, on
             <span style={{ flex: 1, minWidth: 0, font: '13px/1.4 var(--font-sans)', color: '#171717' }}>Read from Curius</span>
             <Switch on={curiusOptions.read !== false} onChange={(on) => onCuriusOption('read', on)} label="Read from Curius" data="curius-read" />
           </div>
+          {/* What Engelbart saves to Curius from now on, listed on the person's own website too (2026-12-11, Hudson:
+              "This should be default off, but basically I should be able to toggle it on in the stage toggle"); the
+              first time on asks for the website's folder (main/curius/website.cjs). */}
+          {curiusOptions.siteable && (
+            <div style={{ display: 'flex', alignItems: 'center', gap: 10, padding: '10px 10px 2px' }}>
+              <span style={{ flex: 1, minWidth: 0, font: '13px/1.4 var(--font-sans)', color: '#171717' }}>Save to my website</span>
+              <Switch on={curiusOptions.site === true} onChange={(on) => onCuriusOption('site', on)} label="Save to my website" data="curius-site" />
+            </div>
+          )}
         </>
       )}
 

@@ -2125,7 +2125,15 @@ export default function Workspace({ tree, library, initialWorkspaceId, initialTa
     if (here) await linkIds([row.id]);
     else await reload();
     if (row.sandbox_error) onError(new Error(row.sandbox_error));
+    toCurius(name);
     return row;
+  };
+  // A web page saved here goes to Curius too (2026-12-11, Hudson: "when I do Command+S and save a website, that should
+  // also save it to my Curius if it's a website"): main decides whether it goes (connected, the switch in Curius's
+  // settings, the page not switched off); a pdf is not a website.
+  const toCurius = (name) => {
+    if (!openPage || openPage.bytes || !openPage.webPage || !/^https?:\/\//i.test(openPage.input || '') || typeof api.curiusSaved !== 'function') return;
+    api.curiusSaved(openPage.input, name || openPage.title || '').catch(() => {});
   };
   // A note on what is in front on the Stage (Hudson, 2026-11-15: "create a new note for the current resource. title it
   // the name of what im reading and then the first body text should automatically be @source and if i make a note for
@@ -2904,7 +2912,7 @@ export default function Workspace({ tree, library, initialWorkspaceId, initialTa
           onOpenCited={openIfCited}
           onTabs={setStagePlaces}
           keysToDoc={keysToDoc}
-          save={madeSave || (topic && pageState ? { state: pageState, onSave: savePage, onLink: () => linkIds([pageKnown.row.id]), onNote: noteOnPage } : null)}
+          save={madeSave || (topic && pageState ? { state: pageState, onSave: savePage, onLink: () => { toCurius(pageKnown.row.title); return linkIds([pageKnown.row.id]); }, onNote: noteOnPage } : null)}
           style={{ flex: 'none', width: paneWidth, minWidth: 0, minHeight: 0, display: docFull ? 'none' : 'flex', flexDirection: 'column', padding: 0, overflow: 'hidden' }}
         />
         </div>

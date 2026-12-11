@@ -125,9 +125,12 @@ app.whenReady().then(async () => {
     assert.deepEqual((await theirs()).sort(), ['a line made in Chrome', 'a passage Bo liked'].sort(), 'Bo\'s (followed) and the reader\'s own made elsewhere; Cy is not followed');
     assert.equal(asked(), 1, 'Curius was asked once for the page');
     assert.equal(calls.find((c) => c.path === 'highlight.networkByUrl').url, PAGE);
-    // tinted as the page's own marks are: the style its new marks get
-    const paints = await view.executeJavaScript('[...CSS.highlights.entries()].filter(([name, h]) => name !== "engelbart-curius" && [...h].some((r) => r.toString().includes("Bo liked"))).map(([name]) => name)', true);
-    assert.equal(paints.length, 1, `painted under one of the page's own styles (${paints})`);
+    // another person's in a look of its own (2026-12-11, Hudson Dec 1: "curius highlights from others should look
+    // different"); the reader's own made in Chrome as the page's own marks are, the style its new marks get
+    const paintsOf = (words) => view.executeJavaScript(`[...CSS.highlights.entries()].filter(([name, h]) => name !== "engelbart-curius" && [...h].some((r) => r.toString().includes(${JSON.stringify(words)}))).map(([name]) => name)`, true);
+    assert.deepEqual(await paintsOf('Bo liked'), ['engelbart-curius-light'], 'Bo\'s: its own look');
+    const paints = await paintsOf('made in Chrome');
+    assert.equal(paints.length, 1, `the reader's own painted under one of the page's own styles (${paints})`);
     assert.match(paints[0], /^engelbart-web/);
     // nothing but the highlights is on the page until the pointer is on one; then the faces of who made it (in a layer
     // closed to the page's scripts, so what it holds is not read here)
@@ -135,7 +138,7 @@ app.whenReady().then(async () => {
     const at = await view.executeJavaScript('(()=>{const h=[...CSS.highlights.get("engelbart-curius")].find((r)=>r.toString().includes("Bo liked"));const b=h.getClientRects()[0];return{x:Math.round(b.left+b.width/2),y:Math.round(b.top+b.height/2)}})()', true);
     await view.executeJavaScript(`window.dispatchEvent(new MouseEvent('mousemove', { clientX: ${at.x}, clientY: ${at.y}, bubbles: true }))`, true);
     await until(() => view.executeJavaScript('!!document.querySelector("engelbart-ink")', true), 'the faces under the highlight the pointer is on');
-    console.log('PASS the highlights of the people followed are drawn on the page, in the page\'s own style; who made one shows with the pointer on it');
+    console.log('PASS the highlights of the people followed are drawn on the page, theirs in a look of its own and the reader\'s own in the page\'s style; who made one shows with the pointer on it');
 
     // the Stage says who saved it (not the reader): a face and a first name
     const people = () => js(wc, '(()=>{const el=document.querySelector("[data-curius-people]");return el?{n:el.dataset.curiusPeople,text:el.textContent.replace(/\\s+/g," ").trim(),title:el.title,faces:el.querySelectorAll("[data-curius-face]").length}:null})()');
