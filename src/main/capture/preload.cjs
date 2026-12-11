@@ -33,6 +33,9 @@ contextBridge.exposeInMainWorld('captureAPI', Object.freeze({
   link: invoke('link'),
   send: invoke('send'),
   stopAsk: invoke('stop-ask'),
+  // the bar's last Chat conversation, drawn again (the Resume pill), and whether a press elsewhere may close the bar
+  resume: invoke('resume'),
+  hold: (on) => ipcRenderer.send('capture:hold', on === true),
   onAnswer: (callback) => subscribe('capture:answer', callback),
   open: invoke('open'),
   openPlace: invoke('open-place'),

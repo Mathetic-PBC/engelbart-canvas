@@ -17,6 +17,7 @@ const { assertTrustedRenderer } = require('../ipc-validation.cjs');
 const { createKeys, helperPath } = require('./keys.cjs');
 const { createShortcuts, SHORTCUTS_FILE } = require('./shortcuts.cjs');
 const { createCaptureWindow, CAPTURE_URL, stamp } = require('./window.cjs');
+const { createResume } = require('./resume.cjs');
 const { createCapture, describeFront, MAX_PICTURES, PICTURE_TYPES } = require('./actions.cjs');
 const { dailyName } = require('../store/daily.cjs');
 const { comboLabel, caps, isDouble } = require('../../shared/shortcuts.cjs');
@@ -118,6 +119,8 @@ function createQuickCapture({ app, BrowserWindow, screen, globalShortcut, ipcMai
   // the last few are held (a new opening of the bar starts afresh, so older ones are never asked for).
   const threads = new Map();
   const THREADS_HELD = 12;
+  // The bar's last Chat conversation, for its Resume pill (./resume.cjs).
+  const lastChat = createResume();
   function keepThread(key, record) {
     const held = { ...record, turns: [], running: false };
     threads.set(key, held);
@@ -208,7 +211,7 @@ function createQuickCapture({ app, BrowserWindow, screen, globalShortcut, ipcMai
     frontNow = describeFront(raw, await ownFront(raw));
     timing.own = stamp();
     const bind = shortcuts.read().capture;
-    const payload = { front: shownFront(frontNow, raw), today: dailyName(new Date()), chat: chatStep(), shortcut: { caps: caps(bind), double: isDouble(bind), label: comboLabel(bind) }, timing };
+    const payload = { front: shownFront(frontNow, raw), today: dailyName(new Date()), chat: chatStep(), resume: lastChat.available(), shortcut: { caps: caps(bind), double: isDouble(bind), label: comboLabel(bind) }, timing };
     timing.payload = stamp();
     const shown = await win.show(payload);
     // The reader's run is started once the bar is up, not before: starting it (a login shell, ~2 ms of this process)
@@ -252,7 +255,7 @@ function createQuickCapture({ app, BrowserWindow, screen, globalShortcut, ipcMai
     ipcMain.handle('capture:mention-search', fromBar((query) => actions.mentionSearch(text(query, 2000))));
     ipcMain.handle('capture:list-folder', fromBar((id, rel) => actions.listFolder(text(id, 64), rel == null ? '' : text(rel, 4096))));
     ipcMain.handle('capture:link', fromBar((url) => actions.link(text(url, 4096))));
-    ipcMain.handle('capture:remember', fromBar((input) => answer(async () => actions.remember({ text: text(input && input.text), dest: destOf(input && input.dest), front: await frontSettled() }))));
+    ipcMain.handle('capture:remember', fromBar((input) => answer(async () => { const kept = await actions.remember({ text: text(input && input.text), dest: destOf(input && input.dest), front: await frontSettled() }); lastChat.other(); return kept; })));
     // What was typed, sent: kept, or asked (kindOf). A question's answer follows on `capture:answer`, each with the id
     // the bar sent it under: { step } , { activity }, { lines } as it comes, then { done, body, foot, failed, stopped }.
     ipcMain.handle('capture:send', fromBar((input) => answer(async () => {
@@ -269,8 +272,12 @@ function createQuickCapture({ app, BrowserWindow, screen, globalShortcut, ipcMai
       // Pictures with nothing typed are kept: there is nothing for the reader to read.
       const read = reply ? { kind: 'ask', by: 'thread' } : !bodyOf(typed) && pictures.length ? { kind: 'remember', by: 'said' } : await kindOf(typed, value.intent === 'ask' || value.intent === 'remember' ? value.intent : '', dest);
       t.read = stamp();
-      if (read.kind === 'remember') { const kept = await actions.remember({ text: typed, dest, front, pictures }); t.done = stamp(); return { kind: 'remember', by: read.by, ...kept, t }; }
-      const tell = (payload) => { if (id && win) win.send('capture:answer', { id, ...payload }); };
+      if (read.kind === 'remember') { const kept = await actions.remember({ text: typed, dest, front, pictures }); t.done = stamp(); lastChat.other(); return { kind: 'remember', by: read.by, ...kept, t }; }
+      let live = null; // the turn being answered, as the bar was last told it (a Resume while it runs draws it from here)
+      const tell = (payload) => {
+        if (live && !payload.done) { if (payload.step) live.step = payload.step; if (Array.isArray(payload.lines)) live.lines = payload.lines; if (typeof payload.activity === 'string') live.activity = payload.activity; }
+        if (id && win) win.send('capture:answer', { id, ...payload });
+      };
       const onProgress = (progress) => { const shown = shownProgress(progress); if (Object.keys(shown).length) tell(shown); };
       if (reply && thread.running) throw new Error('Bart is still answering. Wait for the answer, then reply.');
       const started = reply ? await actions.followUp({ thread, text: typed, pictures, onProgress }) : await actions.ask({ text: typed, front, pictures, onProgress });
@@ -280,14 +287,17 @@ function createQuickCapture({ app, BrowserWindow, screen, globalShortcut, ipcMai
       asks.set(key, run);
       // Chat's conversation, which a reply typed under its answer goes on with: kept under the bar's id for its first question.
       const held = reply ? thread : started.agent === 'bart' && started.at ? keepThread(key, { at: started.at, ref: started.ref, noteId: started.noteId, name: started.name, title: started.title }) : null;
-      if (held) held.running = true;
+      if (held) { held.running = true; live = { id: key, asked: started.question, step: started.agent === 'bart' ? chatStep() : '', lines: [], activity: '' }; held.live = live; }
+      if (held) lastChat.chat(reply ? value.thread : key, held); else lastChat.other();
       // sent with the bar already closed: in the background from the start
       if (!win.shown) background();
       void started.done.then((out) => {
         asks.delete(key);
         if (held) {
           held.running = false;
-          if (!out.failed && !out.stopped) held.turns.push({ question: started.question, answer: (out.body || []).join('\n').trim() });
+          if (held.live === live) held.live = null;
+          // what the bar showed of it too (its lines, sources and foot), for a Resume to draw it again
+          if (!out.failed && !out.stopped) held.turns.push({ question: started.question, answer: (out.body || []).join('\n').trim(), id: key, body: out.body || [], names: out.names || {}, foot: out.foot || '', step: (live && live.step) || '' });
         }
         if (run.tracked) void tracking((ctx) => (out.stopped ? projects.agentStopped(ctx, run.askId) : projects.agentFinished(ctx, run.askId)));
         tell({ done: true, ...out, t: { answered: stamp() } });
@@ -311,7 +321,16 @@ function createQuickCapture({ app, BrowserWindow, screen, globalShortcut, ipcMai
     ipcMain.handle('capture:open-place', fromBar((place) => answer(async () => (await actions.openPlace(place && typeof place === 'object' ? { rowId: typeof place.rowId === 'string' && place.rowId.length <= 64 ? place.rowId : null, noteId: typeof place.noteId === 'string' ? place.noteId : null, ...(destOf(place) || {}) } : {})) || {})));
     // A citation or a link in an answer, clicked: opened in Engelbart, on the Stage or beside the document.
     ipcMain.handle('capture:open-link', fromBar((href) => answer(() => actions.openLink(text(href, 8192)))));
-    ipcMain.handle('capture:save-page', fromBar((input) => answer(async () => actions.savePage({ front: await frontSettled(), dest: destOf(input && input.dest), note: text((input && input.note) || ''), pictures: picturesOf(input && input.pictures) }))));
+    ipcMain.handle('capture:save-page', fromBar((input) => answer(async () => { const saved = await actions.savePage({ front: await frontSettled(), dest: destOf(input && input.dest), note: text((input && input.note) || ''), pictures: picturesOf(input && input.pictures) }); lastChat.other(); return saved; })));
+    // Resume: the bar's last Chat conversation, drawn again under the bar as it was (its turns, the one still being
+    // answered, if any, which the bar then follows by its id), the field for a reply. → { thread, noteId, name, turns, live }
+    ipcMain.handle('capture:resume', fromBar(() => answer(async () => {
+      const shown = lastChat.snapshot();
+      if (!shown) throw new Error('There is no conversation to resume.');
+      return shown;
+    })));
+    // The bar held up while Bart answers, and until the finished answer has been looked at (./window.cjs hold).
+    ipcMain.on('capture:hold', (event, on) => { if (win.contents() === event.sender) win.hold(on === true); });
     // ⌘K: a picture of the window in front, for the bar to hold with what is typed ({ name, mime, bytes }). With none
     // back, the pane where recording the screen is allowed is opened.
     ipcMain.handle('capture:shot', fromBar(async () => {

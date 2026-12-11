@@ -51,6 +51,7 @@ import { Picks, readMention, menuRows, startIndex, pickOf, folderPath, namesOf, 
 const api = window.captureAPI;
 const $ = (s, el = document) => el.querySelector(s);
 const icon = (id, size = 16) => `<svg width="${size}" height="${size}"><use href="#i-${id}"/></svg>`;
+const kicon = (id, size = 16) => `<svg width="${size}" height="${size}"><use href="#k-${id}"/></svg>`;
 
 const q = $('#q'), barEl = $('#bar'), stack = $('#stack'), more = $('#more'), menu = $('#menu'), peek = $('#peek'), under = $('#under'), attsEl = $('#atts');
 const treeEl = $('#menu-tree'), findEl = $('#menu-find');
@@ -77,7 +78,23 @@ const PLACEHOLDER = 'Capture a thought, or ask…';
 const replying = () => !!(talk && talk.thread && ans && ans.done);
 /** Whether `text`, typed under an answer, is a reply to it: not kept (/remember) and not for another agent (main's rule too). */
 const isReply = (text) => replying() && commandOf(text) !== 'remember' && (!agentOf(text).agent || agentOf(text).agent === 'bart');
-function dropTalk() { ans = null; talk = null; sendId = null; more.innerHTML = ''; }
+function dropTalk() { ans = null; talk = null; sendId = null; more.innerHTML = ''; syncHold(); }
+// Held up while Bart answers (2026-12-01, Hudson: "if bart is stilln responding in a cmd cmd window cvlicking elsewhere on
+// screenshouldnt cloise this … if ive hovered oncen its done generatign then clicking elsewhere dismisses it"): a press
+// elsewhere leaves the bar up while an answer comes, and once it is done until the pointer has been over it (`seen`).
+// Main keeps the word (window.cjs hold); Escape, the × and ⌘⌘ close it as ever.
+let seen = false, holding = false;
+function syncHold() {
+  const on = !!(bar.open && ans && (!ans.done || !seen));
+  if (on === holding) return;
+  holding = on;
+  api.hold(on);
+}
+function lookedAt() {
+  if (!ans || !ans.done || seen) return;
+  seen = true;
+  syncHold();
+}
 let sendId = null; // what was last sent, as main tells its answer by
 const newId = () => `s${Date.now().toString(36)}${Math.random().toString(36).slice(2, 10)}`;
 // The pictures held with what is typed: { id, name, mime, bytes (Uint8Array), url (a blob's, for the thumbnail) }.
@@ -244,6 +261,9 @@ function renderBar() {
 function renderUnder() {
   const caps = (key) => `<span class="caps"><span class="cap sm">⌘</span><span class="cap sm">${key}</span></span>`;
   under.innerHTML = [
+    // Resume (2026-12-11, Hudson: "add an always there pill that says resume … only if the last thing was a Bart chat"):
+    // the bar's last conversation with Chat, drawn again with its reply field.
+    bar.resume ? `<button type="button" class="act icon" id="resume" data-solid title="The last conversation with Bart in this bar">${kicon('chat', 14)}<span>Resume</span></button>` : '',
     front.noun
       ? `<button type="button" class="act" id="save-page" data-solid title="${esc(front.title)} · ${esc(front.where)}">${caps('S')}<span>Save ${esc(front.noun)}</span>${front.marks ? '<span class="x">+ highlight</span>' : ''}</button>`
       : front.allow ? `<button type="button" class="act plain" id="allow-front" data-solid>Let Engelbart see the page in ${esc(front.app)}</button>` : '',
@@ -360,7 +380,7 @@ function newTurn(id, typed) {
 }
 function startAnswer(id, out) {
   if (!ans || ans.id !== id) {
-    ans = newTurn(id, q.value);
+    ans = newTurn(id, q.value); seen = false;
     talk = { thread: null, noteId: null, turns: [ans], error: '' };
     // The question moves out of the field to the top of its conversation; the field is where a reply is typed.
     q.value = ''; picks.clear();
@@ -372,6 +392,7 @@ function startAnswer(id, out) {
   lastLink = null;
   renderBar();
   renderAnswer();
+  syncHold();
 }
 // A reply typed under Chat's answer: its turn is drawn at once under the last, and main asks it in the same conversation
 // (index.cjs capture:send with `thread`). Not sent, the turn goes and what was typed is back in the field, the reason
@@ -380,11 +401,11 @@ function sendReply(text, shown = text) {
   const id = newId(), pictures = sentPics(), turn = newTurn(id, shown);
   turn.step = chat;
   talk.turns.push(turn); talk.error = '';
-  ans = turn; sendId = id;
+  ans = turn; sendId = id; seen = false;
   q.value = '';
   clearTimeout(aheadTimer);
   setReading(false);
-  renderBar(); renderAnswer();
+  renderBar(); renderAnswer(); syncHold();
   const timing = keep(timings.send, { id, sent: stamp(), reply: true });
   void run(async () => {
     let out = null;
@@ -395,7 +416,7 @@ function sendReply(text, shown = text) {
       talk.turns.pop(); ans = talk.turns[talk.turns.length - 1]; sendId = ans.id;
       talk.error = `Not asked${out && out.error ? `: ${out.error}` : ''}`;
       if (!q.value) q.value = shown;
-      setReading(false); renderBar(); renderAnswer(); q.focus();
+      setReading(false); renderBar(); renderAnswer(); syncHold(); q.focus();
       return;
     }
     clearPics(); // they went with it
@@ -459,9 +480,17 @@ api.onAnswer((event) => {
     // The field is free again: a reply to Chat's answer is typed there (anything else typed starts the next thing).
     q.readOnly = false; q.focus();
     renderBar();
+    renderAnswer();
+    // the pointer already on the answer as it finishes: looked at
+    if (more.querySelector('.ans:hover')) seen = true;
+    syncHold();
+    return;
   }
   renderAnswer();
 });
+// The pointer over the finished answer: it has been looked at, and a press elsewhere closes the bar again.
+more.addEventListener('mousemove', (e) => { if (e.target.closest && e.target.closest('.ans')) lookedAt(); });
+more.addEventListener('mouseover', (e) => { if (e.target.closest && e.target.closest('.ans')) lookedAt(); });
 // A citation's card on hover, as an answer box has it (model/cite.js citationTip).
 const tip = citationTip(document);
 more.addEventListener('mouseover', tip.over);
@@ -642,8 +671,31 @@ under.addEventListener('click', (e) => {
   if (e.target.closest('#save-page')) savePage();
   else if (e.target.closest('#add-shot')) void addShot();
   else if (e.target.closest('#open-today')) openToday();
+  else if (e.target.closest('#resume')) resume();
   else if (e.target.closest('#allow-front')) void api.allowFront();
 });
+// The last conversation with Chat in this bar, as it was when the bar closed (main's capture:resume): its turns, the one
+// still being answered followed by its id, and the field for a reply.
+function resume() {
+  if (!bar.open || ans || barEl.classList.contains('is-reading')) return;
+  void run(async () => {
+    let out = null;
+    try { out = await api.resume(); } catch (error) { out = { ok: false, error: String((error && error.message) || error) }; }
+    if (!bar.open || ans) return;
+    if (!out || !out.ok) { bar.resume = false; failed(out, 'Not resumed'); return; }
+    const turn = (t, done) => ({ id: String(t.id), asked: String(t.asked || ''), typed: String(t.asked || ''), step: t.step || '', activity: t.activity || '', lines: Array.isArray(t.lines) ? t.lines : [], names: t.names && typeof t.names === 'object' ? t.names : {}, done, foot: t.foot || '', failed: false, stopped: false });
+    const turns = (out.turns || []).map((t) => turn(t, true));
+    if (out.live) turns.push(turn(out.live, false));
+    if (!turns.length) return;
+    talk = { thread: out.thread || null, noteId: out.noteId || null, turns, error: '' };
+    ans = turns[turns.length - 1]; sendId = ans.id;
+    seen = false;
+    q.value = ''; picks.clear();
+    setReading(false);
+    renderBar(); renderMarks(); renderAnswer(); syncHold();
+    q.focus();
+  });
+}
 // Today's note, in Engelbart, which comes forward; the bar gives way to it.
 function openToday() {
   if (!bar.open) return;
@@ -1045,7 +1097,9 @@ api.onOpen((payload) => {
   stack.style.setProperty('--top', `${layout.top}px`);
   stack.style.setProperty('--bar-width', `${layout.barWidth}px`);
   bar.open = true; bar.forcedAsk = false; bar.sel = 0; bar.dest = 'today'; bar.busy = false;
+  bar.resume = !!(payload && payload.resume);
   ans = null; talk = null; sendId = null; setReading(false); more.innerHTML = '';
+  seen = false; holding = false; // main lets go of the hold as it shows the bar
   clearPics(); shooting = false;
   hits = []; hitWords = []; hitsFor = null; lastLink = null;
   picks.clear(); closeAt(); at.data = null; at.loading = null; at.bodies = null;
@@ -1066,6 +1120,7 @@ api.onClosed(() => {
   bar.open = false;
   drag = null;
   ans = null; talk = null; sendId = null; setReading(false);
+  seen = false; holding = false; bar.resume = false;
   clearPics(); // nothing was kept of them: they are dropped with the bar
   clearTimeout(savedTimer); clearTimeout(findTimer); clearTimeout(linkTimer); clearTimeout(aheadTimer);
   closeMenu(); closeAt(); hidePeek();

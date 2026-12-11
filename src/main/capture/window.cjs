@@ -42,6 +42,10 @@ function placeOverlay(area) {
 
 function createCaptureWindow({ BrowserWindow, screen, preload, headless = false, onClosed = () => {}, url = CAPTURE_URL }) {
   let glass = null, overlay = null, shown = false, ready = null, solid = false, barRect = null, dragFrom = null;
+  // Held up (2026-12-01, Hudson: "if bart is still responding in a cmd cmd window clicking elsewhere on screen shouldnt
+  // close this … if ive hovered once its done generating then clicking elsewhere dismisses it"): while the page says so
+  // (an answer coming, or done and not yet looked at), the keyboard going elsewhere leaves the bar up, `away`.
+  let held = false, away = false;
 
   const alive = () => overlay && !overlay.isDestroyed() && glass && !glass.isDestroyed();
   const common = { frame: false, transparent: true, resizable: false, movable: false, minimizable: false, maximizable: false, fullscreenable: false, skipTaskbar: true, show: false, type: 'panel', alwaysOnTop: true };
@@ -67,7 +71,8 @@ function createCaptureWindow({ BrowserWindow, screen, preload, headless = false,
     // The keyboard went elsewhere (a press outside the bar, another app brought forward, Engelbart's window brought
     // forward by the bar itself): the bar closes. A question still being answered goes on into today's note, as with
     // "Answer in background" (./index.cjs background).
-    overlay.on('blur', () => { if (shown) hide('blur'); });
+    overlay.on('blur', () => { if (!shown) return; if (held) { away = true; return; } hide('blur'); });
+    overlay.on('focus', () => { away = false; });
     overlay.on('closed', () => { overlay = null; shown = false; if (glass && !glass.isDestroyed()) glass.destroy(); glass = null; });
     ready = new Promise((resolve) => {
       overlay.webContents.once('did-finish-load', () => resolve(true));
@@ -96,7 +101,7 @@ function createCaptureWindow({ BrowserWindow, screen, preload, headless = false,
     fitGlass();
     if (timing) timing.sent = stamp();
     overlay.webContents.send('capture:open', { ...payload, layout: { left: PAD.left, top: PAD.top, barWidth: barRect.width, side: at.side } });
-    shown = true; dragFrom = null;
+    shown = true; dragFrom = null; held = false; away = false;
     // The pointer may already be where the bar is: its first press must not go through to the app behind.
     const pointer = screen.getCursorScreenPoint(), bar = glass.getBounds();
     setSolid(pointer.x >= bar.x && pointer.x <= bar.x + bar.width && pointer.y >= bar.y && pointer.y <= bar.y + bar.height);
@@ -119,7 +124,7 @@ function createCaptureWindow({ BrowserWindow, screen, preload, headless = false,
   function hide(why = '') {
     if (!alive()) { shown = false; return; }
     const was = shown;
-    shown = false; dragFrom = null;
+    shown = false; dragFrom = null; held = false; away = false;
     overlay.setIgnoreMouseEvents(true, { forward: true });
     solid = false;
     overlay.hide();
@@ -134,13 +139,28 @@ function createCaptureWindow({ BrowserWindow, screen, preload, headless = false,
     toggle: (payload) => (shown ? (hide('toggle'), Promise.resolve(false)) : show(payload)),
     get shown() { return shown; },
     /** Whether the bar, shown, has the keyboard (a hidden run's has it while it is shown: a 'blur' closes it). */
-    focused: () => shown && alive() && (headless || overlay.isFocused()),
+    focused: () => shown && alive() && !away && (headless || overlay.isFocused()),
     /** The keyboard given to the bar, shown and left as it was (⌘⌘ while it is shown without it, should it ever be). */
     refocus() {
       if (!shown || !alive()) return false;
+      away = false;
       if (!headless) { overlay.show(); overlay.webContents.focus(); }
       return true;
     },
+    /**
+     * The page's word on whether a press elsewhere may close the bar: held while Bart answers and until the pointer has
+     * been over the finished answer. Let go while the keyboard is elsewhere (a press elsewhere while it was held), the
+     * bar takes the keyboard back, so the next press elsewhere closes it. → whether it took the keyboard back
+     */
+    hold(on) {
+      held = on === true;
+      if (held || !away || !shown || !alive()) return false;
+      away = false;
+      if (!headless) { overlay.show(); overlay.webContents.focus(); }
+      return true;
+    },
+    get held() { return held; },
+    get away() { return away; },
     /** A drag of the bar begun on its page: where the overlay is now, which `dragTo` moves from. */
     dragStart() {
       if (!shown || !alive()) return false;
