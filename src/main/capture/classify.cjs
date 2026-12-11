@@ -90,6 +90,10 @@ function createWarmRun({ environment = process.env, runDirectory, tools = null, 
       if (over) return;
       over = true;
       clearTimeout(idle); clearTimeout(limit);
+      // Its stdin closed first (2026-12-10): Claude Code reading stream-json ends at EOF, whoever its parent is. The kill
+      // reaches only the login shell, and a shell whose rc file wraps `claude` in a function (Hudson's ~/.zshrc) runs the
+      // function instead of exec'ing, so the run lived on under it on a pipe never closed: 54 runs, 4.9 GB, in a day and a half.
+      try { if (child && child.stdin) child.stdin.destroy(); } catch { /* gone */ }
       try { if (child) child.kill(); } catch { /* gone */ }
       try { if (promptFile) fs.unlinkSync(promptFile); } catch { /* none */ }
       if (settle) { const done = settle; settle = null; done(''); }

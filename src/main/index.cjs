@@ -1,5 +1,7 @@
 'use strict';
 
+require('./stdio-guard.cjs').guardStdio(); // before anything prints: a gone terminal must not become a modal box (2026-12-10)
+
 const path = require('node:path');
 const fs = require('node:fs');
 const {
