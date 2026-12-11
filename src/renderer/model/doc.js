@@ -11,8 +11,8 @@ export { isAddress, sameAddress, webLabel, webName } from './web-name.js'; // a 
 
 // A checkbox line: `- [ ] text` (2026-09-20), typed as `- []` or `- [ ]`. `@Task` is gone (2026-09-29): stickies
 // took its place, and a checkbox is a checklist, nothing more. A bare `- text` is a bullet: lists are their own kind of
-// line, nested two spaces at a time. `1. text` and `1) text` (2026-10-05) are the same kind of row, numbered: the number
-// is kept as typed and Enter writes the next one.
+// line, nested two spaces at a time. `1. text` and `1) text` (2026-10-05) are the same kind of row, numbered: the file
+// keeps digits, and the number drawn is the row's place in its list, 1. a. i. by level (2026-11-30, numberRows).
 export const TODO_RE = /^( *)- \[([ xX]?)\](?: (.*))?$/;
 export const LIST_RE = /^( *)(?:[-*]|(\d{1,9})([.)])) (.*)$/;
 // One to five #s (2026-11-22, Hudson: "Support 4 and 5 hashtags for Markdown formatting as well"; it was three).
@@ -439,7 +439,72 @@ export function parseLines(lines) {
   }
   // A title belongs to the question under it; without one it is the text it is.
   for (let i = 0; i < ps.length; i++) if (ps[i].type === 'title' && (!ps[i + 1] || ps[i + 1].type !== 'bart')) ps[i] = { type: 'p', text: String(lines[i]) };
-  return ps;
+  return numberRows(ps);
+}
+
+// Numbered rows count by where they stand (2026-11-30, Hudson: "Children of a parent number should be a, and then a
+// child of that should be i. It should not go 1 and then 2 is the child."). Before, a row drew the number typed in the
+// file, and Enter wrote the number after its own row's, which Tab kept: one count ran through every level (1., then a
+// child 2., a grandchild 3., the parent going on at 4.). Now the number is drawn from the row's place, as Markdown
+// renders a list and Google Docs numbers one: rows of a list at one depth count 1, 2, 3; a numbered row's children start
+// their own count, drawn a. b. c., theirs i. ii. iii., and the fourth level is numbers again. The parent's count goes on
+// after its children. Only the drawing changes: the file keeps digits (`  1. `), so it stays a Markdown ordered list,
+// and letters typed (`a. x`) are text, drawn as typed. A list at the margin starts at the number its first row has
+// (`3.` after a paragraph is 3, as Markdown has it); one nested under another row always starts at 1.
+const ALPHA = (n) => { let s = ''; for (let k = n; k > 0; k = Math.floor((k - 1) / 26)) s = String.fromCharCode(97 + ((k - 1) % 26)) + s; return s; };
+const ROMAN = [[1000, 'm'], [900, 'cm'], [500, 'd'], [400, 'cd'], [100, 'c'], [90, 'xc'], [50, 'l'], [40, 'xl'], [10, 'x'], [9, 'ix'], [5, 'v'], [4, 'iv'], [1, 'i']];
+const roman = (n) => { let s = ''; for (const [v, r] of ROMAN) for (; n >= v; n -= v) s += r; return s; };
+/** How the `value`th row of a list `level` numbered rows deep is counted: 1 2 3, then a b c (… z aa ab), then i ii iii, round again. */
+export const numberLabel = (value, level = 0) => {
+  const k = level % 3;
+  if (k === 1 && value >= 1) return ALPHA(value);
+  if (k === 2 && value >= 1 && value < 4000) return roman(value);
+  return String(value);
+};
+// A blank line, or a paragraph set in, stands inside a list (Markdown's list goes on across blank lines and the text of
+// its items); any other line that is not a row ends every list open above it.
+const insideList = (p) => p.type === 'p' && (!p.text.trim() || p.depth > 0);
+/**
+ * Parsed lines (parseLines) with each numbered row's place: `value` (its count in its list), `level` (how many numbered
+ * rows it stands under), `label` (what it draws, numberLabel) and `first` (it starts its list). Other lines as they were.
+ */
+export function numberRows(ps) {
+  const open = []; // the rows the next one may stand under or follow: { depth, kind, delim, value }
+  return ps.map((p) => {
+    if (insideList(p)) return p;
+    if (!isMarked(p.type)) { open.length = 0; return p; }
+    while (open.length && open[open.length - 1].depth > p.depth) open.pop();
+    const kind = p.type === 'todo' ? 'todo' : p.num != null ? 'num' : 'bullet', delim = p.delim || null;
+    const before = open.length && open[open.length - 1].depth === p.depth ? open.pop() : null;
+    const goesOn = !!before && before.kind === kind && before.delim === delim;
+    const value = kind !== 'num' ? null : goesOn ? before.value + 1 : open.length ? 1 : p.num;
+    const level = open.filter((o) => o.kind === 'num').length;
+    open.push({ depth: p.depth, kind, delim, value });
+    return kind === 'num' ? { ...p, value, level, label: numberLabel(value, level), first: !goesOn } : p;
+  });
+}
+
+/**
+ * The lines with the numbers of the list holding line `at` written as they are drawn (numberRows), so that a list Tab or
+ * Enter changed reads in the file, and in Markdown, as it does on the page: a row Tab set under another is `1.`, the row
+ * after it goes on from the one before. With `restart`, the row at `at`, when it starts a list, starts it at 1.
+ * Lines outside that list are left as they are; the same array comes back when nothing changes.
+ */
+export function renumberList(lines, at, restart = false) {
+  let ps = parseLines(lines), out = lines;
+  if (!ps[at] || ps[at].type !== 'list') return lines;
+  if (restart && ps[at].num != null && ps[at].first && ps[at].num !== 1) { out = [...lines]; out[at] = listLine(ps[at].depth, ps[at].text, 1, ps[at].delim); ps = parseLines(out); }
+  const holds = (p) => insideList(p) || isMarked(p.type);
+  let from = at, to = at;
+  while (from > 0 && holds(ps[from - 1])) from--;
+  while (to < ps.length - 1 && holds(ps[to + 1])) to++;
+  for (let j = from; j <= to; j++) {
+    const p = ps[j];
+    if (p.type !== 'list' || p.num == null || p.value === p.num) continue;
+    if (out === lines) out = [...lines];
+    out[j] = listLine(p.depth, p.text, p.value, p.delim);
+  }
+  return out;
 }
 
 /** A line that opens or closes a code block, in the document or in an answer. */
@@ -480,8 +545,11 @@ export const isAnswer = (type) => type === 'quote' || type === 'reply' || type =
 export const todoLine = (depth, done, text) => `${'  '.repeat(depth)}- [${done ? 'x' : ' '}] ${text}`;
 /** A bullet, or with `num` (and `delim`, '.' or ')') a numbered row. */
 export const listLine = (depth, text, num, delim = '.') => `${'  '.repeat(depth)}${num != null ? `${num}${delim}` : '-'} ${text}`;
-/** What a list row draws in front of its text: `•`, or its number as typed (`1.`, `2)`). */
-export const listMark = (p) => (p.num != null ? `${p.num}${p.delim || '.'}` : '\u2022');
+/**
+ * What a list row draws in front of its text: `•`, or its number: as its place in the document counts it (`1.`, `a.`,
+ * `ii)`: numberRows) when read with the lines around it, else as typed.
+ */
+export const listMark = (p) => (p.num != null ? `${p.label ?? p.num}${p.delim || '.'}` : '\u2022');
 // No trimming: a space typed at the end of an answer line has to survive the round trip, or no second word can follow.
 export const replyLine = (text, folded) => `bart${folded ? '+' : ''}> ${text}`;
 

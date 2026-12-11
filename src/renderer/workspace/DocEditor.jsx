@@ -58,7 +58,7 @@
 import React from 'react';
 import { createPortal } from 'react-dom';
 import { HAMMER_PATHS } from '../model/hammer.js';
-import { parseLine, parseLines, codeBlocks, todoLine, esc, tokShown, ATTACH_RE, mathBlockHtml, textMathHtml, tokensOf, rawOffset, replyRawOffset, inlineHtml, highlight, fenceShown, isFence, isCode, isAnswer, isMarked, isInset, insetLine, lineText, sameLine, replyLine, titleLine, canonicalLine, retypedRow, listMark, threads, turnText, holdsLink, isResearch, researchText, isRefine, refineLine, isAddress, sameAddress, madeMentionOf, madeKey, chatMention, mentionAt, folderPath, folderMentionAt, agentOf, answeredBy, askedNow, flattenPaste, selectionMarkdown, selectionHtml, withLinks, INLINE, AGENT_TOKEN, ATTRIBUTION_RE, BART_RE, FENCE_RE, BUILD_TOKEN, tokenOf, topicOfThread, whenShown, endsWhole } from '../model/doc.js';
+import { parseLine, parseLines, codeBlocks, todoLine, esc, tokShown, ATTACH_RE, mathBlockHtml, textMathHtml, tokensOf, rawOffset, replyRawOffset, inlineHtml, highlight, fenceShown, isFence, isCode, isAnswer, isMarked, isInset, insetLine, lineText, sameLine, replyLine, titleLine, canonicalLine, retypedRow, listMark, renumberList, threads, turnText, holdsLink, isResearch, researchText, isRefine, refineLine, isAddress, sameAddress, madeMentionOf, madeKey, chatMention, mentionAt, folderPath, folderMentionAt, agentOf, answeredBy, askedNow, flattenPaste, selectionMarkdown, selectionHtml, withLinks, INLINE, AGENT_TOKEN, ATTRIBUTION_RE, BART_RE, FENCE_RE, BUILD_TOKEN, tokenOf, topicOfThread, whenShown, endsWhole } from '../model/doc.js';
 import { footnotes, insertFootnote, definitionAt, referenceAt } from '../model/footnote.js';
 import { spellMarked, unchecked, wordsOf, wordNear, withFixes, checkWords, forgetSpelling } from '../model/spelling.js';
 import { fieldRows, isVerbRow, isFolderRow, folderRows, firstPick, parentRel } from '../model/rail.js';
@@ -3632,9 +3632,11 @@ export default class DocEditor extends React.Component {
       }
       // An empty paragraph set in steps back out, as an empty row does; one with text is continued at its depth (sameLine).
       if (isInset(p) && !p.text.trim()) { this.indent(i, -1); this.caret = { line: i, offset: 0 }; return; }
-      const head = cur.slice(0, a), tail = cur.slice(b), l1 = sameLine(p, head), l2 = p.type === 'todo' ? todoLine(p.depth, false, tail) : p.type === 'fndef' ? tail : p.num != null ? sameLine({ ...p, num: p.num + 1 }, tail) : sameLine(p, tail);
+      // A numbered row's next is the number after the one it draws (2026-11-30: numberRows), and the list's other rows are
+      // written as they are drawn (renumberList), so the file counts as the page does.
+      const head = cur.slice(0, a), tail = cur.slice(b), l1 = sameLine(p, head), l2 = p.type === 'todo' ? todoLine(p.depth, false, tail) : p.type === 'fndef' ? tail : p.num != null ? sameLine({ ...p, num: (p.value ?? p.num) + 1 }, tail) : sameLine(p, tail);
       if (isInset(p)) this.heldInset = i + 1; // Enter from a paragraph set in: the line it makes is set in the same, empty or not
-      this.setLines((x) => { const out = [...x]; out[i] = l1; out.splice(i + 1, 0, l2); return out; }, { line: i + 1, offset: 0 });
+      this.setLines((x) => { const out = [...x]; out[i] = l1; out.splice(i + 1, 0, l2); return p.num != null ? renumberList(out, i + 1) : out; }, { line: i + 1, offset: 0 });
       this.setState({ activeLine: i + 1, mention: null }); return;
     }
     // Beside a picture alone on its line (2026-10-15, David): Backspace after it or Delete before it takes it away (an
@@ -5303,7 +5305,9 @@ export default class DocEditor extends React.Component {
       if (dir > 0) { const prev = ps[i - 1] || parseLine(''); if (!isMarked(prev.type) || nd > prev.depth + 1) return ls; }
       const out = [...ls]; out[i] = sameLine({ ...p, depth: nd }, p.text);
       for (let j = i + 1; j < ls.length; j++) { const q = ps[j]; if (!isMarked(q.type) || q.depth <= p.depth) break; out[j] = sameLine({ ...q, depth: clamp(q.depth + dir, 0, 8) }, q.text); }
-      return out;
+      // A numbered row moved (2026-11-30): set under a row it starts that row's count at 1 (it kept the number Enter wrote,
+      // so a child read 2. under 1.); set back out it goes on from the row it now follows. The list is written as drawn.
+      return p.num != null ? renumberList(out, i, true) : out;
     });
   }
   removeLine(i) { this.setLines((ls) => (ls.length > 1 ? ls.filter((_, j) => j !== i) : [''])); this.setState({ mention: null }); }
