@@ -137,6 +137,38 @@ app.whenReady().then(async () => {
     assert.equal((await windows())[0].title, 'and at sunset?');
     console.log('PASS each conversation has its own window, and the × closes one');
 
+    /* ------------------------------------------------ zoom (2026-12-11): ⌘+, ⌘− and ⌘0 in a window, its own alone */
+    const MOD = process.platform === 'darwin' ? 'meta' : 'control';
+    const zoomKeys = async (c, keys) => { for (const k of keys) { c.sendInputEvent({ type: 'keyDown', keyCode: k, modifiers: [MOD] }); c.sendInputEvent({ type: 'keyUp', keyCode: k, modifiers: [MOD] }); await pause(60); } await pause(150); };
+    const zoomIn = (c) => js(c, '(()=>{const b=document.querySelector("[data-bart-window-body]");return b?{data:b.dataset.zoom,css:getComputedStyle(b).zoom,line:Math.round(([...b.querySelectorAll("[data-line]")].map((el)=>el.getBoundingClientRect().height).find((h)=>h>0)||0)*100)/100}:null})()');
+    const docZoom = () => js(wc, '(()=>{const p=document.querySelector("[data-doc-pane=\\"0\\"]");return{pane:getComputedStyle(p).zoom,html:getComputedStyle(document.documentElement).zoom,font:getComputedStyle(p.querySelector("[data-line]")).fontSize}})()');
+    const docBefore = await docZoom();
+    const z1 = await zoomIn(wc);
+    assert.equal(z1.data, '1');
+    // the keyboard in the document, the document last pressed: the keys are not the window's
+    const bare = await js(wc, '(()=>{for(const row of document.querySelectorAll("[data-doc-pane=\\"0\\"] [data-line] .t")){const r=row.getBoundingClientRect();const x=Math.round(r.left+Math.min(20,r.width/2)),y=Math.round(r.y+r.height/2);const at=document.elementFromPoint(x,y);if(r.width&&at&&!at.closest("[data-bart-window]")&&at.closest("[data-doc-pane]"))return{x,y}}return null})()');
+    assert.ok(bare, 'a line of the document the window does not cover');
+    await click(wc, bare.x, bare.y);
+    assert.equal(await js(wc, '!!document.activeElement.closest("[data-doc-pane]")'), true, 'the keyboard in the document');
+    await zoomKeys(wc, ['=', '=']);
+    assert.equal((await zoomIn(wc)).data, '1', 'typing in the document, ⌘+ leaves the window as it is');
+    // pressed in the window: its words grow, by a browser's steps, and go back
+    const bodyAt = await rect(wc, '[data-bart-window-body]');
+    await click(wc, bodyAt.x + 12, bodyAt.y + bodyAt.h - 12);
+    await zoomKeys(wc, ['=', '=']);
+    const z2 = await zoomIn(wc);
+    assert.deepEqual([z2.data, z2.css], ['1.25', '1.25'], `two steps up (${JSON.stringify(z2)})`);
+    assert.ok(Math.abs(z2.line / z1.line - 1.25) < 0.05, `its lines drawn larger (${z1.line} → ${z2.line})`);
+    await zoomKeys(wc, ['-']);
+    assert.equal((await zoomIn(wc)).data, '1.1', 'one step down');
+    await zoomKeys(wc, ['0']);
+    assert.equal((await zoomIn(wc)).data, '1', '⌘0: as it was');
+    await zoomKeys(wc, ['=', '=', '=']);
+    assert.equal((await zoomIn(wc)).data, '1.5');
+    assert.deepEqual(await docZoom(), docBefore, 'the document and the app keep their size');
+    assert.equal(wc.getZoomFactor(), 1, 'the app window is not zoomed');
+    console.log('PASS ⌘+ / ⌘− / ⌘0 zoom the window in the app, by steps, and nothing else');
+
     /* ------------------------------------------------ dragged past the app window's edge: a window of its own */
     let outWin = null;
     wc.on('did-create-window', (child) => { outWin = child; });
@@ -171,6 +203,17 @@ app.whenReady().then(async () => {
     const font = (c) => js(c, 'getComputedStyle(document.getElementById("root")).fontFamily');
     assert.equal(await font(outWin.webContents), await font(wc), 'the app\'s type');
     console.log('PASS dragged past the app window\'s edge, it is a window of its own under the pointer, showing the conversation in the app\'s styles');
+    // its zoom went out with it, and its own keys change it there
+    assert.equal((await zoomIn(outWin.webContents)).data, '1.5', 'out of the app, the zoom it had');
+    await zoomKeys(outWin.webContents, ['-']);
+    assert.equal((await zoomIn(outWin.webContents)).data, '1.25', 'its own ⌘− in its own window');
+    await zoomKeys(outWin.webContents, ['0']);
+    assert.equal((await zoomIn(outWin.webContents)).data, '1', '⌘0');
+    await zoomKeys(outWin.webContents, ['=']);
+    assert.equal((await zoomIn(outWin.webContents)).data, '1.1');
+    assert.equal(outWin.webContents.getZoomFactor(), 1, 'its words, not its page');
+    assert.equal(wc.getZoomFactor(), 1, 'the app window is not zoomed');
+    console.log('PASS out of the app the window keeps its zoom, and ⌘+ / ⌘− / ⌘0 in it change it');
     const shot = async (name) => { if (!process.env.ENGELBART_SHOTS) return; await pause(300); fs.writeFileSync(path.join(process.env.ENGELBART_SHOTS, name), (await outWin.webContents.capturePage(undefined, { stayHidden: true, stayAwake: true })).toPNG()); };
     await shot('bart-window-out.png');
 

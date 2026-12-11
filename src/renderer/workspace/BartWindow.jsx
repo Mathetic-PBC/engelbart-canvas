@@ -1,6 +1,6 @@
 import React from 'react';
 import { createPortal } from 'react-dom';
-import { dragWindow, placeWindow, leftApp, outBox, outFeatures, OUT_NAME, BAR_H, toAppPoint } from '../model/bart-window.js';
+import { dragWindow, placeWindow, leftApp, outBox, outFeatures, OUT_NAME, BAR_H, toAppPoint, zoomKey, nextZoom, zoomOf, keepZoom } from '../model/bart-window.js';
 
 // A Bart conversation in a window of its own (2026-11-22, model/bart-window.js): over the app, wherever it is dragged (the
 // document, the sidebar, the Stage), sized from any edge or corner. Its bar moves it and holds its name and its ×. What
@@ -30,6 +30,8 @@ const HANDLES = [
   ['se', { right: -EDGE / 2, bottom: -EDGE / 2, width: CORNER, height: CORNER, cursor: 'nwse-resize' }],
 ];
 const viewNow = () => ({ width: window.innerWidth, height: window.innerHeight });
+const MAC = typeof navigator !== 'undefined' && /Mac/i.test(navigator.platform || navigator.userAgent || '');
+const typedIn = (el) => !!el && (el.isContentEditable || /^(?:INPUT|TEXTAREA|SELECT)$/.test(el.tagName || ''));
 // The document's editor inside the window: close under the bar (no room for a title over it, the plain line it is given
 // before the conversation not drawn), and without the buttons that change the document (the window is for reading: the
 // conversation is regenerated, folded and deleted where it is written).
@@ -167,8 +169,40 @@ export default function BartWindow({ id, title, box, onBox, front = false, onFro
   const onPlaceRef = React.useRef(onPlace);
   onPlaceRef.current = onPlace;
   const placed = (at) => { if (at && onPlaceRef.current) onPlaceRef.current(at); };
+  // Its zoom (2026-12-11; Hudson, Dec 4: "allow zoom in on chat windows", model/bart-window.js zoomKey): ⌘+, ⌘− and ⌘0
+  // make the conversation's words larger, smaller and as they were, this window's alone (its bar keeps its size). Out of
+  // the app every key pressed in its window is its own. In the app the keys reach the app's page, and are this window's
+  // when what has the keyboard is in it, or when it was the last thing pressed and the keyboard is in no field elsewhere.
+  const root = React.useRef(null), pressed = React.useRef(false);
+  const [zoom, setZoom] = React.useState(() => zoomOf(id));
+  const zoomNow = React.useRef(zoom);
+  zoomNow.current = zoom;
+  const zoomBy = React.useCallback((how) => { const next = keepZoom(id, nextZoom(zoomNow.current, how)); zoomNow.current = next; setZoom(next); }, [id]);
+  React.useEffect(() => {
+    if (out) return undefined;
+    const down = (e) => { const el = root.current; pressed.current = !!(el && e.target && e.target.nodeType && el.contains(e.target)); };
+    const key = (e) => {
+      const how = zoomKey(e, MAC), el = root.current;
+      if (!how || !el) return;
+      const target = e.target && e.target.nodeType === 1 ? e.target : null;
+      const inside = !!target && el.contains(target);
+      if (!inside && (!pressed.current || typedIn(target))) return;
+      e.preventDefault(); e.stopPropagation();
+      zoomBy(how);
+    };
+    window.addEventListener('pointerdown', down, true);
+    window.addEventListener('keydown', key, true);
+    return () => { window.removeEventListener('pointerdown', down, true); window.removeEventListener('keydown', key, true); };
+  }, [out, zoomBy]);
   const own = useOwnWindow(id, out, title, (closed) => { if (closed) onCloseRef.current(); else if (onInRef.current) onInRef.current(); }, (at) => { if (!stop.current) placed(at); });
   React.useEffect(() => { if (raise) own.focus(); }, [raise]); // eslint-disable-line react-hooks/exhaustive-deps
+  React.useEffect(() => {
+    const view = out && own.host ? own.host.ownerDocument.defaultView : null;
+    if (!view) return undefined;
+    const key = (e) => { const how = zoomKey(e, MAC); if (!how) return; e.preventDefault(); e.stopPropagation(); zoomBy(how); };
+    view.addEventListener('keydown', key, true);
+    return () => view.removeEventListener('keydown', key, true);
+  }, [out, own.host, zoomBy]);
   // the app's window made smaller: the window stays in reach (one of its own is wherever it was put)
   React.useEffect(() => {
     if (out) return undefined;
@@ -267,7 +301,7 @@ export default function BartWindow({ id, title, box, onBox, front = false, onFro
     </button>
   );
   const body = (
-    <div data-bart-window-body="1" style={{ flex: '1 1 0', minHeight: 0, minWidth: 0, display: 'flex', flexDirection: 'column', overflow: 'hidden', borderRadius: out ? 0 : '0 0 12px 12px' }}>
+    <div data-bart-window-body="1" data-zoom={zoom} style={{ flex: '1 1 0', minHeight: 0, minWidth: 0, display: 'flex', flexDirection: 'column', overflow: 'hidden', borderRadius: out ? 0 : `0 0 ${12 / zoom}px ${12 / zoom}px`, ...(zoom !== 1 ? { zoom } : {}) }}>
       {children}
     </div>
   );
@@ -288,7 +322,7 @@ export default function BartWindow({ id, title, box, onBox, front = false, onFro
     );
   }
   return (
-    <div data-overlay="1" data-bart-window={id} role="dialog" aria-label={title || 'Chat'} onPointerDownCapture={() => { if (onFront) onFront(); }}
+    <div ref={root} data-overlay="1" data-bart-window={id} role="dialog" aria-label={title || 'Chat'} onPointerDownCapture={() => { if (onFront) onFront(); }}
       data-bart-window-keeping={keeping ? '1' : undefined}
       style={{ position: 'fixed', left: box.x, top: box.y, width: box.w, height: keeping ? BAR_H + 2 : box.h, zIndex: front ? 72 : 71, display: 'flex', flexDirection: 'column', boxSizing: 'border-box', overflow: keeping ? 'hidden' : undefined, background: '#fff', border: '1px solid #e2e2e2', borderRadius: 12, boxShadow: '0 14px 44px rgba(0,0,0,.16), 0 2px 6px rgba(0,0,0,.06)', opacity: keeping ? 0.94 : 1, userSelect: held ? 'none' : undefined }}>
       <style>{BODY_CSS}</style>

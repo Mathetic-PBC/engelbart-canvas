@@ -171,3 +171,43 @@ export function refOfKey(key) {
   if (m) return { kind: 'archive', workspaceId: m[1], file: m[2] };
   return null;
 }
+
+/* Zoom (2026-12-11; Hudson, Dec 4: "allow zoom in on chat windows"). ⌘+ (⌘=), ⌘− and ⌘0 make a conversation's words
+ * larger, smaller and as they were, in that window alone, in the app or out of it; the rest of the app keeps its size.
+ * The steps are a browser's. Each window's is kept while the app's page lives (here, by the window's id), through being
+ * kept in the sidebar, pulled out of the app and back; a reload or a restart starts it at 100% again. */
+export const ZOOM_STEPS = Object.freeze([0.5, 0.67, 0.75, 0.8, 0.9, 1, 1.1, 1.25, 1.5, 1.75, 2, 2.5, 3]);
+
+/**
+ * What a keydown asks of a window's zoom → 'in' | 'out' | 'reset' | null. `mac`: ⌘ is the key held with it there, Ctrl
+ * elsewhere. ⌘+ is ⌘⇧= on most keyboards, so either does; by the key's place too (`code`), for layouts that put = elsewhere.
+ */
+export function zoomKey(e, mac = true) {
+  if (!e || e.altKey || !(mac ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey)) return null;
+  const key = String(e.key || ''), code = String(e.code || '');
+  if (key === '=' || key === '+' || code === 'NumpadAdd') return 'in';
+  if (key === '-' || key === '_' || key === '\u2212' || code === 'NumpadSubtract') return 'out';
+  if ((key === '0' || code === 'Numpad0') && !e.shiftKey) return 'reset';
+  if (code === 'Equal') return 'in';
+  if (code === 'Minus') return 'out';
+  if (code === 'Digit0' && !e.shiftKey) return 'reset';
+  return null;
+}
+
+/** The zoom after `how` ('in', 'out', 'reset') from `zoom`: the next step up or down (from between two, the nearer side's). */
+export function nextZoom(zoom, how) {
+  const now = Number.isFinite(zoom) && zoom > 0 ? zoom : 1;
+  if (how === 'reset') return 1;
+  if (how === 'in') return ZOOM_STEPS.find((step) => step > now + 1e-6) ?? ZOOM_STEPS[ZOOM_STEPS.length - 1];
+  if (how === 'out') return [...ZOOM_STEPS].reverse().find((step) => step < now - 1e-6) ?? ZOOM_STEPS[0];
+  return now;
+}
+
+const zooms = new Map(); // window id → its zoom, while not 1
+/** A window's zoom (1 when it was never changed). */
+export const zoomOf = (id) => zooms.get(String(id)) || 1;
+/** Keeps a window's zoom → it. */
+export function keepZoom(id, zoom) {
+  if (zoom === 1) zooms.delete(String(id)); else zooms.set(String(id), zoom);
+  return zoom;
+}
