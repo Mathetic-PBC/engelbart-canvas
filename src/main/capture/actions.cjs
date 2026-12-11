@@ -42,6 +42,7 @@ const { splitTarget } = require('../../shared/passage-link.cjs');
 const { addressKey } = require('../../shared/address-key.cjs');
 const { failureLines, REPLY_PREFIX } = require('../bart/reply.cjs');
 const { fallbackTitle } = require('../bart/name-chat.cjs');
+const { windowsOf, shotTarget } = require('./shot.cjs');
 const { withFollowUp } = require('./thread.cjs');
 
 const MAX_TEXT = 20000;
@@ -73,7 +74,9 @@ const isPdfAddress = (value) => /\.pdf(?:$|[?#])/i.test(String(value || ''));
  */
 function describeFront(front, own = null) {
   const said = describeApp(front, own), number = front && Number.isInteger(front.window) && front.window > 0 ? front.window : 0;
-  return number ? { ...said, window: number } : said;
+  // ⌘K's picture (./shot.cjs): the app in front's first window, and every app's windows on screen with where they are
+  const windows = windowsOf(front && front.windows), pid = front && Number.isInteger(front.pid) ? front.pid : 0;
+  return { ...said, ...(number ? { window: number } : {}), ...(windows.length ? { windows, pid } : {}) };
 }
 function describeApp(front, own) {
   const app = oneLine(front && front.app), selection = String((front && front.selection) || '').trim().slice(0, MAX_QUOTE);
@@ -503,12 +506,16 @@ function createCapture({ context, projects, library, search, folders = null, zot
    * ⌘K: a picture of the whole window in front, for the bar to hold with what is being typed. `front`: describeFront's
    * (its `window`). Nothing is kept until the bar sends. → { name, mime, bytes }
    */
-  async function shot({ front } = {}) {
-    if (!shoot || !front || !front.window) throw new Error('There is no window in front to take a picture of.');
-    const bytes = await shoot(front.window);
+  // `target`: what to take (./shot.cjs shotTarget, for the display the bar is on); without one, the app in front's first window.
+  async function shot({ front, target = null } = {}) {
+    const take = target || shotTarget(front, null);
+    if (!shoot || !front || !take) throw new Error('There is no window in front to take a picture of.');
+    const bytes = await shoot(take.rect ? { rect: take.rect } : take.window);
     if (!Buffer.isBuffer(bytes) || !bytes.length) throw new Error('No picture came back. Allow Engelbart under Screen & System Audio Recording in System Settings, then press ⌘K again.');
     if (bytes.length > MAX_SHOT_BYTES) throw new Error('The picture is larger than 20 MB.');
-    return { name: bracketed(`Screenshot of ${front.title || front.app || 'a window'}`).slice(0, 120), mime: 'image/png', bytes };
+    // named for the window in front's own title when it is the app in front's window, else for its app, or the screen
+    const named = take.rect ? 'the screen' : take.window === front.window || take.own ? front.title || front.app || take.app : take.app || 'a window';
+    return { name: bracketed(`Screenshot of ${named || 'a window'}`).slice(0, 120), mime: 'image/png', bytes };
   }
 
   /**

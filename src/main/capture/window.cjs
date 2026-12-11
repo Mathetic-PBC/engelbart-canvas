@@ -46,6 +46,7 @@ function createCaptureWindow({ BrowserWindow, screen, preload, headless = false,
   // close this … if ive hovered once its done generating then clicking elsewhere dismisses it"): while the page says so
   // (an answer coming, or done and not yet looked at), the keyboard going elsewhere leaves the bar up, `away`.
   let held = false, away = false;
+  let shownOn = null; // the bounds of the display the bar opened on
 
   const alive = () => overlay && !overlay.isDestroyed() && glass && !glass.isDestroyed();
   const common = { frame: false, transparent: true, resizable: false, movable: false, minimizable: false, maximizable: false, fullscreenable: false, skipTaskbar: true, show: false, type: 'panel', alwaysOnTop: true };
@@ -94,7 +95,8 @@ function createCaptureWindow({ BrowserWindow, screen, preload, headless = false,
     if (!alive()) return false;
     const timing = payload.timing && typeof payload.timing === 'object' ? payload.timing : null;
     if (timing) timing.made = stamp();
-    const area = screen.getDisplayNearestPoint(screen.getCursorScreenPoint()).workArea;
+    const on = screen.getDisplayNearestPoint(screen.getCursorScreenPoint()), area = on.workArea;
+    shownOn = on.bounds || area;
     const at = placeOverlay(area);
     overlay.setBounds({ x: at.x, y: at.y, width: at.width, height: at.height });
     barRect = { x: PAD.left, y: PAD.top, width: Math.min(BAR_WIDTH, at.width - PAD.left - PAD.right), height: BAR_HEIGHT };
@@ -187,6 +189,18 @@ function createCaptureWindow({ BrowserWindow, screen, preload, headless = false,
       fitGlass();
     },
     setSolid,
+    /** The bounds of the display the bar is on now (where it was opened, or dragged to), or null. */
+    display() {
+      if (!alive() || !shown) return null;
+      try { const on = typeof screen.getDisplayMatching === 'function' ? screen.getDisplayMatching(overlay.getBounds()) : null; return (on && on.bounds) || shownOn; } catch { return shownOn; }
+    },
+    /** `work` done with the bar out of sight (a picture of the whole display it is on), then the bar as it was. */
+    async hiddenFor(work, settle = 120) {
+      if (!alive() || headless) return work();
+      for (const w of [glass, overlay]) w.setOpacity(0);
+      await new Promise((resolve) => setTimeout(resolve, settle));
+      try { return await work(); } finally { if (alive()) for (const w of [glass, overlay]) w.setOpacity(1); }
+    },
     destroy() {
       shown = false;
       if (overlay && !overlay.isDestroyed()) overlay.destroy();

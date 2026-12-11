@@ -9,15 +9,14 @@
 // ./preload.cjs) and Settings' Keyboard shortcuts page call them by. Mac only: elsewhere `createQuickCapture` answers
 // an object that does nothing, and the shortcuts page still changes the in-app ones.
 
-const fs = require('node:fs');
-const os = require('node:os');
 const path = require('node:path');
-const { execFile } = require('node:child_process');
 const { assertTrustedRenderer } = require('../ipc-validation.cjs');
 const { createKeys, helperPath } = require('./keys.cjs');
 const { createShortcuts, SHORTCUTS_FILE } = require('./shortcuts.cjs');
 const { createCaptureWindow, CAPTURE_URL, stamp } = require('./window.cjs');
 const { createResume } = require('./resume.cjs');
+// ⌘K's picture: of the window in front on the display the bar is on (./shot.cjs).
+const { shootWindow, shotTarget } = require('./shot.cjs');
 const { createCapture, describeFront, MAX_PICTURES, PICTURE_TYPES } = require('./actions.cjs');
 const { dailyName } = require('../store/daily.cjs');
 const { comboLabel, caps, isDouble } = require('../../shared/shortcuts.cjs');
@@ -27,25 +26,6 @@ const { EFFORT_LABELS } = require('../bart/question.cjs');
 // Browsers whose window says which page it shows once Engelbart may ask (Accessibility).
 const BROWSERS = /^(com\.google\.Chrome|com\.apple\.Safari|company\.thebrowser\.Browser|com\.brave\.Browser|com\.microsoft\.edgemac|org\.mozilla\.firefox|company\.thebrowser\.dia|org\.chromium\.Chromium)/i;
 const WARM_MS = 2500;
-const SHOT_MS = 8000;
-
-/**
- * A picture of one window, by the window server's number for it → its png bytes, or null when none came back (macOS
- * gives none until Engelbart may record the screen, and asks the first time). The window alone, whatever is over it
- * (the bar is), without its shadow.
- */
-function shootWindow(number, { run = execFile, dir = os.tmpdir() } = {}) {
-  const file = path.join(dir, `engelbart-shot-${process.pid}-${Date.now()}.png`);
-  return new Promise((resolve) => {
-    run('/usr/sbin/screencapture', ['-x', '-o', '-l', String(number), '-t', 'png', file], { timeout: SHOT_MS }, () => {
-      let bytes = null;
-      try { bytes = fs.readFileSync(file); } catch { bytes = null; }
-      try { fs.rmSync(file, { force: true }); } catch { /* left for the system to clear */ }
-      resolve(bytes && bytes.length ? bytes : null);
-    });
-  });
-}
-
 function createQuickCapture({ app, BrowserWindow, screen, globalShortcut, ipcMain, shell, homeRoot, appRoot, context, projects, library, search, folders = null, zotero = null, docs, reveal, focusedPlace = () => null, ownState = async () => null, chatStep = () => '', bart = () => null, nameChat = () => null, classify = null, importHighlights = null, shoot = shootWindow, clipboard = null, broadcast = () => {}, trustedHandler, platform = process.platform, headless = false, register = !headless, captureDefault = null, log = () => {} }) {
   const mac = platform === 'darwin';
   // The bar itself is the Mac's (the helper that hears ⌘⌘ and the screenshot are Mac-only). A hidden smoke run on Linux
@@ -77,7 +57,7 @@ function createQuickCapture({ app, BrowserWindow, screen, globalShortcut, ipcMai
     context, projects, library, search, folders, zotero,
     changeDoc: docs.changeDoc, addLink: docs.addLink, describeLink: docs.describeLink,
     reveal, placeNow: focusedPlace, announce: (channel, payload) => broadcast(channel, payload), bart, nameChat, importHighlights, log,
-    shoot: mac ? (number) => shoot(number) : null,
+    shoot: mac ? (target) => shoot(target) : null,
   });
 
   /**
@@ -168,7 +148,7 @@ function createQuickCapture({ app, BrowserWindow, screen, globalShortcut, ipcMai
   }
   // What the bar's page is told of the front: never the selection's text or the address, only that there is one.
   const shownFront = (at, raw) => ({
-    kind: at.kind, app: at.app, title: at.title, where: at.where, noun: at.noun, marks: at.selection ? 1 : 0, shot: !!at.window,
+    kind: at.kind, app: at.app, title: at.title, where: at.where, noun: at.noun, marks: at.selection ? 1 : 0, shot: !!at.window || !!(at.windows && at.windows.length),
     // a browser in front that Engelbart may not yet ask about: the pill offers to allow it
     allow: !at.noun && !!raw && raw.ax === false && BROWSERS.test(String(raw.bundle || '')),
   });
@@ -334,7 +314,11 @@ function createQuickCapture({ app, BrowserWindow, screen, globalShortcut, ipcMai
     // ⌘K: a picture of the window in front, for the bar to hold with what is typed ({ name, mime, bytes }). With none
     // back, the pane where recording the screen is allowed is opened.
     ipcMain.handle('capture:shot', fromBar(async () => {
-      const out = await answer(async () => actions.shot({ front: await frontSettled() }));
+      const out = await answer(async () => {
+        const front = await frontSettled(), target = shotTarget(front, win.display());
+        // the display itself (nothing open on it): the bar is put out of the picture while it is taken
+        return target && target.rect ? win.hiddenFor(() => actions.shot({ front, target })) : actions.shot({ front, target });
+      });
       if (!out.ok && /Screen & System Audio Recording/.test(out.error)) void shell.openExternal('x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture').catch(() => {});
       return out;
     }));

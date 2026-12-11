@@ -95,6 +95,20 @@ func front() -> [String: Any] {
       if w < 80 || h < 80 { continue } // a tooltip or a tab strip's own window
       if let number = info[kCGWindowNumber as String] as? Int { out["window"] = number; break }
     }
+    // Every app's own windows on screen, front to back, with where each is (the window server's points, from the top
+    // left of the main display, as Electron's screen counts): ⌘K takes the one in front on the display the bar opened on
+    // (2026-12-04, Hudson: "a screenshot should be of my laptop if i did cmd cmd there").
+    var windows: [[String: Any]] = []
+    for info in list {
+      guard (info[kCGWindowLayer as String] as? Int) == 0, let number = info[kCGWindowNumber as String] as? Int else { continue }
+      let bounds = info[kCGWindowBounds as String] as? [String: Any]
+      let x = (bounds?["X"] as? Double) ?? 0, y = (bounds?["Y"] as? Double) ?? 0
+      let w = (bounds?["Width"] as? Double) ?? 0, h = (bounds?["Height"] as? Double) ?? 0
+      if w < 80 || h < 80 { continue }
+      windows.append(["n": number, "pid": (info[kCGWindowOwnerPID as String] as? Int) ?? 0, "app": (info[kCGWindowOwnerName as String] as? String) ?? "", "x": x, "y": y, "w": w, "h": h])
+      if windows.count >= 40 { break }
+    }
+    out["windows"] = windows
   }
   guard AXIsProcessTrusted() else { return out }
   let el = AXUIElementCreateApplication(app.processIdentifier)
