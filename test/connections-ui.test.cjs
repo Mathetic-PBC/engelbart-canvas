@@ -28,7 +28,7 @@ const bridge = {};
 global.window = { engelbartAPI: bridge };
 try { compiled._compile(built.outputFiles[0].text, filename); }
 finally { if (previousWindow === undefined) delete global.window; else global.window = previousWindow; }
-const { ConnectionsPage, GithubConnection, githubAction, ZoteroConnection, zoteroAction, ToolConnection, toolAction, watchTools, TOOL_CONNECTIONS } = compiled.exports;
+const { ConnectionsPage, GithubConnection, githubAction, ZoteroConnection, zoteroAction, ToolConnection, toolAction, watchTools, TOOL_CONNECTIONS, CuriusConnection } = compiled.exports;
 const signedOut = { configured: true, connected: false, pending: null, error: '', installUrl: '' };
 const zoteroSignedOut = { configured: true, connected: false, username: '', userID: '', persisted: true, pending: null, error: '' };
 const render = (status, extra = {}) => {
@@ -460,4 +460,25 @@ test('Zotero: each action calls its bridge method', async () => {
   } finally {
     for (const key of Object.keys(bridge)) delete bridge[key];
   }
+});
+
+// Curius signed out while connected (2026-12-11): Curius refused the Stage's sign-in from before its move and the row
+// said "Connected" with only Disconnect, so nothing went for four days and nothing in the row could fix it.
+test('Curius: a refused sign-in says so and offers Sign in again beside Disconnect; connected and signed in, no such button', () => {
+  const curiusStatus = { connected: true, name: 'Hudson M', sent: 139, write: true, read: true, everyone: false, signedOut: false, error: '' };
+  const renderCurius = (status, extra = {}) => { elements.length = 0; return renderToStaticMarkup(React.createElement(CuriusConnection, { status, onAction: () => {}, ...extra })); };
+  let html = renderCurius(curiusStatus);
+  assert.match(html, /Connected · Hudson M/);
+  assert.equal(action('connect'), undefined);
+  const actions = [];
+  html = renderCurius({ ...curiusStatus, signedOut: true, error: 'Sign in to Curius again.' }, { onAction: (name) => actions.push(name) });
+  assert.match(html, /Signed out · Hudson M/);
+  assert.match(html, /wait here until you sign in again/);
+  assert.equal(action('connect').props.children, 'Sign in again');
+  action('connect').props.onClick();
+  assert.deepEqual(actions, ['connect']);
+  assert.match(html, /data-connection-menu|Disconnect|aria-haspopup/, 'Disconnect stays');
+  html = renderCurius({ ...curiusStatus, signedOut: true, pending: true }, { busy: 'connect' });
+  assert.match(html, /Sign in to Curius in the window that opened/);
+  assert.equal(action('connect').props.disabled, true, 'no second sign-in while one waits');
 });

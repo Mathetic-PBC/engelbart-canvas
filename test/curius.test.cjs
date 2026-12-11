@@ -18,7 +18,7 @@ const QUERIES = new Set(['user.me', 'user.following', 'bookmark.getByUrl', 'high
 function server() {
   const links = new Map(); // a page's address without its #… → { id, url, title, snippet, fullText, highlights, notes }
   const networks = new Map(); // the same → what highlight.networkByUrl answers for it
-  const state = { following: [{ id: 8, name: 'Bo K', handle: 'bo' }], busy: 0 }; // `busy`: how many calls are answered 429 first
+  const state = { following: [{ id: 8, name: 'Bo K', handle: 'bo' }], busy: 0, accepted: 'token' }; // `busy`: how many calls are answered 429 first; `accepted`: the sign-in it takes
   const calls = [];
   let nextLink = 1, nextHighlight = 100, nextComment = 500;
   const keyOf = (url) => String(url).split('#')[0];
@@ -46,7 +46,8 @@ function server() {
   const BAD = (why) => { throw [400, 'BAD_REQUEST', why]; };
   const procedures = {
     'user.me': () => ME,
-    'user.following': ({ userId }) => { if (userId !== ME.id) BAD('userId'); if (!state.following) throw [500, 'INTERNAL_SERVER_ERROR']; return state.following; },
+    // its userId is text (2026-12-11, seen live: a number is refused "Invalid input: expected string, received number")
+    'user.following': ({ userId }) => { if (typeof userId !== 'string') BAD('Invalid input: expected string, received number'); if (userId !== String(ME.id)) BAD('userId'); if (!state.following) throw [500, 'INTERNAL_SERVER_ERROR']; return state.following; },
     'bookmark.getByUrl': ({ url }) => view(links.get(keyOf(url))),
     'bookmark.create': ({ url, title, snippet, fullText }) => {
       if (!url || !title || typeof snippet !== 'string' || typeof fullText !== 'string') BAD('a link needs its url, title, snippet and fullText');
@@ -96,7 +97,7 @@ function server() {
     calls.push({ method: init.method, name, input, path: at.pathname, batch: at.searchParams.get('batch'), auth: init.headers.authorization });
     if (!at.pathname.startsWith('/trpc/') || at.searchParams.get('batch') !== '1') return reply(404, { error: `Not found: ${at.pathname}` });
     if (state.busy > 0) { state.busy -= 1; return reply(429, { error: 'Too many requests' }); }
-    if (init.headers.authorization !== 'Bearer token') return fail(401, 'UNAUTHORIZED');
+    if (init.headers.authorization !== `Bearer ${state.accepted}`) return fail(401, 'UNAUTHORIZED');
     if (!procedures[name]) return fail(404, 'NOT_FOUND', `No procedure found on path "${name}"`);
     if ((init.method === 'GET') !== QUERIES.has(name)) return fail(405, 'METHOD_NOT_SUPPORTED');
     try {
@@ -114,9 +115,9 @@ function server() {
   return { fetch, links, networks, calls, state, marks, notes, named };
 }
 
-function make({ token = 'token', off = async () => false, past = async () => [], dataRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'curius-')), srv = server() } = {}) {
+function make({ token = 'token', off = async () => false, past = async () => [], signIn = null, forget = null, dataRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'curius-')), srv = server() } = {}) {
   const state = { token }, waits = [];
-  const curius = createCurius({ fetch: srv.fetch, cookie: async () => state.token, dataRoot: async () => dataRoot, off, past, now: () => '2026-11-11T12:00:00.000Z', wait: async (ms) => { waits.push(ms); } });
+  const curius = createCurius({ fetch: srv.fetch, cookie: async () => state.token, signIn: signIn && ((options) => signIn(state, options)), forget: forget && (() => forget(state)), dataRoot: async () => dataRoot, off, past, now: () => '2026-11-11T12:00:00.000Z', wait: async (ms) => { waits.push(ms); } });
   // most tests have already answered the popup: everything from before goes too
   const connect = async (which = 'all') => { await curius.connect(); if (which) await curius.choosePast(which); await curius.idle(); return curius.status(); };
   return { curius, srv, dataRoot, state, connect, waits };
@@ -245,6 +246,71 @@ test('signed out (no sign-in here, or Curius refuses it): said in the status, no
   await curius.disconnect();
   await curius.markChanged(URL1, mark('m3', 'more'), 'Essay');
   assert.equal(srv.calls.length, before, 'disconnected: nothing more goes');
+});
+
+test('a sign-in Curius refuses: not sent again, the status asks for a new one, Connect lets it go and signs in, and what waited goes (2026-12-11)', async () => {
+  // Hudson's Stage held the jwt of 2026-11-12. After Curius's move every call with it was answered UNAUTHORIZED (Chrome's
+  // extension had been given a new one), and nothing went from 2026-12-07 on: Connect opened no sign-in while a cookie was
+  // there, and the sign-in window took that same cookie for "signed in".
+  const pages = [];
+  const opened = [], forgotten = [];
+  const signIn = async (jar, { signedInNow }) => { opened.push(await signedInNow()); jar.token = 'fresh'; opened.push(await signedInNow()); return { status: 'signed-in' }; };
+  const forget = async (jar) => { forgotten.push(jar.token); jar.token = ''; };
+  const { curius, srv, connect } = make({ past: async () => pages, signIn, forget });
+  await connect();
+  assert.equal((await curius.status()).signedOut, false);
+  srv.state.accepted = 'fresh'; // the old sign-in is refused from now on
+  pages.push({ url: URL1, title: 'Essay', marks: [mark('a', 'first words', 'a thought')] });
+  await curius.markChanged(URL1, mark('a', 'first words', 'a thought'), 'Essay');
+  let now = await curius.status();
+  assert.equal(now.connected, true, 'still connected: what is made here waits');
+  assert.equal(now.signedOut, true, 'the status says the sign-in is gone');
+  assert.match(now.error, /Sign in to Curius again/);
+  const refusedCalls = srv.calls.length;
+  await curius.markChanged(URL1, mark('b', 'second words'), 'Essay');
+  assert.equal(srv.calls.length, refusedCalls, 'a refused sign-in is not sent again');
+  pages[0].marks.push(mark('b', 'second words'));
+  assert.deepEqual(srv.marks(URL1), []);
+  await curius.connect();
+  await curius.idle();
+  assert.deepEqual(forgotten, ['token'], 'the refused cookie is let go, so the site asks for a sign-in');
+  assert.deepEqual(opened, [false, true], 'the sign-in is done only once there is a sign-in other than the refused one');
+  now = await curius.status();
+  assert.equal(now.connected, true);
+  assert.equal(now.signedOut, false);
+  assert.equal(now.error, '');
+  assert.equal(now.choose, false, 'what to do with the ones from before is not asked again');
+  assert.deepEqual(srv.marks(URL1), [['first words', 'a thought'], ['second words', null]], 'what waited went, without the page being opened');
+  assert.ok(srv.calls.slice(refusedCalls).every((c) => c.auth === 'Bearer fresh'));
+});
+
+test('a refused sign-in that cannot be let go: the sign-in window still waits for a new one', async () => {
+  const seenBefore = [];
+  const signIn = async (jar, { signedInNow }) => { seenBefore.push(await signedInNow()); jar.token = 'fresh'; return { status: 'signed-in' }; };
+  const { curius, srv, connect } = make({ signIn });
+  await connect();
+  srv.state.accepted = 'fresh';
+  await curius.markChanged(URL1, mark('a', 'words'), 'Essay');
+  await curius.connect();
+  assert.deepEqual(seenBefore, [false], 'the refused cookie, still there, is not "signed in"');
+  assert.equal((await curius.status()).signedOut, false);
+});
+
+test('a new sign-in made in a Stage tab is taken up at once, and what waited goes', async () => {
+  const made = (id, words) => ({ ...mark(id, words), at: '2026-12-11T19:40:00.000Z' });
+  const pages = [{ url: URL1, title: 'Essay', marks: [mark('a', 'from before')] }];
+  const { curius, srv, state, connect } = make({ past: async () => pages });
+  await connect('all');
+  srv.state.accepted = 'fresh';
+  pages[0].marks.push(made('n', 'new words'));
+  await curius.markChanged(URL1, made('n', 'new words'), 'Essay');
+  assert.equal((await curius.status()).signedOut, true);
+  state.token = 'fresh'; // signed in to curius.app on the Stage
+  pages[0].marks.push(made('c', 'third words'));
+  await curius.markChanged(URL1, made('c', 'third words'), 'Essay');
+  await curius.idle();
+  assert.equal((await curius.status()).signedOut, false);
+  assert.deepEqual(srv.marks(URL1).map(([words]) => words).sort(), ['from before', 'new words', 'third words'], 'the one that waited went, without the page being opened');
 });
 
 test('Curius busy (429): the call waits and is asked again; still busy after three, said in the status', async () => {
@@ -475,7 +541,7 @@ test('reading: asked once for a page, only while connected, switched on, and the
   assert.deepEqual(srv.named('highlight.networkByUrl')[0].input, { url: URL1, requestedUserIds: [] });
   assert.deepEqual(a.highlights.map((h) => [h.who, h.quote.exact, h.me]), [['Ada L', 'made in Chrome', true], ['Bo K', 'a passage  Bo\nliked', false]], 'the highlight sent from here is not among them');
   assert.deepEqual(a.people.map((p) => p.name), ['Ada L', 'Bo K'], 'only the people followed, and oneself: Cy saved it too and is not shown');
-  assert.deepEqual(srv.named('user.following').map((c) => c.input), [{ userId: 7 }], 'who is followed was asked once');
+  assert.deepEqual(srv.named('user.following').map((c) => c.input), [{ userId: '7' }], 'who is followed was asked once, the id as text (a number is refused)');
   await curius.network(URL1);
   assert.equal(asked(), 1, 'kept for a while: not asked again');
   assert.equal(await curius.network('http://localhost:3000/x'), null, 'a page Curius cannot hold');

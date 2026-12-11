@@ -138,12 +138,16 @@ function CuriusSwitch({ label, on, name, onChange }) {
 
 export function CuriusConnection({ status, busy, error, onAction, onOption = () => {} }) {
   const connected = !!status?.connected;
-  const pending = !connected && (!!status?.pending || busy === 'connect');
+  // connected, but Curius refuses the sign-in (2026-12-11: the Stage's from before Curius's move): Sign in again
+  const signedOut = connected && status.signedOut === true;
+  const pending = (!connected || signedOut) && (!!status?.pending || busy === 'connect');
   const problem = error || status?.error || '';
-  const description = !status ? 'Checking connection…' : connected ? `Connected${status.name ? ` · ${status.name}` : ''}` : pending ? 'Sign in to Curius in the window that opened' : 'Not connected';
+  const named = status?.name ? ` · ${status.name}` : '';
+  const description = !status ? 'Checking connection…' : pending ? 'Sign in to Curius in the window that opened' : signedOut ? `Signed out${named}` : connected ? `Connected${named}` : 'Not connected';
   return <Row data-connection="curius" icon={<CuriusIcon />} label="Curius"
     hint={<span role="status" style={{ display: 'flex', alignItems: 'center', gap: 6, overflowWrap: 'anywhere' }}>{(pending || (connected && status.syncing)) && <Spinner />}<span style={{ minWidth: 0 }}>{description}</span></span>}
     detail={<>
+      {signedOut && <p data-curius-waiting style={note()}>Highlights and notes wait here until you sign in again</p>}
       {connected && <p data-curius-sent style={note()}>{status.sent ? `${status.sent} ${status.sent === 1 ? 'highlight' : 'highlights'} sent` : 'Web highlights and their notes go to Curius as you make them'}</p>}
       {connected && <CuriusSwitch label="Write to Curius" name="write" on={status.write !== false} onChange={(on) => onOption('write', on)} />}
       {connected && <CuriusSwitch label="Read from Curius" name="read" on={status.read !== false} onChange={(on) => onOption('read', on)} />}
@@ -151,6 +155,7 @@ export function CuriusConnection({ status, busy, error, onAction, onOption = () 
       {connected && status.read !== false && <CuriusSwitch label="Show everyone, not only people I follow" name="everyone" on={status.everyone === true} onChange={(on) => onOption('everyone', on)} />}
       {problem && <p role="alert" style={note('var(--red-600)')}>{problem}</p>}
     </>}>
+    {signedOut && <button type="button" className="hov-bd2" data-connection-action="connect" disabled={!!busy} onClick={() => onAction('connect')} style={bordered(!!busy)}>Sign in again</button>}
     {connected ? <ConnectionActions provider="curius" label="Curius" busy={busy} onAction={onAction} items={[{ action: 'disconnect', label: 'Disconnect' }]} />
       : <button type="button" className="hov-bd2" data-connection-action="connect" disabled={!!busy || !status} onClick={() => onAction('connect')} style={bordered(!!busy || !status)}>{busy === 'connect' ? 'Connecting…' : 'Connect'}</button>}
   </Row>;

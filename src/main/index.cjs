@@ -1503,7 +1503,11 @@ if (!hasSingleInstanceLock) {
         return '';
       },
       dataRoot: async () => (await store.context()).dataRoot,
-      signIn: () => signInWindow.openUntil({ name: 'Curius', url: `${CURIUS_ORIGIN}/extension-login`, signedInNow: async () => !!(await curiusCookie()) }),
+      // `signedInNow`, from curius.cjs: a sign-in other than one Curius refused (2026-12-11: the window took a refused
+      // cookie for "signed in" and closed at once)
+      signIn: ({ signedInNow } = {}) => signInWindow.openUntil({ name: 'Curius', url: `${CURIUS_ORIGIN}/extension-login`, signedInNow: signedInNow || (async () => !!(await curiusCookie())) }),
+      // a sign-in Curius refused, let go when the person presses Connect, so that curius.app asks them to sign in again
+      forget: () => electronSession.fromPartition(BROWSER_PARTITION).cookies.remove(CURIUS_ORIGIN, CURIUS_COOKIE),
       off: async (url) => {
         const ctx = await store.context();
         let rowId = null;

@@ -36,8 +36,14 @@
 // own background reads them (its `Ga`, `Ka`, `K`), and loosely. The calls:
 //   sign-in   the site's `jwt` cookie on curius.app, sent as `Authorization: Bearer <jwt>` (as before; the extension
 //             reads the same cookie). Engelbart reads it from the Stage's session each time and never writes it anywhere.
+//             2026-12-11: a sign-in from before the move is refused (UNAUTHORIZED). Hudson's Stage held the jwt of
+//             2026-11-12 (good for a year) while Chrome's had been given a new one (2026-12-11, good for 30 days), and
+//             nothing went from 2026-12-07 on: Connect opened no sign-in while any cookie was there. Now a refused
+//             sign-in is not sent again (`refused`), the status says so (`signedOut`), Connect lets that cookie go
+//             (`forget`) and signs in, and a sign-in that works again sends what waited (`sweep`). The extension
+//             (0.3.18) also tries each sign-in it has with user.me and goes on to the next when one is refused.
 //   user.me                          → { id, name, handle }
-//   user.following { userId }        → [{ id, name, handle }]
+//   user.following { userId }        → [{ id, name, handle }]; userId as text (a number is refused, seen 2026-12-11)
 //   bookmark.getByUrl { url }        → { bookmark, link: { id, url, title }, owner, highlights: [{ id, userId, text,
 //                                       rawText, contextBefore, contextAfter, comments: [{ id, text, parentId, user }] }],
 //                                       notes: [{ id, text, parentId, user }] }; null (or no `bookmark`): not saved by them
@@ -283,10 +289,14 @@ function pagesByKey(pages) {
   return out;
 }
 
-function createCurius({ fetch, cookie, dataRoot, signIn = null, pageWords = async () => '', off = async () => false, past = async () => [], onChange = () => {}, log = () => {}, now = () => new Date().toISOString(), wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms)) }) {
+function createCurius({ fetch, cookie, dataRoot, signIn = null, forget = null, pageWords = async () => '', off = async () => false, past = async () => [], onChange = () => {}, log = () => {}, now = () => new Date().toISOString(), wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms)) }) {
   let held = null; // the file's contents, once read
   let turn = Promise.resolve();
   let busy = 0, problem = '', connecting = false;
+  // The sign-in Curius last refused (UNAUTHORIZED / FORBIDDEN), never sent again: the next is one made since. `out`: the
+  // last call found no sign-in it could send, or had it refused (2026-12-11).
+  let refused = '', out = false;
+  const usable = async () => { const token = await cookie(); return token && token !== refused ? token : ''; };
 
   async function read() {
     if (held) return held;
@@ -310,6 +320,8 @@ function createCurius({ fetch, cookie, dataRoot, signIn = null, pageWords = asyn
   const statusNow = () => ({
     connected: !!(held && held.connected), name: (held && held.user && held.user.name) || '', userLink: (held && held.user && held.user.userLink) || '',
     choose: !!(held && held.connected && !held.past), pending: connecting, syncing: busy > 0, error: problem, sent: held ? Object.values(held.marks).filter((m) => m && !m.local).length : 0,
+    // connected, but with no sign-in Curius takes: what is made here waits until the person signs in again (Connect)
+    signedOut: !!(held && held.connected) && out,
     // the two switches (2026-11-22): whether what is made here goes there, and whether what is there is shown here
     write: !held || held.write !== false, read: !held || held.read !== false,
     // whose highlights reading shows: the people the person follows (false, the default), or everyone's
@@ -329,8 +341,8 @@ function createCurius({ fetch, cookie, dataRoot, signIn = null, pageWords = asyn
    * shown (`signedOut` when the sign-in is missing or refused; `code`, tRPC's: 'NOT_FOUND', …).
    */
   async function call(kind, procedure, input) {
-    const token = await cookie();
-    if (!token) { const error = new Error('Sign in to Curius again.'); error.signedOut = true; throw error; }
+    const token = await usable();
+    if (!token) { out = true; const error = new Error('Sign in to Curius again.'); error.signedOut = true; throw error; }
     const batch = JSON.stringify({ 0: input });
     const query = kind === 'query';
     const address = `${ORIGIN}/trpc/${procedure}?batch=1${query ? `&input=${encodeURIComponent(batch)}` : ''}`;
@@ -349,9 +361,10 @@ function createCurius({ fetch, cookie, dataRoot, signIn = null, pageWords = asyn
       const failure = one && typeof one === 'object' && one.error ? one.error : null;
       const data = failure && typeof failure === 'object' && failure.data && typeof failure.data === 'object' ? failure.data : {};
       const status = Number(data.httpStatus) || response.status;
-      if (response.ok && !failure) return one && one.result && one.result.data !== undefined ? one.result.data : null;
+      if (response.ok && !failure) { if (out) back(); return one && one.result && one.result.data !== undefined ? one.result.data : null; }
       if (status === 429 && tries < BUSY_TRIES) { await wait(busyWait(response, tries)); continue; }
       const signedOut = status === 401 || status === 403 || data.code === 'UNAUTHORIZED' || data.code === 'FORBIDDEN';
+      if (signedOut) { refused = token; out = true; }
       const said = typeof failure === 'string' ? failure : failure && typeof failure.message === 'string' ? failure.message : '';
       const error = new Error(signedOut ? 'Sign in to Curius again.' : status === 429 ? 'Curius is busy (too many requests); it goes again later.' : (said && said.slice(0, 200)) || `Curius answered ${status}.`);
       error.signedOut = signedOut; error.code = typeof data.code === 'string' ? data.code : ''; error.status = status;
@@ -596,7 +609,7 @@ function createCurius({ fetch, cookie, dataRoot, signIn = null, pageWords = asyn
 
   /** The account the Stage's session is signed in to Curius as, or null. */
   async function account() {
-    if (!(await cookie())) return null;
+    if (!(await usable())) return null;
     return userOf(await call('query', 'user.me'));
   }
 
@@ -608,11 +621,18 @@ function createCurius({ fetch, cookie, dataRoot, signIn = null, pageWords = asyn
     if (connecting) return statusNow();
     connecting = true; problem = ''; changed();
     try {
-      // `signIn()` → { status }: 'signed-in', 'closed' (the person closed it), or 'rejected' (Google refused the window)
-      const result = !(await cookie()) && signIn ? await signIn() : null;
-      const user = await account();
+      // the Stage's sign-in when Curius takes it; else the person signs in, a refused one let go first so that the site
+      // asks for a new one (2026-12-11). `signIn({ signedInNow })` → { status }: 'signed-in', 'closed' (the person
+      // closed it), or 'rejected' (Google refused the window); `signedInNow` is true once there is a sign-in to try.
+      let user = null, result = null;
+      try { user = await account(); } catch (error) { if (!error || !error.signedOut) throw error; }
+      if (!user && signIn) {
+        if (refused && (await cookie()) === refused && forget) { try { await forget(); } catch { /* the window still opens */ } }
+        result = await signIn({ signedInNow: async () => !!(await usable()) });
+        user = await account();
+      }
       if (!user) {
-        problem = (await cookie()) ? 'Curius did not say who is signed in.' : result && result.status === 'rejected' ? 'Google would not sign in in this window. Use “Use email instead” there, or sign in to curius.app in a Stage tab and press Connect again.' : '';
+        problem = (await usable()) ? 'Curius did not say who is signed in.' : result && result.status === 'rejected' ? 'Google would not sign in in this window. Use “Use email instead” there, or sign in to curius.app in a Stage tab and press Connect again.' : '';
         return statusNow();
       }
       held.connected = true; held.user = user; named = true;
@@ -646,6 +666,15 @@ function createCurius({ fetch, cookie, dataRoot, signIn = null, pageWords = asyn
    * launch after it (what failed before, or was made while Curius could not be reached, goes then). Nothing when the
    * person skipped the earlier ones.
    */
+  // A sign-in that works again after none did (a new one, by Connect or in a Stage tab): what waited goes now, not at the
+  // next launch, and who is followed is asked again.
+  let sweeping = Promise.resolve();
+  function back() {
+    out = false; named = false; follows = null;
+    changed();
+    sweeping = sweeping.then(() => sweep()).catch(() => {});
+  }
+
   async function sweep() {
     await read();
     if (!held.connected || held.write === false || held.past !== 'all') return;
@@ -693,7 +722,7 @@ function createCurius({ fetch, cookie, dataRoot, signIn = null, pageWords = asyn
     const pending = (async () => {
       try {
         if (me() == null) throw new Error('no account');
-        const ids = followingOf(await call('query', 'user.following', { userId: me() }));
+        const ids = followingOf(await call('query', 'user.following', { userId: String(me()) })); // text, not a number (2026-12-11)
         follows = { at: clock, ids };
         return ids;
       } catch (error) { follows = null; log('[engelbart] curius: reading who is followed:', (error && error.message) || 'failed'); return new Set(); }
@@ -742,8 +771,8 @@ function createCurius({ fetch, cookie, dataRoot, signIn = null, pageWords = asyn
   /** Everything asked of it so far done: a pdf's save still waiting goes now. */
   const idle = async () => {
     for (const [key, waiting] of [...papers]) { clearTimeout(waiting.timer); papers.delete(key); void seen(waiting.url, paperMarks(waiting.ink), waiting.title, { whole: true }); }
-    let last = null;
-    while (last !== turn) { last = turn; await last; }
+    let last = null, swept = null;
+    while (last !== turn || swept !== sweeping) { swept = sweeping; await swept; last = turn; await last; }
   };
 
   return { status, connect, disconnect, choosePast, setOptions, network, sweep, markChanged, markRemoved, seen, paper, idle };
