@@ -1591,7 +1591,10 @@ export default function Workspace({ tree, library, initialWorkspaceId, initialTa
     let stage = null;
     if (stageShown.current && stageRef.current && typeof stageRef.current.shown === 'function') { try { stage = stageRef.current.shown(); } catch { stage = null; } }
     const picked = typeof window.getSelection === 'function' ? window.getSelection() : null;
-    const text = picked && !picked.isCollapsed ? String(picked).trim().slice(0, 5000) : '';
+    // Text selected in a document is read by its editor, as ⌘C copies it: the browser's String() of the selection ends
+    // at the first line of an answer it crosses (2026-12-11; Hudson, 2026-11-28: "Figure out why these were not highlighted").
+    const inDoc = picked && !picked.isCollapsed ? editorRefs.current.map((held) => held && held.current).find((held) => held && typeof held.selectedText === 'function' && held.selectedText()) : null;
+    const text = picked && !picked.isCollapsed ? String(inDoc ? inDoc.selectedText() : picked).trim().slice(0, 5000) : '';
     const at = text && picked.anchorNode ? (picked.anchorNode.nodeType === 1 ? picked.anchorNode : picked.anchorNode.parentElement) : null;
     return { projectId: project.id, project: project.name, doc, stage, selection: text, selectionIn: text ? (at && at.closest && at.closest('[data-stage="1"]') ? 'stage' : 'doc') : '' };
   };

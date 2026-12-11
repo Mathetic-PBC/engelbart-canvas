@@ -839,6 +839,14 @@ export default class DocEditor extends React.Component {
   focusStart() { this.caret = { line: 0, offset: 0 }; this.wantFocus = true; this.setState({ activeLine: 0 }); }
   /** Put the caret at the end of the last line. */
   focusEnd() { this.docClickInternal(); }
+  /** The text selected in this editor, as ⌘C copies it (without footnote definitions), or '' when nothing of it is. The
+   * browser's own String(getSelection()) stops at the end of the first line of an answer, which cannot be typed in
+   * (contenteditable="false"): quick capture quoted that (2026-12-11, doc-highlights). */
+  selectedText() {
+    const sel = this.hostSel(); if (!sel || sel.isCollapsed) return '';
+    const ends = this.selEnds(); if (!ends) return '';
+    return selectionMarkdown(this.lines(), ends.start, ends.end) || '';
+  }
   /** True while a line is being edited or the mention menu is open (the parent's Esc handler checks this). */
   isActive() { return this.state.activeLine != null || !!this.state.mention; }
   /** The window's Escape with the key elsewhere (MATH-23): the @ menu, the model selector or a mention's card, if one is
