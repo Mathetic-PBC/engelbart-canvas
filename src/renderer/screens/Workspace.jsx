@@ -24,7 +24,7 @@ import { useAskedSearch } from '../workspace/useContentSearch.js';
 import { useFolderFiles } from '../workspace/useFolderFiles.js';
 import { useZoteroStatus, useZoteroFinding, useZoteroWaiting } from '../workspace/useZoteroStatus.js';
 import { zoteroChipAction } from '../model/zotero.js';
-import { atLeast, flatWorkspaces, nextPlace } from '../model/nav.js';
+import { atLeast, dayPlaces, flatWorkspaces, nextPlace } from '../model/nav.js';
 import { READY_STATES, agentEntries, byOpened, firstMade, indexTree, keptAgents, markAgent, noteOpened, repoEntries, rollUp, shortcutProjects, summarize, visited } from '../model/sidebar.js';
 import { connectInbox, dockLine } from '../model/connect.js';
 import RecentPages from '../workspace/RecentPages.jsx';
@@ -1626,17 +1626,19 @@ export default function Workspace({ tree, library, initialWorkspaceId, initialTa
   // on. So I should actually have to edit it or rename it or do something with it"; from 2026-11-13 a visit was told to
   // the main process as a use). What is done in one is recorded where it is done: typing (recordEdit, above), making,
   // renaming and building in the main process. ⌘J's turns then go through the places worked in, in their order.
-  // The next row and ⌘J go only to this project's workspaces (2026-10-01); state.json keeps the other projects' places, and
-  // their own windows show them. Filtered before nextPlace, which picks one: a pick from another project would empty the row.
-  // Never fewer than three places while the project has three (2026-11-22: "There should always be at least three"): past
-  // the ones worked in, its others by when each last changed on disk (model/nav.js atLeast).
+  // ⌘J went only to this project's workspaces from 2026-10-01 to 2026-12-11; since then to every top-level project's
+  // places worked in during the last day, and one in another project opens that project there (goTo). Never fewer than
+  // three places (2026-11-22: "There should always be at least three"): past the ones worked in, this project's others by
+  // when each last changed on disk (model/nav.js atLeast). Agents waiting stay this project's.
   const navHere = React.useMemo(() => ({
-    recent: atLeast(nav.recent.filter((entry) => entry.projectId === project.id), allWorkspaces, { projectId: project.id, projectName: project.name }),
+    // Since 2026-12-11 ⌘J goes through every place worked in during the last day, of every project, at least three (model/nav.js dayPlaces).
+    recent: atLeast(dayPlaces(nav.recent), allWorkspaces, { projectId: project.id, projectName: project.name }),
     // with the ones of no project: questions the capture bar left answering in today's note (model/sidebar.js agentEntries)
     agents: nav.agents.filter((agent) => agent.projectId === project.id || !agent.projectId),
   }), [nav, project.id, project.name, allWorkspaces]);
   const next = React.useMemo(() => {
     const place = nextPlace({ here: topic ? { projectId: project.id, workspaceId: topic.id } : null, recent: navHere.recent, agents: navHere.agents });
+    if (place && place.projectId !== project.id) return place; // another project's (2026-12-11): named as main read it
     const held = place && index.get(place.workspaceId);
     return held ? { ...place, name: held.node.name } : null; // the names are the tree's, current after a rename
   }, [navHere, topic, project.id, index]);
@@ -1685,7 +1687,10 @@ export default function Workspace({ tree, library, initialWorkspaceId, initialTa
   // A ⌘-click on a workspace's mention goes there (the one workspace in the strip changes); a click opens its document
   // beside this one (openDocBeside).
   const openMentionedWorkspace = (id) => { if (index.has(id)) selectTopic(id); };
-  const goTo = (place) => { if (place) selectTopic(place.workspaceId); };
+  const goTo = (place) => {
+    if (place && place.projectId && place.projectId !== project.id) onOpenProject(place.projectId, place.workspaceId); // ⌘J into another project (2026-12-11)
+    else if (place) selectTopic(place.workspaceId);
+  };
   // ⌘J, wherever the keyboard is: the app's pages see it in the capture phase, before the editor or a terminal can; a
   // Browser page has the main process send it (src/main/browser/views.cjs).
   const goNext = React.useRef(null);
@@ -2751,7 +2756,7 @@ export default function Workspace({ tree, library, initialWorkspaceId, initialTa
           roots={tree.workspaces}
           hereId={topic ? topic.id : null}
           notes={tree.notes}
-          recent={navHere.recent}
+          recent={navHere.recent.filter((entry) => entry.projectId === project.id)}
           visits={visits}
           entries={entries}
           onSelectWorkspace={selectTopic}

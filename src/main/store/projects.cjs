@@ -1456,26 +1456,24 @@ function removeFromFolder(ctx, folderId, id) {
 /* ------------------------------------------------------------- where to next */
 
 // What the sidebar's "next" row and ⌘J go to (2026-09-22), kept in state.json beside the views:
-//   recent: [{ projectId, workspaceId, at, wrote }]  the workspaces used, the one used last first: of each project, every
-//           one used during the last hour, or its last three, whichever is more (2026-09-23, Hudson: "whichever group
-//           contains MORE workspaces"; 2026-11-13: "the ones I've used in the last hour or the last 3 that I've used").
-//           A workspace is used when something is done in it: it is made, renamed, its document or a note open in it
-//           is typed into, a Build is started from it (`at`, the same as `wrote`). Going to one is not using it
-//           (2026-11-22, Hudson: "I don't like how Command+J includes ones that I just click on. So I should actually
-//           have to edit it or rename it or do something with it"; from 2026-11-13 until then a visit counted, kept
-//           with `wrote: null`: those are no longer read). The three stay however old ("They should persist even for
-//           weeks"). The three are each project's own: ⌘J goes round one project's workspaces, and counted over all
-//           projects, three used elsewhere left the project in front with one, the one you are in, and ⌘J with
-//           nowhere to go. A project with fewer than three worked in is filled to three by the renderer, from its
-//           workspaces by when each last changed on disk (model/nav.js atLeast).
+//   recent: [{ projectId, workspaceId, at, wrote }]  the workspaces worked in, the one worked in last first, once each, of
+//           every project, kept for weeks: the newest MAX_RECENT, and each project's last RECENT_KEEP however many came
+//           after them elsewhere. A workspace is worked in when something is done in it: it is made, renamed, its
+//           document or a note open in it is typed into, a Build is started from it (`at`, the same as `wrote`). Going
+//           to one is not using it (2026-11-22, Hudson: "I don't like how Command+J includes ones that I just click on.
+//           So I should actually have to edit it or rename it or do something with it"; from 2026-11-13 until then a
+//           visit counted, kept with `wrote: null`: those are no longer read). Which of them ⌘J goes through is the
+//           renderer's (model/nav.js dayPlaces, 2026-12-11): every one worked in during the last day, of every project,
+//           at least three. Until 2026-12-11 this list itself was cut to each project's last three and those of the last
+//           hour (Hudson, 2026-11-30: "i had more than one project today and like even subprojects more than three and
+//           more than an hour and cmd j didnt save it").
 //   agents: [{ id, kind, projectId, workspaceId, doc, status, started, finished }]  every agent the app started that is
 //           still `running`, or has finished and is `waiting` for you to look (it is dropped when its workspace is
 //           visited). `kind` is 'bart' (the inline @bart asks) or 'build' (a Build's turn, 2026-09-25); `workspaceId`
 //           may be null for an agent that belongs to no workspace (a post-it's quick task). A `running` row from an
 //           earlier run of the app is stale and is not read.
 const RECENT_KEEP = 3;
-const RECENT_WINDOW = 60 * 60 * 1000;
-const MAX_RECENT = 100;
+const MAX_RECENT = 200;
 const MAX_AGENTS = 50;
 const AGENT_KINDS = new Set(['bart', 'brainstorm', 'discover', 'create', 'build']);
 const AGENT_STATUSES = new Set(['running', 'waiting']);
@@ -1483,11 +1481,12 @@ const liveAgents = new Set(); // ids of the agents running in this process
 const isoOrNull = (value) => (typeof value === 'string' && value.length <= 40 && !Number.isNaN(Date.parse(value)) ? value : null);
 
 /**
- * Once each, the one worked in last first: of each project, the three worked in last whatever their age, and any other
- * worked in during the last hour. An entry with no `wrote` key is from before going to a workspace counted (2026-11-13):
- * it was written in then. One with `wrote: null` was only gone to (2026-11-13 to 22) and is not among them.
+ * Once each, the one worked in last first, of every project: the newest MAX_RECENT, and each project's last RECENT_KEEP
+ * however old (weeks: "They should persist even for weeks", 2026-11-22). An entry with no `wrote` key is from before going
+ * to a workspace counted (2026-11-13): it was written in then. One with `wrote: null` was only gone to (2026-11-13 to 22)
+ * and is not among them.
  */
-function cleanRecent(value, now = Date.now()) {
+function cleanRecent(value) {
   const held = [];
   for (const entry of Array.isArray(value) ? value : []) {
     const input = plainObject(entry) || {};
@@ -1498,14 +1497,12 @@ function cleanRecent(value, now = Date.now()) {
     held.push({ projectId, workspaceId, at: wrote, wrote });
   }
   held.sort((a, b) => Date.parse(b.at) - Date.parse(a.at));
-  const kept = new Set(), counts = new Map();
-  for (const entry of held) {
+  const counts = new Map();
+  return held.filter((entry, i) => {
     const had = counts.get(entry.projectId) || 0;
-    if (had >= RECENT_KEEP && !(now - Date.parse(entry.at) <= RECENT_WINDOW)) continue;
     counts.set(entry.projectId, had + 1);
-    kept.add(entry);
-  }
-  return held.filter((entry) => kept.has(entry)).slice(0, MAX_RECENT);
+    return i < MAX_RECENT || had < RECENT_KEEP;
+  });
 }
 
 // A highlight on a pdf (MATH-27): its mark's id (PaperView's, not a uuid), the library row or the address the pdf is, its page.

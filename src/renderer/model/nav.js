@@ -49,15 +49,34 @@ export function placesToGo({ here, recent = [], agents = [] }) {
   return out;
 }
 
+// "Today", for ⌘J (2026-12-11): the last 24 hours, not since midnight, so a night's work past twelve keeps the evening's
+// places, and the morning after still has the night's.
+export const DAY = 24 * 60 * 60 * 1000;
+
+/**
+ * The places ⌘J goes through (2026-12-11; Hudson, 2026-11-30: "i had more than one project today and like even
+ * subprojects more than three and more than an hour and cmd j didnt save it"): every workspace worked in during the last
+ * day (`span`), of every project and at any depth, however many; on a day with fewer than `keep`, the `keep` worked in
+ * last, however long ago ("They should persist even for weeks", 2026-11-22). `recent`: main's list (readNav), the one
+ * worked in last first.
+ */
+export function dayPlaces(recent = [], { now = Date.now(), keep = 3, span = DAY } = {}) {
+  const when = (entry) => Date.parse((entry && (entry.wrote || entry.at)) || '') || 0;
+  const list = [...recent].sort((a, b) => when(b) - when(a));
+  const today = list.filter((entry) => now - when(entry) <= span).length;
+  return list.slice(0, Math.max(keep, today));
+}
+
 /**
  * ⌘J's places are never fewer than `keep` while the project has that many (2026-11-22, Hudson: "There should always be at
- * least three"): the ones worked in (`recent`, this project's), then, when those are fewer, the project's others by when
- * each last changed on disk (`places`: flatWorkspaces, with `edited`), newest first.
+ * least three"): the ones worked in (`recent`: dayPlaces, of every project since 2026-12-11), then, when those are fewer
+ * (only ever when fewer than three were worked in at all), this project's others by when each last changed on disk
+ * (`places`: flatWorkspaces, with `edited`), newest first.
  */
 export function atLeast(recent = [], places = [], { projectId, projectName = '', keep = 3 } = {}) {
   if (recent.length >= keep) return recent;
   const when = (iso) => Date.parse(iso || '') || 0;
-  const held = new Set(recent.map((entry) => entry.workspaceId));
+  const held = new Set(recent.filter((entry) => entry.projectId === projectId).map((entry) => entry.workspaceId));
   const more = places
     .filter((place) => place && place.id && !held.has(place.id))
     .map((place, i) => ({ place, i }))
