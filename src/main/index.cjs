@@ -148,6 +148,21 @@ const BROWSER_PARTITION = stagePartition(app.isPackaged);
 // (the smokes) or with ENGELBART_ADBLOCK_REFRESH=off; until then, and offline, it uses the lists the app ships.
 const adblockModule = require('./browser/adblock.cjs');
 let adblock = null;
+// Adult content kept off the Stage (2026-12-11, browser/adult.cjs): always on, no switch; its list fetched once a week
+// at most, never by a headless run.
+const { createAdultBlock } = require('./browser/adult.cjs');
+let adultBlock = null;
+function stageAdultBlock() {
+  if (!adultBlock) {
+    adultBlock = createAdultBlock({
+      dir: path.join(app.getPath('userData'), 'adult-block'),
+      fetch: pageFetch,
+      refresh: process.env.ENGELBART_HEADLESS !== '1' && process.env.ENGELBART_ADBLOCK_REFRESH !== 'off',
+      log: (line) => console.warn(`[engelbart] ${line}`),
+    });
+  }
+  return adultBlock;
+}
 function stageAdblock() {
   if (!adblock) {
     adblock = adblockModule.createAdblock({
@@ -1016,6 +1031,7 @@ if (!hasSingleInstanceLock) {
           onLayerChange: () => postItViews.raise(),
           partition: BROWSER_PARTITION,
           adblock: stageAdblock(),
+          adult: stageAdultBlock(),
           // The @ menu in a page's note and in the popup's field (2026-11-11): the library's rows whose name holds every
           // word typed (those that start with it first), then what the search finds by what things say; with nothing
           // typed yet, the rows changed last.
