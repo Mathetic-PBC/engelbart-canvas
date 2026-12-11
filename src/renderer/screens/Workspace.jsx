@@ -1602,7 +1602,14 @@ export default function Workspace({ tree, library, initialWorkspaceId, initialTa
     if (!active) return undefined;
     const say = () => { try { return captureState.current(); } catch { return null; } };
     window.__engelbartCaptureState = say;
-    return () => { if (window.__engelbartCaptureState === say) delete window.__engelbartCaptureState; };
+    // Quick capture's ⌘S with text selected in a document (2026-12-11): that text highlighted in it, by its editor
+    // (DocEditor.highlightSelection, as ⌘⇧H), so the note is saved and undone as any edit is. → whether it was
+    const mark = () => { try { const held = editorRefs.current.map((ref) => ref && ref.current).find((ed) => ed && typeof ed.selectedText === 'function' && ed.selectedText()); return !!held && held.highlightSelection({ onlyOn: true }); } catch { return false; } };
+    window.__engelbartHighlightSelection = mark;
+    return () => {
+      if (window.__engelbartCaptureState === say) delete window.__engelbartCaptureState;
+      if (window.__engelbartHighlightSelection === mark) delete window.__engelbartHighlightSelection;
+    };
   }, [active]);
   // Taken from main when this window is told of one, and once when the project opens (a click that opened it).
   React.useEffect(() => {

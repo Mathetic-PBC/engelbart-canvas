@@ -12,7 +12,7 @@
 // just fix it and make it work") brings its definitions along: its labels are made new first (pastedFootnotes), so none
 // lands on a footnote already in the note, its definitions join the note's own (addDefinitions), and then it is all
 // numbered in reading order. A copy carries the definitions of the references it holds (withDefinitions).
-import { parseLines, parseLine, lineText, sameLine, isCode, isFence, INLINE, footLine, footRefOf } from './doc.js';
+import { parseLines, parseLine, lineText, sameLine, isCode, isFence, INLINE, footLine, footRefOf, highlightOf } from './doc.js';
 
 // Lines ⌘⌥F never writes a reference into: a question and everything an agent wrote or keeps (locked in the editor),
 // a picture's line, code, and a footnote's own definition (a footnote inside a footnote reads as nothing in Markdown).
@@ -20,9 +20,18 @@ const NO_REF = new Set(['bart', 'reply', 'pending', 'title', 'build', 'img', 'fe
 const skipped = (p) => isCode(p) || isFence(p) || p.type === 'fence' || p.type === 'code';
 
 /** Each piece of `text` as INLINE splits it, with where it starts and whether it is markup (a token) or plain text. */
-function pieces(text) {
-  const out = []; let at = 0;
-  String(text).split(INLINE).forEach((piece, k) => { if (piece) out.push({ piece, start: at, end: at + piece.length, token: k % 2 === 1 }); at += piece.length; });
+// A highlight's `==` are pieces of their own and what it holds is split again, so a reference inside a highlight
+// (`==as Bush says[^2]==`) is one (2026-12-11).
+function pieces(text, from = 0) {
+  const out = []; let at = from;
+  String(text).split(INLINE).forEach((piece, k) => {
+    if (!piece) return;
+    const inner = k % 2 === 1 ? highlightOf(piece) : null;
+    if (inner != null) {
+      out.push({ piece: '==', start: at, end: at + 2, token: false }, ...pieces(inner, at + 2), { piece: '==', start: at + 2 + inner.length, end: at + piece.length, token: false });
+    } else out.push({ piece, start: at, end: at + piece.length, token: k % 2 === 1 });
+    at += piece.length;
+  });
   return out;
 }
 

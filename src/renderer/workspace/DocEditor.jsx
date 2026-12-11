@@ -59,6 +59,7 @@ import React from 'react';
 import { createPortal } from 'react-dom';
 import { HAMMER_PATHS } from '../model/hammer.js';
 import { parseLine, parseLines, codeBlocks, todoLine, esc, tokShown, ATTACH_RE, mathBlockHtml, textMathHtml, tokensOf, rawOffset, replyRawOffset, inlineHtml, highlight, fenceShown, isFence, isCode, isAnswer, isMarked, isInset, insetLine, lineText, sameLine, replyLine, titleLine, canonicalLine, retypedRow, listMark, renumberList, threads, turnText, holdsLink, isResearch, researchText, isRefine, refineLine, isAddress, sameAddress, madeMentionOf, madeKey, chatMention, mentionAt, folderPath, folderMentionAt, agentOf, answeredBy, askedNow, flattenPaste, selectionMarkdown, selectionHtml, withLinks, INLINE, AGENT_TOKEN, ATTRIBUTION_RE, BART_RE, FENCE_RE, BUILD_TOKEN, tokenOf, topicOfThread, whenShown, endsWhole } from '../model/doc.js';
+import { toggleHighlight } from '../model/highlight.js';
 import { footnotes, insertFootnote, definitionAt, referenceAt, renumberFootnotes, footCaret, addDefinitions, pastedFootnotes, withDefinitions, footMarks } from '../model/footnote.js';
 import { spellMarked, unchecked, wordsOf, wordNear, withFixes, checkWords, forgetSpelling } from '../model/spelling.js';
 import { fieldRows, isVerbRow, isFolderRow, folderRows, firstPick, parentRel } from '../model/rail.js';
@@ -3612,6 +3613,9 @@ export default class DocEditor extends React.Component {
     this.keyReached(e);
     if (this.armed && e.key !== 'Backspace' && e.key !== 'Delete' && !['Shift', 'Meta', 'Control', 'Alt'].includes(e.key)) this.disarm();
     if (this.state.picker) this.closePicker();
+    // ⌘⇧H (2026-12-11): a highlight over the selection, or off it (model/highlight.js). Answer lines take it too: it is
+    // the note's Markdown around their words, not typing in them.
+    if ((e.metaKey || e.ctrlKey) && e.shiftKey && !e.altKey && (e.code === 'KeyH' || String(e.key).toLowerCase() === 'h')) { e.preventDefault(); this.highlightSelection(); return; }
     const s = this.state, c = this.caretInfo(); if (!c) return; const ls = this.lines();
     const ps = this.parsedOf(ls), i = c.anchor.line, line = ls[i] ?? '', p = ps[i] || parseLine(line), cur = lineText(p, line), mod = e.metaKey || e.ctrlKey;
     const same = c.anchor.line === c.focus.line, a = Math.min(c.anchor.offset, c.focus.offset), b = Math.max(c.anchor.offset, c.focus.offset), collapsed = same && a === b;
@@ -5319,6 +5323,15 @@ export default class DocEditor extends React.Component {
     if (!out) { this.writeText(i, cur.slice(0, a) + '  ' + cur.slice(b), { line: i, offset: a + 2 }); return; }
     const n = (cur.match(/^ {1,2}|^\t/) || [''])[0].length; if (!n) return;
     this.writeText(i, cur.slice(n), { line: i, sel: [Math.max(0, a - n), Math.max(0, b - n)] });
+  }
+  /** ⌘⇧H, and quick capture's ⌘S with text selected here: the selection highlighted, or its highlights taken off, one
+   * step of undo. → whether the note changed */
+  highlightSelection({ onlyOn = false } = {}) {
+    if (this.props.readOnly) return false;
+    const ends = this.selEnds() || (() => { const c = this.caretInfo(); return c ? { start: c.anchor, end: c.focus } : null; })();
+    const r = ends && toggleHighlight(this.lines(), ends.start, ends.end, { onlyOn }); if (!r) return false;
+    this.setLines(() => r.lines, r.caret); this.wantFocus = true;
+    return true;
   }
   wrap(i, cur, st, en, mark) { this.writeText(i, cur.slice(0, st) + mark + cur.slice(st, en) + mark + cur.slice(en), { line: i, sel: [st + mark.length, en + mark.length] }); }
   /* ---------------------------------------------------------------- footnotes (2026-11-30, model/footnote.js) */

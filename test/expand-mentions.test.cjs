@@ -9,7 +9,7 @@ const { pathToFileURL } = require('node:url');
 const db = require('../src/main/store/db.cjs');
 const { ensureHome } = require('../src/main/store/home.cjs');
 const projects = require('../src/main/store/projects.cjs');
-const { INLINE, expandMentions, expandDoc, imagePaths } = require('../src/main/context/expand-mentions.cjs');
+const { INLINE, inlineTokens, expandMentions, expandDoc, imagePaths } = require('../src/main/context/expand-mentions.cjs');
 
 /** A library held in memory: notes carry their text, everything else is a row. */
 function sourceOf(rows, images = {}) {
@@ -326,4 +326,14 @@ test('expandDoc: Copy of a note that mentions a note holding @create rows counts
   assert.ok(result.text.includes('<file name="gone.html" path="') && result.text.includes('gone-run/gone.html" missing="true" />'), result.text);
   assert.ok(!/made:[^"]*" missing/.test(result.text) && !result.text.includes('name="outline.html](made:'), 'no mention read as a name');
   assert.deepEqual({ files: result.files, missing: result.missing }, { files: 3, missing: 1 }, 'Inner, and the two kept files that are there; the run that is gone is missing');
+});
+
+test('a highlight (==text==, 2026-12-11) is read through: its mentions and pictures are still theirs, its text unchanged', () => {
+  const line = 'read ==the @[Plan] and ![Attachment 2](img:a1b2-c3)== today';
+  const tokens = inlineTokens(line);
+  assert.equal(tokens.join(''), line);
+  assert.ok(tokens.includes('@[Plan]'));
+  assert.ok(tokens.includes('![Attachment 2](img:a1b2-c3)'));
+  const source = sourceOf([note('Plan', 'never read')], { 'a1b2-c3': '/home/p/assets/a1b2-c3.png' });
+  assert.equal(imagePaths(line, source), 'read ==the @[Plan] and ![Attachment 2](/home/p/assets/a1b2-c3.png)== today');
 });

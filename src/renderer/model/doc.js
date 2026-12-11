@@ -163,8 +163,18 @@ export const endsWhole = (tok) => String(tok ?? '').startsWith('@[') || FOOT_REF
 // Math (2026-10-12): `$…$` inline by Pandoc's rule (no space just inside either `$`, the closing `$` not followed by a
 // digit, so "$5 and $10" stays text), `$$…$$` display, and `\$` a dollar as typed. Drawn with KaTeX (renderMath).
 const MATH_SRC = String.raw`\$\$(?:[^$\n\\]|\\.)+?\$\$|\$(?=[^\s$])(?:[^$\n\\]|\\.)+?(?<!\s)\$(?!\d)|\\\$`;
-export const INLINE = new RegExp(String.raw`(${MATH_SRC}|` + /!\[[^\]\n]*\]\(img:[\w-]+\)|\[\[build\]\]|@(?:[Bb]art|[Cc]hat|[Bb]rainstorm|[Oo]rient|[Dd]iscover|[Cc]reate)(?=\s|$)|\*\*[^*\n]+\*\*|\*[^*\n]+\*|`[^`\n]+`|\[[^\]\n]+\]\([^)\s]+\)|\[\^[^\]\s]{1,40}\]|@\[[^\]\n]+\]\(ws:[\w-]+\)|@\[[^\]\n]+\]\(lib:[\w-]+(?::[\w.~%\/-]+)?\)|@\[[^\]\n]+\]\(zotero:(?:g[0-9]+:)?[A-Za-z0-9]+\)|@\[[^\]\n]+\]\(made:[\w-]+\/[\w.~%\/-]+\)|@\[[^\]\n]+\]|https?:\/\/[^\s<>]*[^\s<>.,;:!?)\]'"*`]/.source + ')', 'g');
+export const INLINE = new RegExp(String.raw`(${MATH_SRC}|` + /!\[[^\]\n]*\]\(img:[\w-]+\)|\[\[build\]\]|@(?:[Bb]art|[Cc]hat|[Bb]rainstorm|[Oo]rient|[Dd]iscover|[Cc]reate)(?=\s|$)|==(?![\s=])(?:[^=\n]|=(?!=))*?[^\s=]==|\*\*[^*\n]+\*\*|\*[^*\n]+\*|`[^`\n]+`|\[[^\]\n]+\]\([^)\s]+\)|\[\^[^\]\s]{1,40}\]|@\[[^\]\n]+\]\(ws:[\w-]+\)|@\[[^\]\n]+\]\(lib:[\w-]+(?::[\w.~%\/-]+)?\)|@\[[^\]\n]+\]\(zotero:(?:g[0-9]+:)?[A-Za-z0-9]+\)|@\[[^\]\n]+\]\(made:[\w-]+\/[\w.~%\/-]+\)|@\[[^\]\n]+\]|https?:\/\/[^\s<>]*[^\s<>.,;:!?)\]'"*`]/.source + ')', 'g');
 const LINK_RE = /^\[([^\]]+)\]\(([^)]+)\)$/;
+// A highlight (2026-12-11; Hudson, 2026-11-28: "Highlights on the middle canvas aren't saved. Fix."; 2026-12-08: "add
+// highlights and annotations to notes in center canvas"): Obsidian's `==text==`, kept in the note's own Markdown, so
+// Chat reads it and it moves with the text. Its words start and end with a letter, not a space (`a == b` is not one);
+// it may hold bold, a link or a mention, and is drawn around what they draw. INLINE's alternative is the same rule.
+export const HIGHLIGHT_RE = /^==(?![\s=])(?:[^=\n]|=(?!=))*?[^\s=]==$/;
+/** The words a highlight token holds (its source without the `==`), or null when `tok` is not one. */
+export const highlightOf = (tok) => (HIGHLIGHT_RE.test(String(tok ?? '')) ? String(tok).slice(2, -2) : null);
+// How a highlight is drawn: a pale yellow band (its dark twin comes from the build, scripts/theme-colors.cjs). A <mark>,
+// so what is pasted elsewhere as html stays a highlight.
+const HIGHLIGHT_LOOK = 'background:#fff0a6;color:inherit;border-radius:2px;padding:1px 0';
 // Build, named in an answer (2026-10-12): a routed build's answer ended "Press [[build]] Build to build it." (main/bart/
 // ask.cjs ROUTED_BUILD) until 2026-10-13, when it began asking "Want me to build it?" instead, a "yes" being routed to
 // build. Answers written before still hold the token: it is drawn as a hammer that builds (inlineHtml). It is one unit, as
@@ -603,6 +613,8 @@ export function tokShown(tok, opts) {
   const attachment = tok.match(ATTACH_RE); if (attachment) return { shown: `[${attachment[1] || 'Attachment'}]`, pre: 1, unit: true };
   // Bold may hold a link or a mention (an @discover guide's titles, 2026-09-30): what shows is what they show.
   if (tok.startsWith('**') && tok.endsWith('**') && tok.length > 4) return { shown: tok.slice(2, -2).split(INLINE).filter(Boolean).map((inner) => tokShown(inner, opts).shown).join(''), pre: 2 };
+  // A highlight too, as bold: what it holds shows, its `==` either side does not.
+  const marked = highlightOf(tok); if (marked != null) return { shown: marked.split(INLINE).filter(Boolean).map((inner) => tokShown(inner, opts).shown).join(''), pre: 2 };
   if (tok.startsWith('`') && tok.endsWith('`') && tok.length > 2) return { shown: tok.slice(1, -1), pre: 1 };
   if (tok.startsWith('*') && tok.endsWith('*') && tok.length > 2) return { shown: tok.slice(1, -1), pre: 1 };
   const ws = tok.match(WS_MENTION_RE); if (ws) return { shown: '@' + ws[1], pre: 1 }; // the icon after the @ is not text
@@ -882,7 +894,7 @@ function nameHtml(name, named, trashed, opts) {
 const LINK_LOOK = 'color:#0070f3;text-decoration:underline;text-underline-offset:3px;padding:5px 2px;margin:-5px -2px;border-radius:3px;cursor:pointer';
 /** Whether an inline token draws as a link: `[title](url)`, a bare address, or bold around a link (an @discover guide's title). */
 export function holdsLink(tok) {
-  const s = String(tok ?? ''), inner = s.startsWith('**') && s.endsWith('**') && s.length > 4 ? s.slice(2, -2) : s;
+  const s = String(tok ?? ''), inner = s.startsWith('**') && s.endsWith('**') && s.length > 4 ? s.slice(2, -2) : highlightOf(s) ?? s;
   return inner.split(INLINE).some((part) => LINK_RE.test(part) || URL_RE.test(part));
 }
 
@@ -927,6 +939,8 @@ export function inlineHtml(text, opts) {
     if (attachment) return `<span data-attachment="${esc(attachment[2])}" style="padding:1px 6px;border-radius:4px;background:#f2f2f2;border:1px solid #eaeaea;font:.86em/1.6 var(--font-mono);color:#4d4d4d;white-space:nowrap">[${esc(attachment[1] || 'Attachment')}]</span>`;
     // Bold may hold a link or a mention: `**[Title](url)**`, `**@[Name]**` (an @discover guide's titles, 2026-09-30).
     if (p.startsWith('**') && p.endsWith('**') && p.length > 4) return `<strong style="font-weight:600">${inlineHtml(p.slice(2, -2), opts)}</strong>`;
+    const marked = highlightOf(p);
+    if (marked != null) return `<mark data-highlight="1" style="${HIGHLIGHT_LOOK}">${inlineHtml(marked, opts)}</mark>`;
     if (p.startsWith('`') && p.endsWith('`') && p.length > 2) return `<code style="padding:1px 4px;border-radius:4px;background:#f2f2f2;font:.92em/1.6 var(--font-mono)">${esc(p.slice(1, -1))}</code>`;
     if (p.startsWith('*') && p.endsWith('*') && p.length > 2) return `<em>${esc(p.slice(1, -1))}</em>`;
     if (AGENT_TOKEN.test(p)) return `<span style="color:#0070f3;font-weight:500">${esc(p)}</span>`;
@@ -1064,7 +1078,7 @@ export function noteOffset(text, part, offset, opts) {
 
 // Where a line's shown text starts in lineText(): after a heading's `# ` or a quote's `> `, and in an answer after a
 // heading or bullet mark of its own. A rendered line maps its first shown character there (rawOffset, replyRawOffset).
-function shownFrom(p, line) {
+export function shownFrom(p, line) {
   if (p.type === 'h') return p.level + 1;
   if (p.type === 'quote') return line.length - p.text.length;
   if (p.type === 'reply' && !p.code) { const q = parseLine(p.text); return q.type === 'h' || isMarked(q.type) ? p.text.length - q.text.length : 0; }
@@ -1079,12 +1093,12 @@ function shownFrom(p, line) {
 // caret's line (a link's address), and copies as typed.
 function cutToken(tok, lo, hi, inside) {
   if (lo <= 0 && hi >= tok.length) return tok;
-  if (tok.startsWith('**') && tok.endsWith('**') && tok.length > 4) {
-    const inner = tok.slice(2, -2), x = Math.max(0, Math.min(inner.length, lo - 2)), y = Math.max(0, Math.min(inner.length, hi - 2));
+  if ((tok.startsWith('**') && tok.endsWith('**') && tok.length > 4) || highlightOf(tok) != null) {
+    const mark = tok.slice(0, 2), inner = tok.slice(2, -2), x = Math.max(0, Math.min(inner.length, lo - 2)), y = Math.max(0, Math.min(inner.length, hi - 2));
     if (x >= y) return '';
     if (lo <= 0 && y === inner.length) return tok;
     const part = sliceInline(inner, x, y, inside);
-    return inside || !part ? part : `**${part}**`;
+    return inside || !part ? part : `${mark}${part}${mark}`;
   }
   // Drawn math copies as its LaTeX, whole, unless the selection is within its source (shown on the caret's line).
   const { shown, pre, unit } = tokShown(tok); if (unit) return inside ? tok.slice(lo, hi) : tok;
@@ -1154,6 +1168,7 @@ function plainHtml(text) {
     if (tok === '\\$') return '$';
     if (isMathToken(tok)) return esc(tok); // math pastes as its LaTeX
     if (tok.startsWith('**') && tok.endsWith('**') && tok.length > 4) return `<strong>${plainHtml(tok.slice(2, -2))}</strong>`;
+    const marked = highlightOf(tok); if (marked != null) return `<mark>${plainHtml(marked)}</mark>`;
     if (tok.startsWith('`') && tok.endsWith('`') && tok.length > 2) return `<code>${esc(tok.slice(1, -1))}</code>`;
     if (tok.startsWith('*') && tok.endsWith('*') && tok.length > 2) return `<em>${esc(tok.slice(1, -1))}</em>`;
     const ws = tok.match(WS_MENTION_RE); if (ws) return esc(ws[1]);

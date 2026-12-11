@@ -650,3 +650,36 @@ test('the bar\'s window: centred in the upper part of the screen, with room for 
   assert.equal(narrow.side, 0, 'a narrow screen shows the preview under the bar');
   assert.ok(narrow.x >= 0 && narrow.x + narrow.width <= 1100);
 });
+
+test('⌘S with text selected in the note in front highlights it there, through the window; Enter and a Stage selection do not', async () => {
+  // 2026-12-11; Hudson, 2026-11-28: "Highlights on the middle canvas aren't saved. Fix." The note is changed by the window
+  // that holds it (markOwn: its editor's ⌘⇧H, Workspace.jsx), never written from here.
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'engelbart-capture-mark-'));
+  const ctx = { homeDir: root, root, dataRoot: root, libraryDb: await db.openLibraryDb(root) };
+  const memex = await projects.createProject(ctx, { name: 'Memex' });
+  const PAGE = '6f0c8a1d-3c1d-4c56-9a51-0b0f6f0e2e3f';
+  await ctx.libraryDb.insert({ id: PAGE, name: 'You and Your Research', type: 'website', url: 'https://example.com/hamming' });
+  const marked = [], webMarks = [];
+  let markWorks = true;
+  const capture = createCapture({
+    context: async () => ctx, projects, library: { addWebMark: async (_ctx, url, mark) => { webMarks.push(mark.quote.exact); return true; } },
+    search: { searchLibrary: async () => ({ items: [] }) },
+    changeDoc: async (pid, ref, change) => { const text = change(await projects.readDoc(ctx, pid, ref)); await projects.writeDoc(ctx, pid, ref, text); return { text, changed: true }; },
+    addLink: async () => { throw new Error('not asked for'); },
+    reveal: () => true, placeNow: () => ({ projectId: memex.id }), announce: () => {},
+    markOwn: async () => { marked.push('note'); return markWorks; },
+    now: () => new Date('2026-11-28T18:40:00Z'),
+  });
+  const stage = { kind: 'web', title: 'You and Your Research', input: 'https://example.com/hamming', rowId: PAGE };
+  const inNote = describeFront({ app: 'Engelbart' }, { title: 'Cosmos essay', noteId: 'n1', projectId: memex.id, stage, selection: 'synonym to quite a lot', selectionIn: 'doc' });
+  const saved = await capture.savePage({ front: inNote });
+  assert.deepEqual([marked, saved.marks, webMarks], [['note'], 1, []], 'the note\'s selection highlighted by its window; the page gets no mark of it');
+  markWorks = false; // nothing the window could highlight (the selection gone, the note read-only): saved all the same
+  assert.equal((await capture.savePage({ front: inNote })).marks, 0);
+  marked.length = 0;
+  await capture.remember({ text: 'a thought', front: inNote });
+  assert.deepEqual(marked, [], 'Enter leaves the note as it is');
+  const onStage = describeFront({ app: 'Engelbart' }, { title: 'Cosmos essay', noteId: 'n1', projectId: memex.id, stage, selection: 'the important problems', selectionIn: 'stage' });
+  await capture.savePage({ front: onStage });
+  assert.deepEqual([marked, webMarks], [[], ['the important problems']], 'a Stage selection is the page\'s highlight, as before');
+});

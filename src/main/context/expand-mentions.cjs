@@ -37,7 +37,11 @@ function buildLines(text, project) {
 // The editor's inline tokens (src/renderer/model/doc.js), so a mention inside `code` stays text
 // here as it does on screen; math (`$…$`, `$$…$$`, `\$`, 2026-10-12) too, so a mention in a formula is the formula's.
 // test/expand-mentions.test.cjs holds the two together. A footnote's reference `[^1]` (2026-11-30) is a token, passed on as written.
-const INLINE = new RegExp(String.raw`(\$\$(?:[^$\n\\]|\\.)+?\$\$|\$(?=[^\s$])(?:[^$\n\\]|\\.)+?(?<!\s)\$(?!\d)|\\\$|` + /!\[[^\]\n]*\]\(img:[\w-]+\)|\[\[build\]\]|@(?:[Bb]art|[Cc]hat|[Bb]rainstorm|[Oo]rient|[Dd]iscover|[Cc]reate)(?=\s|$)|\*\*[^*\n]+\*\*|\*[^*\n]+\*|`[^`\n]+`|\[[^\]\n]+\]\([^)\s]+\)|\[\^[^\]\s]{1,40}\]|@\[[^\]\n]+\]\(ws:[\w-]+\)|@\[[^\]\n]+\]\(lib:[\w-]+(?::[\w.~%\/-]+)?\)|@\[[^\]\n]+\]\(zotero:(?:g[0-9]+:)?[A-Za-z0-9]+\)|@\[[^\]\n]+\]\(made:[\w-]+\/[\w.~%\/-]+\)|@\[[^\]\n]+\]|https?:\/\/[^\s<>]*[^\s<>.,;:!?)\]'"*`]/.source + ')', 'g');
+const INLINE = new RegExp(String.raw`(\$\$(?:[^$\n\\]|\\.)+?\$\$|\$(?=[^\s$])(?:[^$\n\\]|\\.)+?(?<!\s)\$(?!\d)|\\\$|` + /!\[[^\]\n]*\]\(img:[\w-]+\)|\[\[build\]\]|@(?:[Bb]art|[Cc]hat|[Bb]rainstorm|[Oo]rient|[Dd]iscover|[Cc]reate)(?=\s|$)|==(?![\s=])(?:[^=\n]|=(?!=))*?[^\s=]==|\*\*[^*\n]+\*\*|\*[^*\n]+\*|`[^`\n]+`|\[[^\]\n]+\]\([^)\s]+\)|\[\^[^\]\s]{1,40}\]|@\[[^\]\n]+\]\(ws:[\w-]+\)|@\[[^\]\n]+\]\(lib:[\w-]+(?::[\w.~%\/-]+)?\)|@\[[^\]\n]+\]\(zotero:(?:g[0-9]+:)?[A-Za-z0-9]+\)|@\[[^\]\n]+\]\(made:[\w-]+\/[\w.~%\/-]+\)|@\[[^\]\n]+\]|https?:\/\/[^\s<>]*[^\s<>.,;:!?)\]'"*`]/.source + ')', 'g');
+// A highlight (`==text==`, 2026-12-11) is a token too; what it holds is read as any text is (a mention in a highlight is
+// one): `inlineTokens` gives its `==` either side and its own tokens between, which join back to the text as it was.
+const HIGHLIGHT_TOKEN = /^==(?![\s=])(?:[^=\n]|=(?!=))*?[^\s=]==$/;
+const inlineTokens = (text) => String(text ?? '').split(INLINE).flatMap((token) => (token && HIGHLIGHT_TOKEN.test(token) ? ['==', ...inlineTokens(token.slice(2, -2)), '=='] : [token]));
 const IMAGE_TOKEN = /^!\[([^\]\n]*)\]\(img:([\w-]+)\)$/;
 const WS_TOKEN = /^@\[([^\]\n]+)\]\(ws:([\w-]+)\)$/; // another workspace of the project (doc.js WS_MENTION_RE)
 // A library item by id (doc.js LIB_MENTION_RE), and a file inside a library folder by the folder's id and its path in it,
@@ -132,14 +136,14 @@ async function expandLines(text, source, seen, tally) {
   let placed = false; // a block was just placed: text that follows gets a blank line before it
   // A picture pasted into this text is given where it is pasted (its path in place of img:<id>): a mention of the same
   // picture, before the paste or after it, places nothing more (2026-10-17).
-  for (const token of body ? body.split('\n').flatMap((line) => line.split(INLINE)) : []) {
+  for (const token of body ? body.split('\n').flatMap((line) => inlineTokens(line)) : []) {
     const image = token && token.match(IMAGE_TOKEN);
     if (image && source.image && source.image(image[2])) seen.add(image[2]);
   }
   for (const line of body ? body.split('\n') : []) {
     const blocks = [];
     let shown = '';
-    for (const token of line.split(INLINE)) {
+    for (const token of inlineTokens(line)) {
       if (!token) continue;
       const image = token.match(IMAGE_TOKEN);
       if (image) {
@@ -239,7 +243,7 @@ async function expandRows(rows, source, seen = new Set()) {
  * agent's question (2026-10-02), which a resumed session is sent alone, without the document that would carry the path.
  */
 function imagePaths(text, source) {
-  return String(text ?? '').split(INLINE).map((token) => {
+  return inlineTokens(text).map((token) => {
     const image = token && token.match(IMAGE_TOKEN), file = image ? source.image(image[2]) : null;
     return file ? `![${image[1]}](${file})` : token;
   }).join('');
@@ -313,4 +317,4 @@ async function expandDoc(ctx, projectId, ref, { seen = new Set() } = {}) {
   return { title, body: lines.join('\n').trimEnd(), text, chars: text.length, files, missing };
 }
 
-module.exports = { INLINE, fileKey, zoteroFileKey, expandMentions, expandRows, expandDoc, projectSource, imagePaths };
+module.exports = { INLINE, inlineTokens, fileKey, zoteroFileKey, expandMentions, expandRows, expandDoc, projectSource, imagePaths };
