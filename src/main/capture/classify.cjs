@@ -41,11 +41,20 @@ const WARM_IDLE_MS = 120_000;
 const PREFETCH_MOST = 4;
 const MAX_TYPED = 4000;
 
+// Who the line is addressed to, not how it is phrased (2026-11-30, Hudson: "we need a less primitive way of questions
+// than the literal presence of a question mark"): scored against the instructions of 2026-11-18 on his own November
+// captures (prototype/PROTOTYPE.md on overnight-11-30/barreply), it found the questions he typed without a "?" that those let through as notes, and
+// keeps his own tasks ("look into…", "fix…") and wishes for the app as notes.
 const CLASSIFY_PROMPT = [
-  'You sort what a person typed into a quick-capture bar. Reply with one JSON object and nothing else: {"kind":"question"} or {"kind":"remember"}.',
-  '"question": they want an answer now. A question, or a request to explain, define, find, compare, summarize, compute, translate or look something up, with or without a question mark.',
-  '"remember": something to keep. A thought, note, idea, task, reminder, quote, name, number or link; also a question they pose to themselves or mean to put to someone else later ("open question: …", "ask Ana whether …", "todo: work out why …", "is transfer the right lens? revisit").',
-  'When unsure, "remember". Never answer what they typed.',
+  'You sort one line a person typed into a quick-capture bar on their computer. The bar keeps notes in their daily note; it can also ask their assistant, which answers at once. Reply with one JSON object and nothing else: {"kind":"question"} or {"kind":"remember"}.',
+  '',
+  'Ask who the line is addressed to, not whether it ends in a question mark.',
+  '"question": it is addressed to the assistant and wants an answer now. A question about anything, including their own notes and history ("did I…", "what was my…", "when did I…"). Or a request only an assistant could carry out on the spot: find, search, look up, check whether, see if anyone has, explain, define, teach me, compare, summarize, recommend, translate, compute. Question mark or not, capitals or not, typos and all.',
+  '"remember": it is addressed to themselves, kept for later. A task or reminder they will do themselves, even in the imperative ("fix the export", "send Sam the deck", "follow up with Ana", "look into standing desks", "figure out why the sync lags", "remind me to…"). A wish or bug report about their software ("I should be able to…", "allow me to…", "add support for…", "X doesn\'t work"). An idea, plan, decision, log of what they did, feeling, quote, name, number, link or path. A question they are posing to themselves or to someone else later ("ask Ana whether…", "open question: …", "should I switch to X? revisit").',
+  '',
+  'Examples: "how long does sourdough proof in a cold fridge" → question. "find me papers on spaced repetition for adults" → question. "is there a mac app that records my screen locally?" → question. "what did I decide about the venue last week" → question. "buy oat milk" → remember. "the export button does nothing on big files, fix" → remember. "would people pay for this? think about it tomorrow" → remember. "look into a cheaper phone plan" → remember.',
+  '',
+  'When unsure, "remember". Never answer the line.',
 ].join('\n');
 
 /** The step it runs on: the default provider's `capture` step, else that provider's first model at its lowest effort. */
@@ -82,7 +91,7 @@ const typedInput = (text) => `<typed>\n${String(text || '').trim().slice(0, MAX_
  * ask(input) → what the model said ('' when nothing usable), drop() } | null (Codex, or a run that could not start).
  * What is typed goes down the pipe and is never on disk; the instructions' file is removed when the run ends.
  */
-function createWarmRun({ environment = process.env, runDirectory, tools = null, spawn = spawnChild, timeoutMs = WARM_TIMEOUT_MS, idleMs = WARM_IDLE_MS } = {}) {
+function createWarmRun({ environment = process.env, runDirectory, tools = null, spawn = spawnChild, timeoutMs = WARM_TIMEOUT_MS, idleMs = WARM_IDLE_MS, prompt = CLASSIFY_PROMPT } = {}) {
   return function start(step) {
     if (!step || step.provider !== 'anthropic') return null;
     let child = null, promptFile = null, over = false, buffer = '', settle = null, idle = null, limit = null;
@@ -101,7 +110,7 @@ function createWarmRun({ environment = process.env, runDirectory, tools = null, 
     try {
       fs.mkdirSync(runDirectory, { recursive: true, mode: 0o700 });
       promptFile = path.join(runDirectory, `capture-warm-${randomUUID()}.system.md`);
-      fs.writeFileSync(promptFile, CLASSIFY_PROMPT, { mode: 0o600 });
+      fs.writeFileSync(promptFile, prompt, { mode: 0o600 });
       const shell = resolveShell(environment), bin = tools && tools.binaryFor('claude');
       const base = sanitizeEnvironment(scrubAgentSession(environment));
       for (const key of NOT_THE_SUBSCRIPTION) delete base[key];

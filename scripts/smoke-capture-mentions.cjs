@@ -35,6 +35,7 @@ process.env.ENGELBART_WEB_PDFS = 'off';
 process.env.ENGELBART_BART_FAKE = '1';
 process.env.ENGELBART_BUILD_FAKE = '1';
 process.env.ENGELBART_HEADLESS = '1';
+process.env.ENGELBART_CAPTURE_SMOKE = '1'; // the bar's window on Linux too (the VM)
 require('../src/main/index.cjs');
 const { dailyName } = require('../src/main/store/daily.cjs');
 

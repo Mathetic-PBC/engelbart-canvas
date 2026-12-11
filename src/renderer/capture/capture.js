@@ -4,10 +4,15 @@
 //
 //   Enter      sends what is typed. Main says whether it is a question or a thing to keep (src/main/capture/classify.cjs:
 //              Haiku or Luna reads it) unless the person already has: /ask and /remember at the start, ⌘↵, the Ask Bart
-//              row (a line that ends in "?" has it selected) and a project picked to save into.
+//              row (a line that asks outright, a word that asks then "?", has it selected) and a project picked to save into.
 //   kept       an entry in today's daily note, or in the project picked; the bar says so and closes.
 //   asked      Chat answers under the bar, as it comes, and the exchange is kept in today's note. Engelbart is not
 //              brought forward (Hudson, 2026-11-18: "it shouldnt open if it is just a quick question").
+//   reply      under Chat's answer the field is for a reply (2026-11-30, Hudson: "i should be able to respond to cmd cmd
+//              questions"): Enter or ⌘↵ asks it as the next turn of the same conversation, with no reader; it is drawn
+//              under the turns before it and kept under them in today's note. Shift+Enter is a new line; /remember
+//              keeps a line instead, and @discover, @create or @brainstorm asks that agent anew. While an answer comes the
+//              field waits; Esc, the × and a press elsewhere close the bar as ever, and the answer goes on in the note.
 //   ⌘↵         asks Bart whatever is typed.
 //   @discover  an agent named at the start is asked, as a line of a document asks it: @discover, @create, @brainstorm,
 //              @chat (2026-11-24); what follows is its to read, flags and all (--opus, --max, --deep).
@@ -34,7 +39,7 @@
 //              with a list, Backspace takes a mention whole (Delete too, before one) and a list's mark at its start, a
 //              paste from a PDF loses the page's line breaks and one from a web page keeps its links. ⌘Z is the field's.
 import './capture.css';
-import { parseMode, bodyOf, agentOf, AGENT_LABEL, urlOf, previewHtml, answerHtml, markWords, esc } from '../../shared/capture-text.cjs';
+import { parseMode, commandOf, bodyOf, agentOf, AGENT_LABEL, urlOf, previewHtml, answerHtml, markWords, esc } from '../../shared/capture-text.cjs';
 import { citationTip } from '../model/cite.js';
 import { hitMaps, nameParts, parentRel, isFolderRow } from '../model/rail.js';
 import { kindKey } from '../model/kind.js';
@@ -61,8 +66,18 @@ let NODES = new Map(); // id → { node, path: [names from the top-level project
 const pickMenu = { expanded: new Set(), all: false, q: '' };
 let hits = [], hitWords = [], hitsFor = null, findTimer = null, findSeq = 0;
 let lastPlace = null; // where the last capture went, for "Open in Engelbart"
-// The answer under the bar, while a question is asked and after: { id, asked, noteId, step, activity, lines, names, done, foot, failed, stopped }.
+// The answer under the bar, while a question is asked and after: { id, asked, step, activity, lines, names, done, foot, failed, stopped }.
 let ans = null;
+// The conversation it is the last turn of (2026-11-30, Hudson: "i should be able to respond to cmd cmd questions"):
+// { thread (main's key for Chat's conversation; null for another agent's answer, which takes no reply), noteId, turns,
+// error (a reply that was not sent, said on the foot) }. With a thread, what is typed under the answer is the next turn.
+let talk = null;
+const PLACEHOLDER = 'Capture a thought, or ask…';
+/** Whether what is typed now goes on with the conversation under the bar: Chat's, its last answer in. */
+const replying = () => !!(talk && talk.thread && ans && ans.done);
+/** Whether `text`, typed under an answer, is a reply to it: not kept (/remember) and not for another agent (main's rule too). */
+const isReply = (text) => replying() && commandOf(text) !== 'remember' && (!agentOf(text).agent || agentOf(text).agent === 'bart');
+function dropTalk() { ans = null; talk = null; sendId = null; more.innerHTML = ''; }
 let sendId = null; // what was last sent, as main tells its answer by
 const newId = () => `s${Date.now().toString(36)}${Math.random().toString(36).slice(2, 10)}`;
 // The pictures held with what is typed: { id, name, mime, bytes (Uint8Array), url (a blob's, for the thumbnail) }.
@@ -172,12 +187,14 @@ peek.addEventListener('mouseleave', leavePeek);
 /* ---------------------------------------------------------------- the bar */
 let linkTimer = null, lastLink = null, linkSeq = 0;
 function renderBar() {
-  const text = q.value, mode = modeOf(text), url = mode === 'capture' ? urlOf(wired(text)) : null;
+  const text = q.value, mode = isReply(text) ? 'ask' : modeOf(text), url = mode === 'capture' && !ans ? urlOf(wired(text)) : null;
   hidePeek();
   fitQ();
   const send = $('#send'), reading = barEl.classList.contains('is-reading');
-  send.disabled = (!bodyOf(text) && !pics.length) || bar.busy || !!ans;
-  send.setAttribute('aria-label', mode === 'ask' ? 'Ask Bart' : 'Capture');
+  send.disabled = (!bodyOf(text) && !pics.length) || bar.busy || (!!ans && !replying());
+  send.setAttribute('aria-label', isReply(text) ? 'Reply' : mode === 'ask' ? 'Ask Bart' : 'Capture');
+  const placeholder = talk && talk.thread ? 'Reply…' : PLACEHOLDER;
+  if (q.placeholder !== placeholder) q.placeholder = placeholder;
   send.innerHTML = reading ? '<span class="spin"></span>' : mode === 'ask' ? icon('enter', 15) : icon('up', 16);
   const d = destOf();
   $('#dest-label').textContent = d ? d.node.name : 'Today';
@@ -303,9 +320,12 @@ function setReading(on) {
   q.readOnly = on || !!(ans && !ans.done);
 }
 function submit(intent = '') {
-  const text = wired(q.value);
-  if ((!bodyOf(text) && !pics.length) || bar.busy || ans) return;
+  const shown = q.value, text = wired(shown);
+  if ((!bodyOf(text) && !pics.length) || bar.busy || (ans && !replying())) return;
+  if (isReply(text)) { sendReply(text, shown); return; }
   const d = destOf(), id = newId(), pictures = sentPics();
+  // Under an answer, a line kept (/remember) or for another agent leaves the conversation: what it does is said as ever.
+  const thread = talk && talk.thread && ans && ans.done ? talk.thread : undefined;
   sendId = id;
   closeMenu(); closeAt(); hidePeek();
   clearTimeout(findTimer); clearTimeout(linkTimer); clearTimeout(aheadTimer);
@@ -314,11 +334,13 @@ function submit(intent = '') {
   void run(async () => {
     renderBar();
     let out = null;
-    try { out = await api.send({ id, text, dest: destInput(), intent, pictures }); } catch (error) { out = { ok: false, error: String((error && error.message) || error) }; }
+    try { out = await api.send({ id, text, dest: destInput(), intent, pictures, thread }); } catch (error) { out = { ok: false, error: String((error && error.message) || error) }; }
     Object.assign(timing, (out && out.t) || {}, { back: stamp(), kind: out && out.kind });
     if (sendId !== id || !bar.open) return;
     setReading(false);
     if (!out.ok) { failed(out, intent === 'ask' ? 'Not asked' : 'Not saved'); return; }
+    // Asked under an answer for another agent: a conversation of its own (its first events may have begun it already).
+    if (out.kind === 'ask' && talk && !(ans && ans.id === id)) { dropTalk(); sendId = id; }
     clearPics(); // they went with it
     if (out.kind === 'ask') { startAnswer(id, out); return; }
     sendId = null;
@@ -332,31 +354,93 @@ function submit(intent = '') {
 /* ---------------------------------------------------------------- a question's answer, under the bar
    Chat's answer as it comes (main's `capture:answer`), then its foot ("Chat · Sonnet · high · 9 s") and the way to the
    note that keeps the exchange. It goes on in main if the bar is closed meanwhile: the answer is in today's note. */
+function newTurn(id, typed) {
+  const asked = agentOf(typed).rest || bodyOf(typed);
+  return { id, asked: asked || (pics.length ? 'Picture' : ''), typed, step: '', activity: '', lines: [], names: {}, done: false, foot: '', failed: false, stopped: false };
+}
 function startAnswer(id, out) {
-  if (!ans || ans.id !== id) ans = { id, asked: q.value, noteId: null, step: '', activity: '', lines: [], names: {}, done: false, foot: '', failed: false, stopped: false };
-  if (out && out.noteId) ans.noteId = out.noteId;
+  if (!ans || ans.id !== id) {
+    ans = newTurn(id, q.value);
+    talk = { thread: null, noteId: null, turns: [ans], error: '' };
+    // The question moves out of the field to the top of its conversation; the field is where a reply is typed.
+    q.value = ''; picks.clear();
+  }
+  if (out && out.thread) talk.thread = out.thread;
+  if (out && out.noteId) talk.noteId = out.noteId;
   if (out && out.chat && !ans.step) ans.step = out.chat;
   setReading(false);
   lastLink = null;
   renderBar();
   renderAnswer();
 }
+// A reply typed under Chat's answer: its turn is drawn at once under the last, and main asks it in the same conversation
+// (index.cjs capture:send with `thread`). Not sent, the turn goes and what was typed is back in the field, the reason
+// said on the foot; the conversation stays.
+function sendReply(text, shown = text) {
+  const id = newId(), pictures = sentPics(), turn = newTurn(id, shown);
+  turn.step = chat;
+  talk.turns.push(turn); talk.error = '';
+  ans = turn; sendId = id;
+  q.value = '';
+  clearTimeout(aheadTimer);
+  setReading(false);
+  renderBar(); renderAnswer();
+  const timing = keep(timings.send, { id, sent: stamp(), reply: true });
+  void run(async () => {
+    let out = null;
+    try { out = await api.send({ id, text, intent: 'ask', pictures, thread: talk.thread }); } catch (error) { out = { ok: false, error: String((error && error.message) || error) }; }
+    Object.assign(timing, (out && out.t) || {}, { back: stamp(), kind: out && out.kind });
+    if (!bar.open || !talk || !talk.turns.includes(turn)) return;
+    if (!out || !out.ok || out.kind !== 'ask') {
+      talk.turns.pop(); ans = talk.turns[talk.turns.length - 1]; sendId = ans.id;
+      talk.error = `Not asked${out && out.error ? `: ${out.error}` : ''}`;
+      if (!q.value) q.value = shown;
+      setReading(false); renderBar(); renderAnswer(); q.focus();
+      return;
+    }
+    clearPics(); // they went with it
+    if (!q.value) picks.clear();
+    if (out.chat && !turn.done && !turn.lines.length) turn.step = out.chat;
+    renderAnswer();
+  });
+}
+// A turn as the conversation under the bar draws it: what was asked, then its answer (as it comes, then whole).
+function turnBody(turn) {
+  const text = turn.lines.join('\n');
+  return text.trim() ? answerBody(text, turn.done, turn.names) : turn.done ? `<div class="ans-wait still">${turn.stopped ? 'Stopped.' : 'No answer came back.'}</div>` : `<div class="ans-wait">${esc(turn.activity || 'Thinking')}</div>`;
+}
 function renderAnswer() {
-  if (!ans) return;
+  if (!ans || !talk) return;
   let card = more.querySelector('.ans');
   if (!card) {
     more.innerHTML = '<div class="ans"><div class="ans-body" id="ans-body"></div><div class="ans-foot"><span class="m" id="ans-meta"></span><span id="ans-acts"></span></div></div>';
     card = more.querySelector('.ans');
   }
-  const body = $('#ans-body'), text = ans.lines.join('\n'), drawn = `${ans.done ? 'd' : 's'}${text}`;
-  if (body.dataset.text !== drawn || body.dataset.wait !== (ans.activity || '')) {
-    const atEnd = body.scrollTop + body.clientHeight >= body.scrollHeight - 24;
-    body.dataset.text = drawn; body.dataset.wait = ans.activity || '';
-    body.innerHTML = text.trim() ? answerBody(text, ans.done, ans.names) : ans.done ? `<div class="ans-wait still">${ans.stopped ? 'Stopped.' : 'No answer came back.'}</div>` : `<div class="ans-wait">${esc(ans.activity || 'Thinking')}</div>`;
-    if (atEnd && !ans.done) body.scrollTop = body.scrollHeight;
-  }
-  $('#ans-meta').textContent = ans.done ? (ans.foot || (ans.stopped ? 'Stopped' : '')) : [ans.step, text.trim() ? ans.activity : ''].filter(Boolean).join(' · ');
-  const acts = ans.done ? (ans.noteId ? 'open' : '') : 'stop';
+  const body = $('#ans-body');
+  const atEnd = body.scrollTop + body.clientHeight >= body.scrollHeight - 24;
+  // Each turn drawn once it changes; earlier turns are left as they are (a selection in them stays).
+  const shown = new Set(talk.turns.map((turn) => turn.id));
+  for (const el of [...body.children]) if (!shown.has(el.dataset.turn)) el.remove();
+  let added = null;
+  talk.turns.forEach((turn, n) => {
+    let el = body.querySelector(`[data-turn="${turn.id}"]`);
+    if (!el) {
+      el = document.createElement('div');
+      el.className = 'turn'; el.dataset.turn = turn.id;
+      el.innerHTML = `<p class="ans-q"></p><div class="ans-a"></div>`;
+      el.firstChild.textContent = turn.asked;
+      body.appendChild(el);
+      if (n > 0) added = el;
+    }
+    const a = el.lastChild, drawn = `${turn.done ? 'd' : 's'}${turn.lines.join('\n')}\u0000${turn.done ? '' : turn.activity || ''}`;
+    if (a.dataset.drawn !== drawn) { a.dataset.drawn = drawn; a.innerHTML = turnBody(turn); }
+  });
+  // A reply just sent: its question at the top of what shows; while an answer comes, the end stays in view.
+  if (added) body.scrollTop = Math.max(0, added.offsetTop - body.offsetTop - 2);
+  else if (atEnd && !ans.done) body.scrollTop = body.scrollHeight;
+  const text = ans.lines.join('\n');
+  $('#ans-meta').textContent = talk.error || (ans.done ? (ans.foot || (ans.stopped ? 'Stopped' : '')) : [ans.step, text.trim() ? ans.activity : ''].filter(Boolean).join(' · '));
+  const acts = ans.done ? (talk.noteId ? 'open' : '') : 'stop';
   if ($('#ans-acts').dataset.acts !== acts) {
     $('#ans-acts').dataset.acts = acts;
     $('#ans-acts').innerHTML = acts === 'open' ? '<button type="button" class="lnk" id="ans-open">Open in Engelbart</button>' : acts === 'stop' ? '<button type="button" class="lnk" id="ans-background">Answer in background</button><button type="button" class="lnk quiet" id="ans-stop">Stop</button>' : '';
@@ -372,8 +456,9 @@ api.onAnswer((event) => {
   if (Array.isArray(event.lines)) ans.lines = event.lines;
   if (event.done) {
     ans.done = true; ans.lines = Array.isArray(event.body) ? event.body : ans.lines; ans.names = event.names && typeof event.names === 'object' ? event.names : {}; ans.foot = event.foot || ''; ans.failed = !!event.failed; ans.stopped = !!event.stopped;
-    // The question stays in the bar over its answer, selected: typing starts the next thing.
-    q.readOnly = false; q.focus(); q.select();
+    // The field is free again: a reply to Chat's answer is typed there (anything else typed starts the next thing).
+    q.readOnly = false; q.focus();
+    renderBar();
   }
   renderAnswer();
 });
@@ -395,7 +480,7 @@ more.addEventListener('click', (e) => {
   // The bar closes and the answer goes on into today's note; main makes the question a row of Agents (capture/index.cjs).
   if (e.target.closest('#ans-background')) { api.close(); return; }
   if (e.target.closest('#ans-stop')) void api.stopAsk(ans.id);
-  else if (e.target.closest('#ans-open') && ans.noteId) { void api.openPlace({ noteId: ans.noteId }); api.close(); }
+  else if (e.target.closest('#ans-open') && talk && talk.noteId) { void api.openPlace({ noteId: talk.noteId }); api.close(); }
 });
 // ⌘S while the bar is open: the page or pdf in front goes to the library with its highlight (and what is typed, as a
 // note on it), linked from today's daily note or filed in the project picked.
@@ -419,7 +504,7 @@ function renderPics() {
   attsEl.hidden = !pics.length && !picNote;
   attsEl.innerHTML = `${pics.map((p) => `<span class="att" data-pic="${esc(p.id)}" title="${esc(p.name)}"><img src="${esc(p.url)}" alt="${esc(p.name)}"><button type="button" class="att-x" data-drop="${esc(p.id)}" aria-label="Remove ${esc(p.name)}">${icon('x', 7)}</button></span>`).join('')}${picNote ? `<span class="att-note" role="status">${esc(picNote)}</span>` : ''}`;
   const send = $('#send');
-  if (!barEl.classList.contains('is-reading')) send.disabled = (!bodyOf(q.value) && !pics.length) || bar.busy || !!ans;
+  if (!barEl.classList.contains('is-reading')) send.disabled = (!bodyOf(q.value) && !pics.length) || bar.busy || (!!ans && !replying());
 }
 // What went wrong adding a picture, said in the bar, which stays as it is (the saved line would close it).
 function notePic(text) {
@@ -435,7 +520,7 @@ function addPic({ name, mime, bytes }) {
   if (ans && !ans.done) return false; // a question is being answered: the field is not written in meanwhile
   if (pics.length >= MAX_PICS) { notePic(`At most ${MAX_PICS} pictures go with one message.`); return false; }
   // A new thing is being written: an answer under the bar gives way to it, as it does to typing.
-  if (ans) { ans = null; sendId = null; more.innerHTML = ''; q.value = ''; renderBar(); }
+  if (ans && !replying()) { dropTalk(); q.value = ''; renderBar(); }
   pics.push({ id: newId(), name: String(name || 'Attachment').slice(0, 200), mime, bytes: held, url: URL.createObjectURL(new Blob([held], { type: mime })) });
   picNote = ''; clearTimeout(picNoteTimer);
   renderPics();
@@ -511,8 +596,10 @@ function openSelected() {
 }
 
 q.addEventListener('input', () => {
-  // Something else typed: the answer under the bar gives way to it (it is in today's note).
-  if (ans) { ans = null; sendId = null; more.innerHTML = ''; }
+  // Something else typed: the answer under the bar gives way to it (it is in today's note), unless it is Chat's, whose
+  // conversation what is typed goes on with.
+  if (ans && !(talk && talk.thread)) dropTalk();
+  if (talk && talk.error) { talk.error = ''; renderAnswer(); }
   bar.forcedAsk = bar.forcedAsk && !!q.value.trim(); bar.sel = Number.MAX_SAFE_INTEGER; renderBar();
   renderMarks();
   if (!writing) readAt();
@@ -520,27 +607,29 @@ q.addEventListener('input', () => {
 });
 // What is typed, sent to be read ahead once the typing rests (main's capture:prefetch): Enter on the same words then
 // finds the reader's word already back (2026-11-22, for speed). Only what the reader would be asked: kept for today, no
-// question mark (Ask Bart takes those), no command.
+// line that asks outright (Ask Bart takes those), no command.
 const AHEAD_MS = 450;
 let aheadTimer = null;
 function scheduleAhead() {
   clearTimeout(aheadTimer);
   const text = q.value;
-  if (bar.dest !== 'today' || bar.forcedAsk || modeOf(text) !== 'capture' || bodyOf(text).trim().length < 4) return;
+  if (bar.dest !== 'today' || bar.forcedAsk || ans || modeOf(text) !== 'capture' || bodyOf(text).trim().length < 4) return;
   aheadTimer = setTimeout(() => { if (bar.open && !bar.busy && !ans && q.value === text) api.prefetch(wired(text)); }, AHEAD_MS);
 }
 q.addEventListener('keydown', (e) => {
   if (atKey(e) || textKey(e)) return;
   const mode = modeOf(q.value);
-  // While a question is read or answered, and over its answer, Enter sends nothing again.
-  if (e.key === 'Enter' && !e.shiftKey && (ans || barEl.classList.contains('is-reading'))) { e.preventDefault(); return; }
+  // While a question is read or answered, and over another agent's answer, Enter sends nothing again. Under Chat's
+  // answer, Enter and ⌘↵ send what is typed as the next turn (a reply asks: no reader), and Shift+Enter is a new line.
+  if (e.key === 'Enter' && !e.shiftKey && (barEl.classList.contains('is-reading') || (ans && !replying()))) { e.preventDefault(); return; }
+  if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && replying()) { e.preventDefault(); if (q.value.trim() || pics.length) submit(e.metaKey || e.ctrlKey ? 'ask' : ''); return; }
   if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
     e.preventDefault();
     if (q.value.trim()) submit('ask');
     return;
   }
   if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); if (mode === 'ask') openSelected(); else submit(''); return; }
-  if (mode === 'ask' && (e.key === 'ArrowDown' || e.key === 'ArrowUp')) {
+  if (mode === 'ask' && !ans && (e.key === 'ArrowDown' || e.key === 'ArrowUp')) {
     const shown = hitsFor === queryOf(q.value) ? hits : [];
     if (!shown.length) return;
     e.preventDefault();
@@ -548,7 +637,7 @@ q.addEventListener('keydown', (e) => {
     bar.sel = (Math.min(bar.sel, shown.length) + (e.key === 'ArrowDown' ? 1 : -1) + n) % n; markSel();
   }
 });
-$('#send').addEventListener('click', () => { if (modeOf(q.value) === 'ask') openSelected(); else submit(''); });
+$('#send').addEventListener('click', () => { if (replying() || modeOf(q.value) !== 'ask') submit(''); else openSelected(); });
 under.addEventListener('click', (e) => {
   if (e.target.closest('#save-page')) savePage();
   else if (e.target.closest('#add-shot')) void addShot();
@@ -956,7 +1045,7 @@ api.onOpen((payload) => {
   stack.style.setProperty('--top', `${layout.top}px`);
   stack.style.setProperty('--bar-width', `${layout.barWidth}px`);
   bar.open = true; bar.forcedAsk = false; bar.sel = 0; bar.dest = 'today'; bar.busy = false;
-  ans = null; sendId = null; setReading(false); more.innerHTML = '';
+  ans = null; talk = null; sendId = null; setReading(false); more.innerHTML = '';
   clearPics(); shooting = false;
   hits = []; hitWords = []; hitsFor = null; lastLink = null;
   picks.clear(); closeAt(); at.data = null; at.loading = null; at.bodies = null;
@@ -976,7 +1065,7 @@ api.onOpen((payload) => {
 api.onClosed(() => {
   bar.open = false;
   drag = null;
-  ans = null; sendId = null; setReading(false);
+  ans = null; talk = null; sendId = null; setReading(false);
   clearPics(); // nothing was kept of them: they are dropped with the bar
   clearTimeout(savedTimer); clearTimeout(findTimer); clearTimeout(linkTimer); clearTimeout(aheadTimer);
   closeMenu(); closeAt(); hidePeek();

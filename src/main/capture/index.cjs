@@ -20,7 +20,7 @@ const { createCaptureWindow, CAPTURE_URL, stamp } = require('./window.cjs');
 const { createCapture, describeFront, MAX_PICTURES, PICTURE_TYPES } = require('./actions.cjs');
 const { dailyName } = require('../store/daily.cjs');
 const { comboLabel, caps, isDouble } = require('../../shared/shortcuts.cjs');
-const { commandOf, bodyOf, agentOf, firstLink } = require('../../shared/capture-text.cjs');
+const { commandOf, bodyOf, agentOf, firstLink, asksOutright } = require('../../shared/capture-text.cjs');
 const { EFFORT_LABELS } = require('../bart/question.cjs');
 
 // Browsers whose window says which page it shows once Engelbart may ask (Accessibility).
@@ -45,8 +45,11 @@ function shootWindow(number, { run = execFile, dir = os.tmpdir() } = {}) {
   });
 }
 
-function createQuickCapture({ app, BrowserWindow, screen, globalShortcut, ipcMain, shell, homeRoot, appRoot, context, projects, library, search, folders = null, zotero = null, docs, reveal, focusedPlace = () => null, ownState = async () => null, chatStep = () => '', bart = () => null, nameChat = () => null, classify = null, importHighlights = null, shoot = shootWindow, clipboard = null, broadcast = () => {}, trustedHandler, platform = process.platform, headless = false, register = !headless, log = () => {} }) {
+function createQuickCapture({ app, BrowserWindow, screen, globalShortcut, ipcMain, shell, homeRoot, appRoot, context, projects, library, search, folders = null, zotero = null, docs, reveal, focusedPlace = () => null, ownState = async () => null, chatStep = () => '', bart = () => null, nameChat = () => null, classify = null, importHighlights = null, shoot = shootWindow, clipboard = null, broadcast = () => {}, trustedHandler, platform = process.platform, headless = false, register = !headless, captureDefault = null, log = () => {} }) {
   const mac = platform === 'darwin';
+  // The bar itself is the Mac's (the helper that hears ⌘⌘ and the screenshot are Mac-only). A hidden smoke run on Linux
+  // (the VM the smokes run in, ENGELBART_CAPTURE_SMOKE=1) makes the bar's window and its handlers too, never the helper.
+  const windowed = mac || (headless && process.env.ENGELBART_CAPTURE_SMOKE === '1');
   let frontNow = describeFront(null);
   let suspended = false;
 
@@ -56,7 +59,7 @@ function createQuickCapture({ app, BrowserWindow, screen, globalShortcut, ipcMai
     log,
   }) : null;
   // The reader's run is started as the bar opens and dropped when it closes with nothing sent (./classify.cjs).
-  const win = mac ? createCaptureWindow({
+  const win = windowed ? createCaptureWindow({
     BrowserWindow, screen, preload: path.join(__dirname, 'preload.cjs'), headless,
     onClosed: () => { if (classify && classify.cool) classify.cool(); background(); }, // eslint-disable-line no-use-before-define
   }) : null;
@@ -66,6 +69,7 @@ function createQuickCapture({ app, BrowserWindow, screen, globalShortcut, ipcMai
     keys,
     enabled: mac && register,
     onCapture: () => { if (!suspended) void trigger(null); }, // eslint-disable-line no-use-before-define
+    captureDefault,
     changed: (state) => broadcast('engelbart:shortcuts-changed', state),
   });
   const actions = createCapture({
@@ -77,14 +81,14 @@ function createQuickCapture({ app, BrowserWindow, screen, globalShortcut, ipcMai
 
   /**
    * Whether what was typed is asked or kept. The person's own word first: `/remember` and `/ask`, then what the bar
-   * was told with (`intent`: ⌘↵ and the Ask Bart row ask), then a project picked to save into and a link alone, which
-   * are kept. Anything else is the reader's to say (./classify.cjs): Haiku or Luna, at medium unless Settings says
-   * otherwise. → { kind: 'ask' | 'remember', by: 'said' | 'model' | 'fallback' }
+   * was told with (`intent`: ⌘↵ and the Ask Bart row ask) and a line that asks outright (a word that asks, then "?": no
+   * model), then a project picked to save into and a link alone, which are kept. Anything else, a "?" at its end or not,
+   * is the reader's to say (./classify.cjs): Haiku or Luna, at medium unless Settings says otherwise. → { kind: 'ask' | 'remember', by: 'said' | 'model' | 'fallback' }
    */
   function saidKind(typed, intent, dest) {
     const said = commandOf(typed), body = bodyOf(typed);
     if (said === 'remember') return { kind: 'remember', by: 'said' };
-    if (said === 'ask' || intent === 'ask' || agentOf(typed).agent) return { kind: 'ask', by: 'said' }; // an agent named is asked
+    if (said === 'ask' || intent === 'ask' || agentOf(typed).agent || asksOutright(typed)) return { kind: 'ask', by: 'said' }; // an agent named is asked, and a line that asks outright
     if (intent === 'remember' || dest) return { kind: 'remember', by: 'said' };
     const link = firstLink(body);
     if (link && body.replace(/^https?:\/\//i, '').replace(/\/$/, '') === link.replace(/^https?:\/\//i, '').replace(/\/$/, '')) return { kind: 'remember', by: 'said' };
@@ -109,6 +113,17 @@ function createQuickCapture({ app, BrowserWindow, screen, globalShortcut, ipcMai
   // (state.json `agents`, as a question asked in a document is), running, then waiting to be looked at once its answer is
   // in the note. One answered while the bar showed it was seen there, and is no row.
   const asks = new Map();
+  // The conversations the bar's questions to Chat started, by the bar's id for the first: { at, ref, noteId, name, title,
+  // turns: what was asked and answered as the bar showed it, running }. A reply goes on with one while the bar shows it;
+  // the last few are held (a new opening of the bar starts afresh, so older ones are never asked for).
+  const threads = new Map();
+  const THREADS_HELD = 12;
+  function keepThread(key, record) {
+    const held = { ...record, turns: [], running: false };
+    threads.set(key, held);
+    while (threads.size > THREADS_HELD) threads.delete(threads.keys().next().value);
+    return held;
+  }
   const tellNav = () => broadcast('engelbart:nav', {});
   const tracking = async (work) => { try { work(await context()); tellNav(); } catch (error) { log(`capture agent: ${error && error.message}`); } };
   function background() {
@@ -227,7 +242,7 @@ function createQuickCapture({ app, BrowserWindow, screen, globalShortcut, ipcMai
   };
   const answer = async (work) => { try { return { ok: true, ...(await work()) }; } catch (error) { log(`capture: ${error && error.message}`); return { ok: false, error: String((error && error.message) || error).slice(0, 300) }; } };
 
-  if (mac) {
+  if (windowed) {
     ipcMain.handle('capture:tree', fromBar(() => actions.tree()));
     ipcMain.handle('capture:find', fromBar((query) => actions.find(text(query, 2000))));
     ipcMain.handle('capture:preview', fromBar((id) => actions.preview(text(id, 64))));
@@ -245,30 +260,45 @@ function createQuickCapture({ app, BrowserWindow, screen, globalShortcut, ipcMai
       const value = input && typeof input === 'object' ? input : {};
       const typed = text(value.text), dest = destOf(value.dest), pictures = picturesOf(value.pictures), front = await frontSettled();
       const id = typeof value.id === 'string' && /^[\w-]{6,64}$/.test(value.id) ? value.id : '';
+      // A reply typed under an answer (`thread`: the conversation the bar's first question started) is its next turn, with
+      // no reader: in a conversation, what is typed is answered. `/remember` still keeps it, and another agent named
+      // (@discover, @create, @brainstorm) is asked anew, as such a line typed under a conversation in a document is.
+      const thread = typeof value.thread === 'string' ? threads.get(value.thread) || null : null;
+      const named = agentOf(typed).agent;
+      const reply = !!thread && commandOf(typed) !== 'remember' && (!named || named === 'bart') && !!bodyOf(agentOf(typed).rest);
       // Pictures with nothing typed are kept: there is nothing for the reader to read.
-      const read = !bodyOf(typed) && pictures.length ? { kind: 'remember', by: 'said' } : await kindOf(typed, value.intent === 'ask' || value.intent === 'remember' ? value.intent : '', dest);
+      const read = reply ? { kind: 'ask', by: 'thread' } : !bodyOf(typed) && pictures.length ? { kind: 'remember', by: 'said' } : await kindOf(typed, value.intent === 'ask' || value.intent === 'remember' ? value.intent : '', dest);
       t.read = stamp();
       if (read.kind === 'remember') { const kept = await actions.remember({ text: typed, dest, front, pictures }); t.done = stamp(); return { kind: 'remember', by: read.by, ...kept, t }; }
       const tell = (payload) => { if (id && win) win.send('capture:answer', { id, ...payload }); };
-      const started = await actions.ask({ text: typed, front, pictures, onProgress: (progress) => { const shown = shownProgress(progress); if (Object.keys(shown).length) tell(shown); } });
+      const onProgress = (progress) => { const shown = shownProgress(progress); if (Object.keys(shown).length) tell(shown); };
+      if (reply && thread.running) throw new Error('Bart is still answering. Wait for the answer, then reply.');
+      const started = reply ? await actions.followUp({ thread, text: typed, pictures, onProgress }) : await actions.ask({ text: typed, front, pictures, onProgress });
       t.done = stamp();
       const run = { askId: started.askId, agent: started.agent, projectId: started.projectId, workspaceId: started.workspaceId, ref: started.ref, tracked: false };
       const key = id || started.askId;
       asks.set(key, run);
+      // Chat's conversation, which a reply typed under its answer goes on with: kept under the bar's id for its first question.
+      const held = reply ? thread : started.agent === 'bart' && started.at ? keepThread(key, { at: started.at, ref: started.ref, noteId: started.noteId, name: started.name, title: started.title }) : null;
+      if (held) held.running = true;
       // sent with the bar already closed: in the background from the start
       if (!win.shown) background();
       void started.done.then((out) => {
         asks.delete(key);
+        if (held) {
+          held.running = false;
+          if (!out.failed && !out.stopped) held.turns.push({ question: started.question, answer: (out.body || []).join('\n').trim() });
+        }
         if (run.tracked) void tracking((ctx) => (out.stopped ? projects.agentStopped(ctx, run.askId) : projects.agentFinished(ctx, run.askId)));
         tell({ done: true, ...out, t: { answered: stamp() } });
       });
       // A named agent starts on its own levels, as in a document; the bar is told the step once the run says it.
-      return { kind: 'ask', by: read.by, name: started.name, noteId: started.noteId, agent: started.agent, chat: started.agent === 'bart' ? chatStep() : '', t };
+      return { kind: 'ask', by: read.by, name: started.name, noteId: started.noteId, agent: started.agent, chat: started.agent === 'bart' ? chatStep() : '', thread: held ? (reply ? value.thread : key) : null, t };
     })));
     // What is typed, read ahead while the typing rests (2026-11-22, Hudson: "find a way to make it faster"): the reader
     // is the slowest part of sending, 1.3–2.7 s on Haiku from a run held ready (scripts/probe-capture-reader.cjs), so
     // Enter on the same words finds it said. Only what the reader would be asked; the page sends nothing for a project
-    // picked, a question mark (Ask Bart) or a command.
+    // picked, a line that asks outright (Ask Bart) or a command.
     ipcMain.on('capture:prefetch', (event, typed) => {
       if (!win || win.contents() !== event.sender || !classify || !classify.prefetch) return;
       if (typeof typed !== 'string' || typed.length > 20000 || !bodyOf(typed) || saidKind(typed, '', null)) return;

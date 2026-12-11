@@ -110,6 +110,11 @@ input::placeholder,textarea::placeholder{color:var(--fnt2)}
 .ans{padding:0 16px;animation:drop .16s var(--ease)}
 .ans-body{max-height:320px;overflow-y:auto;overscroll-behavior:contain;padding:2px 0 4px;font-size:14px;line-height:1.55;color:var(--body);user-select:text;cursor:text;overflow-wrap:anywhere}
 .ans-body>:first-child{margin-top:0}
+/* A conversation under the bar (2026-11-30): each turn is what was asked, then its answer; turns are set apart by space
+   alone. The question is the answer's first line in the ink colour, a little heavier. */
+.turn+.turn{margin-top:16px}
+.ans-q{margin:0 0 4px;font-weight:600;color:var(--ink);white-space:pre-wrap}
+.ans-a>:first-child{margin-top:0}
 .ans-body h4{margin:12px 0 4px;font-size:13.5px;font-weight:600;color:var(--ink)}
 .ans-body p{margin:6px 0}
 .ans-body ul{margin:4px 0;padding-left:20px}

@@ -1744,6 +1744,8 @@ if (!hasSingleInstanceLock) {
       // (scripts/smoke-capture.cjs, for a picture of it over the desktop).
       headless: process.env.ENGELBART_HEADLESS === '1' && process.env.ENGELBART_CAPTURE_SHOW !== '1',
       register: process.env.ENGELBART_HEADLESS !== '1',
+      // A window on a copy of the data (scripts/dev-copy.sh) opens its bar on ⌥ twice, so ⌘⌘ stays the real app's alone.
+      captureDefault: process.env.ENGELBART_DATA_COPY === '1' ? { double: 'opt' } : null,
       log: (line) => console.error(`[engelbart] ${line}`),
     });
     quickCapture.start();

@@ -28,6 +28,10 @@ const dailyName = (date = new Date()) => `${two(date.getUTCMonth() + 1)}-${two(d
 /** The time of day an entry is headed with: HH:MM UTC. */
 const dailyTime = (date = new Date()) => `${two(date.getUTCHours())}:${two(date.getUTCMinutes())} UTC`;
 const isDaily = (row) => !!row && !row.project_id && row.type === 'md' && Array.isArray(row.tags) && row.tags.includes(DAILY_TAG) && row.tags.includes('note');
+// A day's note is this data root's when its file is in this root's daily folder (as looseNote reads it). A library copied
+// from another root (scripts/dev-copy.sh: a window on a copy of ~/.engelbart) keeps the other root's paths; such a row is
+// not taken for today's, or a capture there would be written to no note it can open, or to the real root's file.
+const ownDaily = (ctx, row) => isDaily(row) && !!row.path && path.dirname(row.path) === path.join(ctx.dataRoot, DAILY_DIR);
 
 // Which notes are no project's, by id, for as long as the library is this one: asked on every save of every note.
 const known = new WeakMap(); // libraryDb → Map(id → row | null)
@@ -57,10 +61,10 @@ async function ensureDaily(ctx, now = new Date()) {
   if (days.has(name)) {
     let row = null;
     try { row = await ctx.libraryDb.get(days.get(name)); } catch { row = null; }
-    if (isDaily(row) && row.name === name) { cacheOf(ctx).set(row.id, row); return { row, made: false }; }
+    if (ownDaily(ctx, row) && row.name === name) { cacheOf(ctx).set(row.id, row); return { row, made: false }; }
     days.delete(name);
   }
-  const held = (await ctx.libraryDb.list()).find((row) => isDaily(row) && row.name === name);
+  const held = (await ctx.libraryDb.list()).find((row) => ownDaily(ctx, row) && row.name === name);
   if (held) { cacheOf(ctx).set(held.id, held); days.set(name, held.id); return { row: held, made: false }; }
   const dir = path.join(ctx.dataRoot, DAILY_DIR), file = path.join(dir, `${name}.md`);
   fs.mkdirSync(dir, { recursive: true });

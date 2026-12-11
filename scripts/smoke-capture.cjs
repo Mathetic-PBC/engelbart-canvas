@@ -8,10 +8,14 @@
 //                               no project) holds it under a "## HH:MM UTC" heading
 //   a second thought          → the same note, not a second one
 //   /remember with a "?"      → kept, not asked
+//   a "?" with no asking word → typed, a thing to keep; read by the (scripted) reader, kept (2026-11-30)
 //   a project picked          → the entry is in that project's document, dated
 //   a question, Enter         → hits from the library; the question written into today's note as an @chat line and
 //                               answered by Chat with no window (ENGELBART_BART_FAKE answers): the answer comes under
 //                               the bar and is put under the question in the note; no tab is opened
+//   a reply under the answer  → the next turn of the same conversation, under the first in the note, Chat resuming its
+//                               session; a third the same way; one still coming when the bar closes goes on into the
+//                               note (2026-11-30)
 //   a request with no "?"     → read by the small model (scripted here) as a question, and answered the same way
 //   Open in Engelbart         → the note as a tab, the bar closed
 //   an entry while the note is open in a window → the window takes it (no stale text saved over it)
@@ -35,6 +39,7 @@ process.env.ENGELBART_WEB_PDFS = 'off';
 process.env.ENGELBART_BART_FAKE = '1';
 process.env.ENGELBART_BUILD_FAKE = '1';
 process.env.ENGELBART_HEADLESS = '1';
+process.env.ENGELBART_CAPTURE_SMOKE = '1'; // the bar's window on Linux too (the VM)
 require('../src/main/index.cjs');
 const { dailyName } = require('../src/main/store/daily.cjs');
 
@@ -114,6 +119,15 @@ app.whenReady().then(async () => {
     assert.match(second, /\n\n## \d\d:\d\d UTC\ndoes a capture need a home before it is sorted\?\n$/, second);
     assert.equal((await api('library()')).filter((row) => row.name === name).length, 1, 'still one row');
 
+    // a "?" with no word that asks (2026-11-30): typed, it reads as a thing to keep; sent, the reader (scripted) keeps it
+    await reopen();
+    await type('idea: sync captures over the network?');
+    facts.questionMarkAlone = await js(bc, `document.querySelector('#send').getAttribute('aria-label') + ' ' + document.querySelector('#more').children.length`);
+    assert.equal(facts.questionMarkAlone, 'Capture 0');
+    await press('Enter');
+    await until(saved, 'kept by the reader');
+    assert.match(fs.readFileSync(file, 'utf8'), /\nidea: sync captures over the network\?\n$/);
+
     // the picker: the app's projects, one picked, the entry in its document
     await reopen();
     await until(() => js(bc, `(async()=>{const t=await window.captureAPI.tree();return t.length>0})()`), 'the project tree');
@@ -177,18 +191,41 @@ app.whenReady().then(async () => {
     assert.equal(barWin.isDestroyed(), false);
     facts.tabsAfterAsk = await js(wc, `[...document.querySelectorAll('[data-doc-tab]')].map((t)=>t.textContent.trim())`);
     assert.equal(facts.tabsAfterAsk.some((title) => title.includes(name)), false, `a question asked from the bar opens nothing: ${facts.tabsAfterAsk}`);
-    assert.equal(await js(bc, `document.querySelector('#q').value + '|' + document.querySelector('#q').readOnly`), 'What did I write about provenance?|false', 'the question stays over its answer, to type over');
-    // Enter again over the answer asks nothing twice
+    // The question moved to the top of its conversation; the field is empty, for a reply (2026-11-30)
+    facts.replyField = await js(bc, `document.querySelector('#q').value + '|' + document.querySelector('#q').readOnly + '|' + document.querySelector('#q').placeholder + '|' + [...document.querySelectorAll('#ans-body .ans-q')].map((el)=>el.textContent).join(' / ')`);
+    assert.equal(facts.replyField, '|false|Reply…|What did I write about provenance?');
+    // Enter on the empty field asks nothing twice
     await press('Enter');
     await pause(200);
     assert.equal((fs.readFileSync(file, 'utf8').match(/^@chat What did I write about provenance\?$/gm) || []).length, 1);
 
-    // a cited answer (the scripted Chat cites when asked to): a numbered circle and its source under the answer, no path
-    // shown; the circle clicked opens its source in Engelbart and the bar gives way
-    await type('cite what I wrote about provenance?');
+    // A reply (2026-11-30, Hudson: "i should be able to respond to cmd cmd questions"): typed under the answer, it is the
+    // next turn of the same conversation: drawn under the first, written right under the first answer in the note (no new
+    // entry), and Chat goes on in the session it kept (the scripted Chat says which it was given). The scripted Chat cites
+    // when asked to: a numbered circle and its source under the answer, no path shown.
+    const entries = () => (fs.readFileSync(file, 'utf8').match(/^## \d\d:\d\d UTC$/gm) || []).length;
+    const entriesBefore = entries();
+    await type('cite what I wrote about provenance');
+    assert.equal(await js(bc, `document.querySelector('#send').getAttribute('aria-label') + ' ' + document.querySelector('#send').disabled`), 'Reply false', 'a reply, though no "?" and no reader');
     await press('Enter');
+    await until(() => js(bc, `document.querySelectorAll('#ans-body .turn').length === 2`), 'the reply drawn as the second turn');
+    await shot(bc, '06e0-replying');
     await until(async () => (await answerDone()) && (await js(bc, `document.querySelectorAll('#ans-body a[data-cite]').length`)) > 0, 'the cited answer', 400);
-    facts.cited = await js(bc, `(()=>{const b=document.querySelector('#ans-body');return {circles:[...b.querySelectorAll('a[data-cite]')].map((a)=>a.dataset.n+':'+a.dataset.cite),sources:[...b.querySelectorAll('.ans-src a[data-cite-name]')].map((a)=>a.textContent),text:b.innerText.slice(0,200),size:(()=>{const r=b.querySelector('a[data-cite]').getBoundingClientRect();return Math.round(r.width)+'x'+Math.round(r.height)})()}})()`);
+    const replied = fs.readFileSync(file, 'utf8');
+    assert.match(replied, /\n@chat What did I write about provenance\?\n(?:bart\+?>.*\n)+@chat cite what I wrote about provenance\nbart\+?> /, replied);
+    assert.equal(entries(), entriesBefore, 'a reply is no entry of its own');
+    facts.replySession = await js(bc, `document.querySelectorAll('#ans-body .turn')[1].innerText.match(/(a new session[^\\n]*|the same session[^\\n]*)/)?.[0] || ''`);
+    assert.equal(facts.replySession, 'the same session, given the question alone', 'Chat resumed the conversation it kept');
+    // and a third turn, the same way
+    await type('and the trails?');
+    await press('Enter');
+    await until(async () => (await js(bc, `document.querySelectorAll('#ans-body .turn').length`)) === 3 && (await answerDone()), 'the third turn answered', 400);
+    facts.turns = await js(bc, `[...document.querySelectorAll('#ans-body .ans-q')].map((el)=>el.textContent)`);
+    assert.deepEqual(facts.turns, ['What did I write about provenance?', 'cite what I wrote about provenance', 'and the trails?']);
+    assert.match(fs.readFileSync(file, 'utf8'), /\n@chat cite what I wrote about provenance\n(?:bart\+?>.*\n)+@chat and the trails\?\nbart\+?> /);
+    await shot(bc, '06e1-three-turns');
+    // the circle clicked opens its source in Engelbart and the bar gives way
+    facts.cited = await js(bc, `(()=>{const b=document.querySelectorAll('#ans-body .turn')[1];return {circles:[...b.querySelectorAll('a[data-cite]')].map((a)=>a.dataset.n+':'+a.dataset.cite),sources:[...b.querySelectorAll('.ans-src a[data-cite-name]')].map((a)=>a.textContent),text:b.innerText.slice(0,200),size:(()=>{const r=b.querySelector('a[data-cite]').getBoundingClientRect();return Math.round(r.width)+'x'+Math.round(r.height)})()}})()`);
     assert.deepEqual(facts.cited.circles, ['1:you'], 'the citation the check kept, as a circle');
     assert.equal(facts.cited.sources.length, 1);
     assert.equal(/\/|#find=/.test(facts.cited.text), false, `no path in the answer: ${facts.cited.text}`);
@@ -197,7 +234,8 @@ app.whenReady().then(async () => {
     await until(async () => !(await js(bc, `!!document.querySelector('#more .ans')`)) || !barWin.isVisible(), 'the bar gave way to the source');
     // a note's citation opens the note beside the document in front, as the same citation in a document does (a paper's or a page's opens on the Stage)
     await pause(2500); await shot(wc, '06f-cited-wait');
-    facts.citedOpened = await until(() => js(wc, `/cite what i wrote about provenance/i.test(document.body.innerText)`), 'the cited note open in the window', 300);
+    // (today's note: the reply is a turn of the conversation it shows folded under its title)
+    facts.citedOpened = await until(() => js(wc, `/What did I write about provenance/i.test(document.body.innerText)`), 'the cited note open in the window', 300);
     await shot(wc, '06f-cited-open');
     await api('openCapture()');
     await until(() => js(bc, `!document.querySelector('#bar').classList.contains('is-saved') && document.querySelector('#q').value === ''`), 'the bar opened again');
@@ -234,6 +272,17 @@ app.whenReady().then(async () => {
     await js(wc, `(()=>{const el=[...document.querySelectorAll('[contenteditable]')].find((e)=>/Provenance is where/.test(e.textContent));if(!el)return false;const r=document.createRange();r.selectNodeContents(el);const s=getSelection();s.removeAllRanges();s.addRange(r);return true})()`);
     facts.ownState = await js(wc, `(()=>{const s=window.__engelbartCaptureState&&window.__engelbartCaptureState();return s?{project:s.project,doc:s.doc&&s.doc.kind+':'+s.doc.name,stage:s.stage,selection:(s.selection||'').slice(0,40),selectionIn:s.selectionIn}:null})()`);
     assert.ok(facts.ownState && facts.ownState.project && facts.ownState.doc, `the window says where it is: ${JSON.stringify(facts.ownState)}`);
+
+    // a reply still being answered when the bar is closed goes on into the note (as a first question does)
+    await reopen();
+    await type('What is a trail?');
+    await press('Enter');
+    await until(answerDone, 'answered before the reply', 400);
+    await type('and a margin note');
+    await press('Enter');
+    await until(() => js(bc, `document.querySelectorAll('#ans-body .turn').length === 2`), 'the reply started');
+    await js(bc, 'window.captureAPI.close()');
+    facts.replyInBackground = await until(() => /\n@chat and a margin note\nbart\+?> FAKE ANSWER/.test(fs.readFileSync(file, 'utf8')), 'the reply answered in the note with the bar closed', 400);
 
     /* -------------------------------------------------- Settings' shortcuts */
     const start = await api('shortcuts()');

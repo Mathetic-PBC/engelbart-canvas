@@ -42,6 +42,7 @@ const { splitTarget } = require('../../shared/passage-link.cjs');
 const { addressKey } = require('../../shared/address-key.cjs');
 const { failureLines, REPLY_PREFIX } = require('../bart/reply.cjs');
 const { fallbackTitle } = require('../bart/name-chat.cjs');
+const { withFollowUp } = require('./thread.cjs');
 
 const MAX_TEXT = 20000;
 const MAX_QUOTE = 5000; // as a web highlight's (browser/page-preload.cjs MAX_EXACT)
@@ -313,15 +314,24 @@ function createCapture({ context, projects, library, search, folders = null, zot
     // Named as a conversation started in a document is (bart/name-chat.cjs), alongside its answer.
     const namer = nameChat();
     const naming = namer ? Promise.resolve().then(() => namer({ text: plain || words, provider: null })).catch(() => null) : Promise.resolve(null);
-    const done = (async () => {
+    const done = answering(ctx, { chat, askId, ref: to.ref, question, plain, asked, title, naming, at, word, within, agent, onProgress });
+    return { askId, name: to.name, noteId: to.daily.id, done, agent, projectId: within ? within.projectId : null, workspaceId: within ? within.workspaceId : null, ref: to.ref, at: at.toISOString(), title, question: words };
+  }
+  /**
+   * The run of a question already written into a note, and its answer put under it there (`asked`, its line). Settles
+   * { body, foot, names, failed, stopped } (never rejects). `turns`: the conversation's earlier turns as the note holds
+   * them (a reply typed into the bar under an answer); `naming`: the title a model is giving it, put in place of `title`.
+   */
+  function answering(ctx, { chat, askId, ref, question, plain, turns = [], asked, title = '', naming = Promise.resolve(null), at, word = 'chat', within = null, agent = 'bart', onProgress = () => {} }) {
+    return (async () => {
       let lines = [], meta = null, failed = false, stopped = false;
       try {
         // No project: the whole library, the items the question's words are found in first should its list be cut.
         // An agent named works as it does from a document's line, on the levels a document's does; its flags are in `question`.
         const found = within ? null : await ranked(ctx, keywords(plain)).then((hits) => hits.map(({ hit }) => hit.id)).catch(() => []);
         const out = within
-          ? await chat.ask(ctx, within.projectId, { askId, ref: to.ref, workspaceId: within.workspaceId, text: question, turns: [], choice: null, agent }, { onProgress })
-          : await chat.ask(ctx, null, { askId, ref: to.ref, workspaceId: null, text: question, turns: [], choice: null, agent: 'bart', fixedStart: true, found }, { onProgress });
+          ? await chat.ask(ctx, within.projectId, { askId, ref, workspaceId: within.workspaceId, text: question, turns, choice: null, agent }, { onProgress })
+          : await chat.ask(ctx, null, { askId, ref, workspaceId: null, text: question, turns, choice: null, agent: 'bart', fixedStart: true, found }, { onProgress });
         lines = out.lines || []; meta = out.meta || null;
       } catch (error) {
         if (error && error.kind === 'stopped') stopped = true;
@@ -330,12 +340,36 @@ function createCapture({ context, projects, library, search, folders = null, zot
       if (!stopped) {
         const name = await Promise.race([naming, pause(1500)]);
         const named = name && name.named && name.title ? titleLine(name.title, at, word) : '';
-        try { await changeDoc(null, to.ref, (held) => answered(held, { title, asked, lines, named })); } catch (error) { log(`capture answer: ${error && error.message}`); }
+        try { await changeDoc(null, ref, (held) => answered(held, { title, asked, lines, named })); } catch (error) { log(`capture answer: ${error && error.message}`); }
       }
       const shown = shownAnswer(lines, meta);
       return { ...shown, names: await sourceNames(ctx, shown.body).catch(() => ({})), failed, stopped };
     })();
-    return { askId, name: to.name, noteId: to.daily.id, done, agent, projectId: within ? within.projectId : null, workspaceId: within ? within.workspaceId : null, ref: to.ref };
+  }
+  /**
+   * A reply typed into the bar under an answer (2026-11-30, Hudson: "i should be able to respond to cmd cmd questions"):
+   * the next turn of the conversation the bar started, Chat's (`thread`: { at, ref, noteId, title, turns }, what the bar's
+   * first question returned, with the turns it has shown). Its `@chat` line goes right under the conversation's last
+   * answer in the note (./thread.cjs), Chat is given the turns before it as the note holds them (and so resumes the
+   * session it kept, bart/ask.cjs threadKey), and its answer goes under it. → as ask's, { askId, noteId, done, … }.
+   */
+  async function followUp({ thread, text, pictures = [], onProgress = () => {} } = {}) {
+    if (!thread || !thread.ref || !thread.at) throw new Error('That conversation is gone. Ask again.');
+    const words = oneLine(agentOf(text).rest), plain = withoutFlags(words);
+    if (!words) throw new Error('There is no question to ask.');
+    const chat = bart();
+    if (!chat) throw new Error('Engelbart is still starting. Ask again in a moment.');
+    const ctx = await context(), at = new Date(thread.at);
+    const question = [words, ...(await keepPictures(ctx, { projectId: null }, pictures)).map(pictureToken)].join(' ');
+    const askId = `capture-${newId()}`, asked = `@chat ${question}`;
+    let turns = [];
+    await changeDoc(null, thread.ref, (held) => {
+      const out = withFollowUp(held, { at: thread.at, asked, title: thread.title, remembered: thread.turns || [] });
+      turns = out.turns;
+      return out.text;
+    });
+    const done = answering(ctx, { chat, askId, ref: thread.ref, question, plain, turns, asked, title: thread.title || '', at, onProgress });
+    return { askId, name: thread.name || '', noteId: thread.noteId || null, done, agent: 'bart', projectId: null, workspaceId: null, ref: thread.ref, question: words };
   }
   // Where an agent that works in a project works when it is asked from the bar: the project and the project in it that the
   // window used last shows, else the project edited last and the first in it.
@@ -602,7 +636,7 @@ function createCapture({ context, projects, library, search, folders = null, zot
     return folders.listFolder(await context(), id, rel);
   }
 
-  return { remember, ask, stopAsk, find, preview, open, openPlace, openToday, openLink, savePage, shot, link, tree, mentionData, mentionSearch, listFolder };
+  return { remember, ask, followUp, stopAsk, find, preview, open, openPlace, openToday, openLink, savePage, shot, link, tree, mentionData, mentionSearch, listFolder };
 }
 
 module.exports = { createCapture, describeFront, entryLines, appended, answered, shownAnswer, titleLine, fromLine, keywords, MAX_HITS, MAX_PICTURES, PICTURE_TYPES };
