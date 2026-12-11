@@ -572,3 +572,38 @@ test('interrupted and failed boxes have no dot before what they say', () => {
     assert.ok(!/border-radius:50%;background:/.test(row.split('data-box-status')[1] || ''), name);
   }
 });
+
+test('a research box collapses while it searches (2026-12-11; Hudson, 2026-12-01: "i should be able to collapse research"): its head\'s chevron hides the answer so far and the steps, Stop stays, and the guide lands folded', () => {
+  const asks = { run1: { agent: 'discover', activity: 'Reading paulgraham.com', lines: ['## Start here', '', '**A paper so far**'], log: ['Searched', 'Read a page'] } };
+  const m = mounted(conversation(RUNNING), { asks }), box = boxAt(m);
+  const open = m.html();
+  assert.match(rowOf(open, box), /data-box-state="running"[^]*<button type="button" class="bart-fold" data-act="foldrun" data-ask="run1" data-turn="\d+" aria-expanded="true" aria-label="Collapse" title="Collapse"><svg[^>]*><path d="m6 9 6 6 6-6"><\/path><\/svg><\/button>/, 'running, its head has the Collapse a finished box has');
+  assert.match(rowOf(open, box + 1), /data-stream="run1"/, 'open: the answer so far');
+  m.editor.openLogs.add('run1');
+  assert.match(rowOf(m.html(), box + 1), /Read a page/, 'open: its steps, when opened');
+  m.click('foldrun', { ask: 'run1', turn: String(box) });
+  const shut = m.html();
+  assert.match(rowOf(shut, box), /data-act="foldrun" data-ask="run1"[^>]*aria-expanded="false" aria-label="Expand" title="Expand"><svg[^>]*><path d="m9 18 6-6-6-6"><\/path><\/svg>/, 'collapsed: Expand, the chevron pointing right');
+  const row = rowOf(shut, box + 1);
+  assert.ok(!row.includes('data-stream=') && !row.includes('A paper so far'), 'collapsed: no answer so far');
+  assert.ok(!row.includes('Read a page'), 'collapsed: the steps closed');
+  assert.match(row, /Reading paulgraham\.com[^]*2 steps[^]*data-act="stopask" data-ask="run1"[^>]*>Stop</, 'what it is doing, its steps\' count and Stop stay');
+  assert.deepEqual(m.lines(), conversation(RUNNING), 'nothing written while it runs: the pending line is main\'s');
+  // Expand and collapse again; then the guide lands where the pending line was.
+  m.click('foldrun', { ask: 'run1', turn: String(box) });
+  assert.match(rowOf(m.html(), box + 1), /data-stream="run1"/, 'expanded again');
+  m.click('foldrun', { ask: 'run1', turn: String(box) });
+  const before = m.props.text;
+  m.props.text = conversation(DONE).join('\n'); m.props.asks = {};
+  m.editor.componentDidUpdate({ ...m.props, text: before }, m.editor.state);
+  const ls = m.lines();
+  assert.ok(ls.slice(box + 1, box + 1 + DONE.length).every((l) => l.startsWith('bart+>')), 'the guide landed folded');
+  assert.equal(ls[box], `@discover --research ${BRIEF}`);
+  assert.match(rowOf(m.html(), box), /data-act="fold"[^>]*aria-expanded="false" aria-label="Expand"/, 'and the box is its folded row, Expand opening it');
+  assert.equal(m.editor.foldedRuns.size, 0, 'the run let go');
+  // A box not collapsed lands open.
+  const n = mounted(conversation(RUNNING), { asks: { run1: { agent: 'discover' } } });
+  const was = n.props.text; n.props.text = conversation(DONE).join('\n'); n.props.asks = {};
+  n.editor.componentDidUpdate({ ...n.props, text: was }, n.editor.state);
+  assert.ok(!n.lines().some((l) => l.startsWith('bart+>')), 'open');
+});

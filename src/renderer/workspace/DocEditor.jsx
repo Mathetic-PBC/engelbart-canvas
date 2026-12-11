@@ -576,6 +576,10 @@ export default class DocEditor extends React.Component {
   history = []; future = []; caret = null; lastHtml = ''; lastKey = null; selRaw = null; openKey = ''; copied = null; copiedT = null;
   syncing = false; wantFocus = false; wantAnchor = false; composing = false; mounted = false; timers = new Set(); held = false; downOnRoot = false; downOnPage = false;
   openLogs = new Set(); // asks whose list of steps is open
+  // Research boxes collapsed while they search (2026-12-11; Hudson, 2026-12-01: "i should be able to collapse research"):
+  // askId → the box's line. Nothing is in the file while it runs (its pending line is main's to replace); the guide lands
+  // folded (foldLanded), as a conversation collapsed at work lands its answer hidden.
+  foldedRuns = new Map();
   madeOpen = new Set(); // @create's files opened inline in their frame (madeKey); clock: the timer that moves running rows' m:ss
   clock = null;
   waits = new Map(); // Deep research searches counting down (waitResearch): askId → { ask, left, timer }
@@ -758,6 +762,7 @@ export default class DocEditor extends React.Component {
 
   componentDidUpdate(prevProps, prevState) {
     this.autoCollapse();
+    if (prevProps.text !== this.props.text && this.foldedRuns.size) this.foldLanded();
     Promise.resolve().then(() => this.runClock()); // once this update has drawn (or patched) the rows
     if (prevProps.text !== this.props.text || prevProps.madeFiles !== this.props.madeFiles || prevProps.docKey !== this.props.docKey) this.needMade();
     // The @ menu opening and closing (a line's or a follow-up field's): the workspace asks for what things say then (MATH-29).
@@ -1498,7 +1503,8 @@ export default class DocEditor extends React.Component {
       const label = wait ? esc(doing) : ask ? `${esc(doing)}${ask.name ? ` · ${esc(ask.name)} ${esc(ask.effort)}` : ''}` : 'No answer came back: the run was interrupted.';
       const story = ask && ask.trace ? traceHtml(ask.trace, { writing: ask.activity === 'Writing' }) : '';
       // Told as a trace, the steps are its lines (a run of lookups is one); else each thing done.
-      const log = story ? ask.trace.groups.flatMap((group) => group.lines) : (ask && ask.log) || [], open = this.openLogs.has(p.id);
+      const shut = !!at && at.box && this.foldedRuns.has(p.id); // a research box collapsed while it searches: its status row alone
+      const log = story ? ask.trace.groups.flatMap((group) => group.lines) : (ask && ask.log) || [], open = this.openLogs.has(p.id) && !shut;
       // The answer so far is not the answer: smaller and grey. No rule beside it (2026-09-21); it starts where the answer's
       // text will, so nothing moves sideways when the answer lands. No mark pulsing where the next words go (2026-10-16, David).
       const cursor = '';
@@ -1525,7 +1531,7 @@ export default class DocEditor extends React.Component {
       // The answer so far is in a box of its own, as tall as min(240px, 35vh) at most (2026-10-13): a long answer scrolls
       // inside it, on its newest line unless the person scrolled up in it (placeStreams), and the card does not grow to
       // fill the pane or push the line being typed below it out of view. The log and the activity row stay under it.
-      const box = written ? `<div data-stream="${esc(p.id)}" style="max-height:${STREAM_CAP};overflow-y:auto">${written}</div>` : '';
+      const box = written && !shut ? `<div data-stream="${esc(p.id)}" style="max-height:${STREAM_CAP};overflow-y:auto">${written}</div>` : '';
       // A research box's running row is the foot of the box's own card (researchHtml), which it closes.
       const boxed = !!at && at.box;
       return `<div ${raw} data-pending="${esc(p.id)}" contenteditable="false" data-readonly="1" style="user-select:none;cursor:default;padding:${boxed ? 0 : at ? 12 : 2}px 16px 12px;background:#fafafa;border-radius:${radius(!at, closes)};margin-bottom:${closes ? '8px' : '0'};color:#8f8f8f;font:13px/1.5 var(--font-sans)">`
@@ -2540,6 +2546,13 @@ export default class DocEditor extends React.Component {
       + (done ? (() => {
         const all = this.collapsesThread(thread, turn), label = turn.folded ? 'Expand' : all ? 'Collapse conversation' : 'Collapse';
         return `<span style="flex:none;display:inline-flex;margin:-4px -6px -4px auto;padding-left:10px"><button type="button" class="bart-fold" data-act="fold" data-turn="${turn.q}" aria-expanded="${!turn.folded}" aria-label="${label}" title="${label}">${turn.folded ? ICON.folded : ICON.open}</button></span>`;
+      })() : '')
+      // Searching (2026-12-11; Hudson, 2026-12-01: "i should be able to collapse research", the box's answer so far filling
+      // his conversation), the same chevron: collapsed, the box is its head and its one status row (Stop, the steps), no
+      // answer so far; the guide lands folded.
+      + (state === 'running' && turn.pending ? (() => {
+        const shut = this.foldedRuns.has(turn.pending), label = shut ? 'Expand' : 'Collapse';
+        return `<span style="flex:none;display:inline-flex;margin:-4px -6px -4px auto;padding-left:10px"><button type="button" class="bart-fold" data-act="foldrun" data-ask="${esc(turn.pending)}" data-turn="${turn.q}" aria-expanded="${!shut}" aria-label="${label}" title="${label}">${shut ? ICON.folded : ICON.open}</button></span>`;
       })() : '')
       + '</div>';
     const running = state === 'running', status = running || (done && turn.folded) ? '' : this.boxStatusHtml(ls, i, turn, state, can);
@@ -4206,6 +4219,7 @@ export default class DocEditor extends React.Component {
         this.copiedT = this.timer(() => { this.copied = null; this.lastHtml = null; this.forceUpdate(); }, 1400);
         return;
       }
+      if (k === 'foldrun') { this.foldRun(act.dataset.ask, Number(act.dataset.turn)); return; }
       if (k === 'asklog') { const id = act.dataset.ask; if (this.openLogs.has(id)) this.openLogs.delete(id); else this.openLogs.add(id); this.patchPending(); return; }
       if (k.startsWith('build') && act.dataset.buildId) { this.buildAct(k, act.dataset.buildId, act.dataset.runName); return; }
       if (k === 'cancelwait') { this.cancelWait(act.dataset.ask); return; }
@@ -4865,6 +4879,25 @@ export default class DocEditor extends React.Component {
     const { turn } = found, to = !turn.folded;
     this.setLines((x) => x.map((l, j) => { if (j < turn.from || j > turn.to) return l; const p = parseLine(l); return p.type === 'reply' ? replyLine(p.text, to).trimEnd() : l; }));
     this.setState({ activeLine: null, mention: null });
+  }
+  // A research box's Collapse while it searches (researchHtml): drawn shut or open again; kept by its run, with its line,
+  // so its guide lands folded (foldLanded).
+  foldRun(id, q) {
+    if (!id) return;
+    if (this.foldedRuns.has(id)) this.foldedRuns.delete(id); else this.foldedRuns.set(id, this.lines()[q] ?? '');
+    this.forceUpdate();
+  }
+  // A guide landed (its pending line gone) for a box collapsed while it searched: its answer folded, as that box's Collapse
+  // folds it once finished. Not a step of undo, as autoCollapse's folds are not. A run whose box is gone is let go.
+  foldLanded() {
+    const ls = this.lines(), ps = this.parsedOf(ls); let out = null;
+    for (const [id, line] of [...this.foldedRuns]) {
+      if (ls.includes(`bart~> ${id}`)) continue;
+      this.foldedRuns.delete(id);
+      const turn = threads(ls, ps).flatMap((t) => t.turns).find((t) => ls[t.q] === line && isResearch(ps[t.q]) && t.answered && !t.pending && !t.folded);
+      if (turn && this.props.onChange && !this.props.readOnly) out = foldTurns(out || ls, [turn]);
+    }
+    if (out) this.props.onChange(out.join('\n'));
   }
   // A turn's Collapse (2026-10-13, David): it folds that exchange alone, to a line at the top of its card, whatever else in
   // its conversation is at work. The first exchange of a titled conversation collapses the conversation to its title's row
