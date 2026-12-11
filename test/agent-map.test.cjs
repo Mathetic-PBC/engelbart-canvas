@@ -7,7 +7,9 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { handoffRules } = require('../src/main/bart/handoff.cjs');
-const withPass = (prompt, agent) => `${prompt}\n\n${handoffRules(agent)}`; // every agent's instructions end with how to pass a line on (2026-12-05)
+const { reminderRules } = require('../src/main/bart/remind.cjs');
+// every agent's instructions end with how to pass a line on (2026-12-05); Chat's then with how to set a reminder (2026-12-11)
+const withPass = (prompt, agent) => [prompt, handoffRules(agent), agent === 'bart' ? reminderRules() : ''].filter(Boolean).join('\n\n');
 
 const fs = require('node:fs');
 const os = require('node:os');

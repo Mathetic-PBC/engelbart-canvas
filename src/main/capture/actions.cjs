@@ -36,11 +36,14 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { randomUUID } = require('node:crypto');
 const { dailyTime, ensureDaily, isDaily } = require('../store/daily.cjs');
-const { bodyOf, agentOf, firstLink } = require('../../shared/capture-text.cjs');
+const { bodyOf, agentOf, firstLink, mentionNames } = require('../../shared/capture-text.cjs');
+const { letGo } = require('../../shared/project-holds.cjs');
 const { splitTarget } = require('../../shared/passage-link.cjs');
 const { addressKey } = require('../../shared/address-key.cjs');
 const { failureLines, REPLY_PREFIX } = require('../bart/reply.cjs');
 const { fallbackTitle } = require('../bart/name-chat.cjs');
+const { windowsOf, shotTarget } = require('./shot.cjs');
+const { withFollowUp, withoutLastAnswer } = require('./thread.cjs');
 
 const MAX_TEXT = 20000;
 const MAX_QUOTE = 5000; // as a web highlight's (browser/page-preload.cjs MAX_EXACT)
@@ -71,7 +74,9 @@ const isPdfAddress = (value) => /\.pdf(?:$|[?#])/i.test(String(value || ''));
  */
 function describeFront(front, own = null) {
   const said = describeApp(front, own), number = front && Number.isInteger(front.window) && front.window > 0 ? front.window : 0;
-  return number ? { ...said, window: number } : said;
+  // ⌘K's picture (./shot.cjs): the app in front's first window, and every app's windows on screen with where they are
+  const windows = windowsOf(front && front.windows), pid = front && Number.isInteger(front.pid) ? front.pid : 0;
+  return { ...said, ...(number ? { window: number } : {}), ...(windows.length ? { windows, pid } : {}) };
 }
 function describeApp(front, own) {
   const app = oneLine(front && front.app), selection = String((front && front.selection) || '').trim().slice(0, MAX_QUOTE);
@@ -192,7 +197,7 @@ function shownAnswer(lines, meta) {
 const STOP = new Set('a an and are as at be but by can could did do does for from had has have how i if in into is it its me my of on or our should so that the their them then there these they this to was we were what when where which who why will with would you your about any all some more most not no than too very just also been being am im ive dont didnt write wrote written say said says know think find found show tell'.split(' '));
 /** The words of a question worth searching for, longest first, at most six. */
 function keywords(question) {
-  const words = oneLine(bodyOf(question)).toLowerCase().replace(/[^\p{L}\p{N}\s'-]/gu, ' ').split(/\s+/).map((w) => w.replace(/^['-]+|['-]+$/g, '')).filter((w) => w.length > 1 && !STOP.has(w.replace(/'/g, '')));
+  const words = oneLine(mentionNames(bodyOf(question))).toLowerCase().replace(/[^\p{L}\p{N}\s'-]/gu, ' ').split(/\s+/).map((w) => w.replace(/^['-]+|['-]+$/g, '')).filter((w) => w.length > 1 && !STOP.has(w.replace(/'/g, '')));
   return [...new Set(words)].slice(0, 6);
 }
 
@@ -220,7 +225,7 @@ const previews = (row) => row.type === 'md' && !!row.path;
  * `announce(channel, payload)`: to every window. `shoot(windowNumber)`: a picture of that window → its png bytes
  * (index.cjs: macOS's screencapture).
  */
-function createCapture({ context, projects, library, search, changeDoc, addLink, describeLink = async () => null, reveal, placeNow = () => null, announce = () => {}, bart = () => null, nameChat = () => null, importHighlights = null, shoot = null, savedPage = () => {}, now = () => new Date(), newId = randomUUID, log = () => {} }) {
+function createCapture({ context, projects, library, search, folders = null, zotero = null, changeDoc, addLink, describeLink = async () => null, reveal, placeNow = () => null, announce = () => {}, bart = () => null, nameChat = () => null, importHighlights = null, shoot = null, savedPage = () => {}, now = () => new Date(), newId = randomUUID, log = () => {} }) {
   /** Where an entry goes: today's note, or the document of the project (or the project in it) picked. */
   async function destination(ctx, dest, at) {
     if (dest && typeof dest === 'object' && dest.projectId) {
@@ -293,7 +298,7 @@ function createCapture({ context, projects, library, search, changeDoc, addLink,
    * { body, foot, names, failed, stopped } (never rejects). `names`: what the library calls each source the answer
    * cites or links to, by its address as the answer writes it (the bar's Sources).
    */
-  async function ask({ text, front = null, pictures = [], onProgress = () => {} } = {}) {
+  async function ask({ text, front = null, pictures = [], choice = null, onProgress = () => {} } = {}) {
     const addressed = agentOf(text), agent = addressed.agent || 'bart', word = AGENT_WORD[agent], words = oneLine(addressed.rest), plain = withoutFlags(words);
     if (!words) throw new Error(agent === 'create' ? 'There is nothing to make.' : 'There is no question to ask.');
     const chat = bart();
@@ -312,15 +317,25 @@ function createCapture({ context, projects, library, search, changeDoc, addLink,
     // Named as a conversation started in a document is (bart/name-chat.cjs), alongside its answer.
     const namer = nameChat();
     const naming = namer ? Promise.resolve().then(() => namer({ text: plain || words, provider: null })).catch(() => null) : Promise.resolve(null);
-    const done = (async () => {
+    const done = answering(ctx, { chat, askId, ref: to.ref, question, plain, asked, title, naming, at, word, within, agent, choice: agent === 'bart' ? choice : null, onProgress });
+    return { askId, name: to.name, noteId: to.daily.id, done, agent, projectId: within ? within.projectId : null, workspaceId: within ? within.workspaceId : null, ref: to.ref, at: at.toISOString(), title, question: words };
+  }
+  /**
+   * The run of a question already written into a note, and its answer put under it there (`asked`, its line). Settles
+   * { body, foot, names, failed, stopped } (never rejects). `turns`: the conversation's earlier turns as the note holds
+   * them (a reply typed into the bar under an answer); `naming`: the title a model is giving it, put in place of `title`.
+   */
+  // `choice`: the model and effort picked in the bar's selector ({ model, effort }, 2026-12-11), Chat's alone; else its flags and start.
+  function answering(ctx, { chat, askId, ref, question, plain, turns = [], asked, title = '', naming = Promise.resolve(null), at, word = 'chat', within = null, agent = 'bart', choice = null, onProgress = () => {} }) {
+    return (async () => {
       let lines = [], meta = null, failed = false, stopped = false;
       try {
         // No project: the whole library, the items the question's words are found in first should its list be cut.
         // An agent named works as it does from a document's line, on the levels a document's does; its flags are in `question`.
         const found = within ? null : await ranked(ctx, keywords(plain)).then((hits) => hits.map(({ hit }) => hit.id)).catch(() => []);
         const out = within
-          ? await chat.ask(ctx, within.projectId, { askId, ref: to.ref, workspaceId: within.workspaceId, text: question, turns: [], choice: null, agent }, { onProgress })
-          : await chat.ask(ctx, null, { askId, ref: to.ref, workspaceId: null, text: question, turns: [], choice: null, agent: 'bart', fixedStart: true, found }, { onProgress });
+          ? await chat.ask(ctx, within.projectId, { askId, ref, workspaceId: within.workspaceId, text: question, turns, choice: null, agent }, { onProgress })
+          : await chat.ask(ctx, null, { askId, ref, workspaceId: null, text: question, turns, choice: choice || null, agent: 'bart', fixedStart: true, found }, { onProgress });
         lines = out.lines || []; meta = out.meta || null;
       } catch (error) {
         if (error && error.kind === 'stopped') stopped = true;
@@ -329,12 +344,54 @@ function createCapture({ context, projects, library, search, changeDoc, addLink,
       if (!stopped) {
         const name = await Promise.race([naming, pause(1500)]);
         const named = name && name.named && name.title ? titleLine(name.title, at, word) : '';
-        try { await changeDoc(null, to.ref, (held) => answered(held, { title, asked, lines, named })); } catch (error) { log(`capture answer: ${error && error.message}`); }
+        try { await changeDoc(null, ref, (held) => answered(held, { title, asked, lines, named })); } catch (error) { log(`capture answer: ${error && error.message}`); }
       }
       const shown = shownAnswer(lines, meta);
       return { ...shown, names: await sourceNames(ctx, shown.body).catch(() => ({})), failed, stopped };
     })();
-    return { askId, name: to.name, noteId: to.daily.id, done, agent, projectId: within ? within.projectId : null, workspaceId: within ? within.workspaceId : null, ref: to.ref };
+  }
+  /**
+   * A reply typed into the bar under an answer (2026-11-30, Hudson: "i should be able to respond to cmd cmd questions"):
+   * the next turn of the conversation the bar started, Chat's (`thread`: { at, ref, noteId, title, turns }, what the bar's
+   * first question returned, with the turns it has shown). Its `@chat` line goes right under the conversation's last
+   * answer in the note (./thread.cjs), Chat is given the turns before it as the note holds them (and so resumes the
+   * session it kept, bart/ask.cjs threadKey), and its answer goes under it. → as ask's, { askId, noteId, done, … }.
+   */
+  async function followUp({ thread, text, pictures = [], choice = null, onProgress = () => {} } = {}) {
+    if (!thread || !thread.ref || !thread.at) throw new Error('That conversation is gone. Ask again.');
+    const words = oneLine(agentOf(text).rest), plain = withoutFlags(words);
+    if (!words) throw new Error('There is no question to ask.');
+    const chat = bart();
+    if (!chat) throw new Error('Engelbart is still starting. Ask again in a moment.');
+    const ctx = await context(), at = new Date(thread.at);
+    const question = [words, ...(await keepPictures(ctx, { projectId: null }, pictures)).map(pictureToken)].join(' ');
+    const askId = `capture-${newId()}`, asked = `@chat ${question}`;
+    let turns = [];
+    await changeDoc(null, thread.ref, (held) => {
+      const out = withFollowUp(held, { at: thread.at, asked, title: thread.title, remembered: thread.turns || [] });
+      turns = out.turns;
+      return out.text;
+    });
+    const done = answering(ctx, { chat, askId, ref: thread.ref, question, plain, turns, asked, title: thread.title || '', at, choice, onProgress });
+    return { askId, name: thread.name || '', noteId: thread.noteId || null, done, agent: 'bart', projectId: null, workspaceId: null, ref: thread.ref, question: words };
+  }
+  /**
+   * The last answer of a conversation the bar started, asked again on another model (2026-12-11, Hudson: "It should also
+   * be able to escalate to a harder model, just like a Bart chat"): as Regenerate under an answer in a document, its
+   * answer leaves today's note, its question stays where it is and is asked again with `choice` ({ model, effort }), the
+   * turns before it given as before. → as ask's, { askId, noteId, done, question, … }.
+   */
+  async function regenerate({ thread, choice = null, onProgress = () => {} } = {}) {
+    if (!thread || !thread.ref || !thread.at) throw new Error('That conversation is gone. Ask again.');
+    const chat = bart();
+    if (!chat) throw new Error('Engelbart is still starting. Ask again in a moment.');
+    const ctx = await context(), at = new Date(thread.at);
+    let taken = null;
+    await changeDoc(null, thread.ref, (held) => { taken = withoutLastAnswer(held, thread.at); return taken ? taken.text : held; });
+    if (!taken) throw new Error('That answer is not in today\'s note any more, or is still coming.');
+    const askId = `capture-${newId()}`, question = taken.question, plain = withoutFlags(question);
+    const done = answering(ctx, { chat, askId, ref: thread.ref, question, plain, turns: taken.turns, asked: taken.asked, at, choice, onProgress });
+    return { askId, name: thread.name || '', noteId: thread.noteId || null, done, agent: 'bart', projectId: null, workspaceId: null, ref: thread.ref, question };
   }
   // Where an agent that works in a project works when it is asked from the bar: the project and the project in it that the
   // window used last shows, else the project edited last and the first in it.
@@ -468,12 +525,16 @@ function createCapture({ context, projects, library, search, changeDoc, addLink,
    * ⌘K: a picture of the whole window in front, for the bar to hold with what is being typed. `front`: describeFront's
    * (its `window`). Nothing is kept until the bar sends. → { name, mime, bytes }
    */
-  async function shot({ front } = {}) {
-    if (!shoot || !front || !front.window) throw new Error('There is no window in front to take a picture of.');
-    const bytes = await shoot(front.window);
+  // `target`: what to take (./shot.cjs shotTarget, for the display the bar is on); without one, the app in front's first window.
+  async function shot({ front, target = null } = {}) {
+    const take = target || shotTarget(front, null);
+    if (!shoot || !front || !take) throw new Error('There is no window in front to take a picture of.');
+    const bytes = await shoot(take.rect ? { rect: take.rect } : take.window);
     if (!Buffer.isBuffer(bytes) || !bytes.length) throw new Error('No picture came back. Allow Engelbart under Screen & System Audio Recording in System Settings, then press ⌘K again.');
     if (bytes.length > MAX_SHOT_BYTES) throw new Error('The picture is larger than 20 MB.');
-    return { name: bracketed(`Screenshot of ${front.title || front.app || 'a window'}`).slice(0, 120), mime: 'image/png', bytes };
+    // named for the window in front's own title when it is the app in front's window, else for its app, or the screen
+    const named = take.rect ? 'the screen' : take.window === front.window || take.own ? front.title || front.app || take.app : take.app || 'a window';
+    return { name: bracketed(`Screenshot of ${named || 'a window'}`).slice(0, 120), mime: 'image/png', bytes };
   }
 
   /**
@@ -557,7 +618,55 @@ function createCapture({ context, projects, library, search, changeDoc, addLink,
     return out;
   }
 
-  return { remember, ask, stopAsk, find, preview, open, openPlace, openToday, openLink, savePage, shot, link, tree };
+  /**
+   * What the bar's @ menu offers (2026-11-30, Hudson: "i should be able to @mention and use the same keybindings within
+   * the cmd cmd thing"): what the document's @ menu offers in today's note opened in Engelbart (screens/Workspace.jsx
+   * mentionItems), so a pick is a live mention there. Today's note opens in the project the window used last, else the
+   * one edited last (someProject); that project's own projects are listed (the ones worked in last first, state.json
+   * `recent`), and the whole library less the notes that project let go of (shared/project-holds.cjs letGo, which reads
+   * its notes' database: that project's alone). The page in front comes first when the library holds it (the document
+   * adds a page it does not hold when it is picked; from the bar ⌘S saves one). Its address is not told to the bar.
+   * → { library, workspaces: [{ id, name, above }], zotero, page: { title, input } | null, pageRow | null }
+   */
+  async function mentionData({ front = null } = {}) {
+    const ctx = await context(), projectId = await someProject(ctx);
+    let workspaces = [], gone = new Set();
+    if (projectId) {
+      try {
+        const loaded = await projects.loadProject(ctx, projectId), flat = [];
+        (function walk(nodes, above) { for (const node of nodes || []) { flat.push({ ...node, above }); walk(node.children, [...above, node.name]); } })(loaded.workspaces, []);
+        gone = letGo(flat, new Map((loaded.notes || []).map((note) => [note.id, note.workspaceId || null])));
+        const order = new Map();
+        (projects.readNav(ctx).recent || []).forEach((entry, i) => { if (entry.projectId === projectId && !order.has(entry.workspaceId)) order.set(entry.workspaceId, i); });
+        const rank = (workspace) => (order.has(workspace.id) ? order.get(workspace.id) : Infinity);
+        workspaces = flat.map((workspace, i) => ({ workspace, i })).sort((a, b) => rank(a.workspace) - rank(b.workspace) || a.i - b.i)
+          .map(({ workspace }) => ({ id: workspace.id, name: workspace.name, above: workspace.above }));
+      } catch (error) { log(`capture mentions: ${error && error.message}`); }
+    }
+    const rows = (await ctx.libraryDb.list()).filter((row) => !gone.has(row.id));
+    const slim = (row) => ({ id: row.id, name: row.name, type: row.type, tags: Array.isArray(row.tags) ? row.tags : [], url: row.url || null, path: row.path || null, folder_path: row.folder_path || null, summary: typeof row.summary === 'string' ? row.summary.slice(0, 2000) : '', last_edited: row.last_edited || null, created: row.created || null });
+    let pageRow = null;
+    if (front && front.kind === 'engelbart' && front.stage && front.stage.rowId) pageRow = rows.find((row) => row.id === front.stage.rowId) || null;
+    else if (front && front.url && (front.kind === 'page' || front.kind === 'pdf')) { try { pageRow = (await library.lookupItem(ctx, front.url)).row || null; } catch { pageRow = null; } }
+    if (pageRow && gone.has(pageRow.id)) pageRow = null;
+    const title = pageRow ? oneLine((front.stage && front.stage.title) || front.title || pageRow.name) : '';
+    let zoteroOn = false;
+    try { zoteroOn = !!(zotero && zotero.on()); } catch { zoteroOn = false; }
+    return { library: rows.map(slim), workspaces, zotero: zoteroOn, page: pageRow ? { title, input: '' } : null, pageRow: pageRow ? slim(pageRow) : null };
+  }
+  /** The search the @ menu's rows are ranked by (store/search.cjs), for what is typed after the @, as the document asks it. */
+  async function mentionSearch(query) {
+    const ctx = await context();
+    return search.searchLibrary(ctx, String(query || '').trim(), { projectId: await someProject(ctx) });
+  }
+  /** A level of a library folder, or of Zotero, opened in the @ menu (store/folder-files.cjs listFolder, zotero-list). */
+  async function listFolder(id, rel = '') {
+    if (id === 'zotero') return zotero && zotero.on() ? zotero.list(rel) : { error: 'Zotero is not connected' };
+    if (!folders) return { error: 'This folder could not be read' };
+    return folders.listFolder(await context(), id, rel);
+  }
+
+  return { remember, ask, followUp, regenerate, stopAsk, find, preview, open, openPlace, openToday, openLink, savePage, shot, link, tree, mentionData, mentionSearch, listFolder };
 }
 
 module.exports = { createCapture, describeFront, entryLines, appended, answered, shownAnswer, titleLine, fromLine, keywords, MAX_HITS, MAX_PICTURES, PICTURE_TYPES };

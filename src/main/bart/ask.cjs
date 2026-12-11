@@ -97,6 +97,8 @@ const { buildContext, conversationBlock } = require('./context.cjs');
 const { projectSource, imagePaths } = require('../context/expand-mentions.cjs');
 const { replyLines, answerText } = require('./reply.cjs');
 const { HANDOFF_SURE, NAMES, readHandoff, handoffRules, handedBlock, keepMessage, askWithHandoffs } = require('./handoff.cjs');
+// Chat setting a reminder with a REMIND line (./remind.cjs, 2026-12-11): told in its instructions, taken out in climb.
+const { reminderRules, takeReminders, fakeReminderLine } = require('./remind.cjs');
 const { checkCitations } = require('./cite.cjs');
 const { openedBy, keepPageTexts, inkFiles, readInkOf, MAX_TEXT_CHARS } = require('./source-text.cjs');
 const { toolCallsOf } = require('./runlog.cjs');
@@ -179,7 +181,7 @@ function loadSystemPrompt(dataRoot, agent = 'bart') {
   } catch { /* built-in */ }
   // Every agent ends with who the others are and how to pass a line on (./handoff.cjs, 2026-12-05); the Welcome's has none.
   const passing = handoffRules(agent);
-  return passing ? `${text}\n\n${passing}` : text;
+  return [text, passing, agent === 'bart' ? reminderRules() : ''].filter(Boolean).join('\n\n');
 }
 
 function levelBlock(steps, at, pinned) {
@@ -468,7 +470,7 @@ async function climb({ steps, pinned, first, turn, session: resumed = null, onPr
       return { text: pass.why ? `This is ${NAMES[pass.to]}'s to do: ${pass.why}` : `This is ${NAMES[pass.to]}'s to do.`, level, trail, session, ms: now() - started };
     }
     const wants = text.length < 500 ? text.match(ESCALATE_RE) : null;
-    if (!wants) return { text, level, trail, session, ms: now() - started };
+    if (!wants) return { text: takeReminders(text), level, trail, session, ms: now() - started };
     if (at < steps.length - 1) {
       trail.push({ ...level, why: wants[1].trim() });
       at += 1;
@@ -1241,7 +1243,7 @@ function createFakeBart({ readModels, delayMs = 1200, threads = createThreads(),
           first: message, session: held ? held.session : null,
           // What it was sent is what it reports: a resumed session gets the question alone (an @bart one, the Stage and
           // highlights as well), a new one gets everything.
-          turn: (input) => loggedTurn(log, logId, input, async ({ message: sent }) => ({ session: 'fake', text: fakePass(question, agent, sent) || (create ? await actCreate(fakeCreate(draft, question)) : await act(plan.welcome ? fakeWelcome(plan) : brainstorm ? fakeTopic(fakeThink(plan, sent), sent, question) : discover ? fakeDiscover(context, plan) : /hard/.test(question) && /step 1 of/.test(sent) ? 'ESCALATE: the question says it is hard' : `FAKE ANSWER to "${question}".\n\n## Seen\n- **${context.documents.length}** characters of documents\n- \`${steps.length}\` steps${prior.length ? `\n- ${/<conversation>/.test(sent) ? `a new session, given ${prior.length} earlier ${prior.length === 1 ? 'turn' : 'turns'}` : /<engelbart>/.test(sent) ? 'a new session, given no earlier turns' : 'the same session, given the question alone'}` : ''}${/code/.test(question) ? `\n\nThe same as JSON:\n\n\`\`\`json\n{\n  "fake": true,\n  "steps": ${steps.length},\n  "note": "# not a heading"\n}\n\`\`\`` : ''}${/\bcite\b/.test(question) ? fakeCitations(context) : ''}`)) })),
+          turn: (input) => loggedTurn(log, logId, input, async ({ message: sent }) => ({ session: 'fake', text: fakePass(question, agent, sent) || (create ? await actCreate(fakeCreate(draft, question)) : await act(plan.welcome ? fakeWelcome(plan) : brainstorm ? fakeTopic(fakeThink(plan, sent), sent, question) : discover ? fakeDiscover(context, plan) : /hard/.test(question) && /step 1 of/.test(sent) ? 'ESCALATE: the question says it is hard' : `FAKE ANSWER to "${question}".${fakeReminderLine(question)}\n\n## Seen\n- **${context.documents.length}** characters of documents\n- \`${steps.length}\` steps${prior.length ? `\n- ${/<conversation>/.test(sent) ? `a new session, given ${prior.length} earlier ${prior.length === 1 ? 'turn' : 'turns'}` : /<engelbart>/.test(sent) ? 'a new session, given no earlier turns' : 'the same session, given the question alone'}` : ''}${/code/.test(question) ? `\n\nThe same as JSON:\n\n\`\`\`json\n{\n  "fake": true,\n  "steps": ${steps.length},\n  "note": "# not a heading"\n}\n\`\`\`` : ''}${/\bcite\b/.test(question) ? fakeCitations(context) : ''}`)) })),
         });
         if (out.handoff) { log((runs) => { runs.finish(logId, { status: 'done', written: [`HANDOFF: ${out.handoff.to} ${out.handoff.sure} ${out.handoff.why}`], ms: Date.now() - startedAt }); runs.amend(logId, { handedTo: out.handoff.to }); }); return { handoff: out.handoff }; }
         const meta = { provider, level: out.level, trail: out.trail, ms: out.ms, pinned, ...(routed ? { routed } : {}), ...(handed ? { handed: { from: handed.from } } : {}) };

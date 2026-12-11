@@ -4,10 +4,11 @@
 // for the main process, which does what the page asked (src/main/capture/actions.cjs).
 //
 // "/ask" and "/remember" at the start say which it is outright ("i should be able to do /ask and /remember to make it
-// explicit"). Without one, a line that ends in "?" is shown as a question while it is typed (what the library has on
-// it, and the Ask Bart row, selected); "/remember" wins over the "?" and over ⌘↵. That is only how the bar reads it as
-// the keys go down, where no model can answer in time. What is sent with Enter alone and no "?" is read by the small
-// model the spec names (src/main/capture/classify.cjs, 2026-11-18), which says whether it is a question or a thing to keep.
+// explicit"). Without one, a line that asks outright (a word that asks, then "?": asksOutright, 2026-11-30) is shown as a
+// question while it is typed (what the library has on it, and the Ask Bart row, selected); "/remember" wins over it and
+// over ⌘↵. That is only how the bar reads it as the keys go down, where no model can answer in time. Anything else sent
+// with Enter alone, "?" or not, is read by the small model the spec names (src/main/capture/classify.cjs, 2026-11-18),
+// which says whether it is a question or a thing to keep.
 
 const CMD_RE = /^\s*\/(ask|remember)\b\s*/i;
 /** 'ask' or 'remember' when what was typed starts with the command, else ''. */
@@ -27,16 +28,29 @@ function agentOf(text) {
   const body = bodyOf(text), m = AGENT_RE.exec(body);
   return m ? { agent: AGENT_OF[m[1].toLowerCase()], rest: body.slice(m[0].length).trim() } : { agent: '', rest: body };
 }
-/** 'ask' or 'capture'. `forcedAsk`: ⌘↵ was pressed on it. An agent named is asked. */
+// A line that asks outright (2026-11-30, Hudson: "we need a less primitive way of questions than the literal presence of
+// a question mark"): it ends in "?" and opens with a word that asks ("what", "how", "is", "did", "can"…). Such a line is
+// asked at once, with no model, as every "?" line was before; any other line, "?" or not, is the reader's to say
+// (src/main/capture/classify.cjs). Measured on his November captures (prototype/PROTOTYPE.md on branch overnight-11-30/barreply, not in the product).
+const ASKS_RE = /^(?:what|what's|whats|why|how|how's|who|who's|whom|whose|when|where|which|is|isn't|are|aren't|was|were|do|does|did|don't|doesn't|didn't|can|can't|could|should|would|will|won't|have|has|had|am)\b/i;
+/** Whether what was typed asks outright: a word that asks at its start and "?" at its end. */
+const asksOutright = (text) => { const body = agentOf(text).rest; return /\?\s*$/.test(body) && ASKS_RE.test(body); };
+/** 'ask' or 'capture'. `forcedAsk`: ⌘↵ was pressed on it. An agent named is asked, and a line that asks outright; any
+ * other line, "?" at its end or not, is kept unless its reader says it is a question (main's kindOf). */
 function parseMode(text, forcedAsk = false) {
   const cmd = commandOf(text);
   if (cmd === 'remember' || !String(text || '').trim()) return 'capture';
-  return forcedAsk || cmd === 'ask' || /\?\s*$/.test(text) || !!agentOf(text).agent ? 'ask' : 'capture';
+  return forcedAsk || cmd === 'ask' || asksOutright(text) || !!agentOf(text).agent ? 'ask' : 'capture';
 }
 
 const LINK_RE = /\b((?:https?:\/\/)?(?:www\.)?[a-z0-9-]+(?:\.[a-z0-9-]+)*\.(?:com|org|net|io|ai|xyz|edu|dev|app|co|me|gov|us|uk|ca|de|fr|so|sh|page|blog)(?:\/[^\s]*)?)/i;
-/** The first web address in what was typed, as typed, or null. */
-const urlOf = (text) => { const m = LINK_RE.exec(String(text || '')); return m ? m[1] : null; };
+// A mention, as a document writes one and the bar's @ menu picks one (2026-11-30): `@[Name]`, then `(ws:…)`, `(lib:…)`,
+// `(zotero:…)` or `(made:…)` (src/renderer/model/doc.js). A page's is named by its title or its address's host and path.
+const MENTION_RE = /@\[([^\]\n]+)\](?:\((?:ws|lib|zotero|made):[^)\s]*\))?/g;
+/** What was typed with each mention as its name alone ("@[Paper](lib:1)" → "Paper"). */
+const mentionNames = (text) => String(text || '').replace(MENTION_RE, '$1');
+/** The first web address in what was typed, as typed, or null. A mention is no address, whatever its name looks like. */
+const urlOf = (text) => { const m = LINK_RE.exec(String(text || '').replace(MENTION_RE, ' ')); return m ? m[1] : null; };
 /** The same, with its scheme ('' for none). */
 const firstLink = (text) => { const url = urlOf(text); return !url ? '' : /^https?:\/\//i.test(url) ? url : `https://${url}`; };
 
@@ -110,4 +124,4 @@ function previewHtml(text, words = [], { link = null } = {}) {
 /** An answer's text as the bar shows it under a question: the same reading, nothing marked; `link(label, href)` draws its links. */
 const answerHtml = (text, { link = null } = {}) => previewHtml(text, [], { link });
 
-module.exports = { CMD_RE, commandOf, bodyOf, agentOf, AGENT_LABEL, parseMode, LINK_RE, urlOf, firstLink, esc, markWords, previewHtml, answerHtml };
+module.exports = { CMD_RE, commandOf, bodyOf, agentOf, AGENT_LABEL, ASKS_RE, asksOutright, parseMode, LINK_RE, MENTION_RE, mentionNames, urlOf, firstLink, esc, markWords, previewHtml, answerHtml };

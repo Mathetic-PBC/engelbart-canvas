@@ -70,6 +70,72 @@ test('the bar closes when the keyboard goes elsewhere (2026-11-28, as before 202
   }
 });
 
+test('while Bart answers, and until the finished answer has been looked at, a press elsewhere leaves the bar up (2026-12-01); looked at, the next press elsewhere closes it', async () => {
+  for (const headless of [false, true]) {
+    const { BrowserWindow, screen, made } = fakeElectron();
+    const closed = [];
+    const win = createCaptureWindow({ BrowserWindow, screen, preload: 'x', headless, onClosed: (why) => closed.push(why) });
+    await win.show({ front: {}, timing: {} });
+    const overlay = made[1];
+    // the page says an answer is coming: a press on another app leaves it up, without the keyboard
+    win.hold(true);
+    overlay.focusedNow = false; overlay.emit('blur');
+    assert.deepEqual([win.shown, closed, win.away, win.focused()], [true, [], true, false], `${headless ? 'hidden' : 'desktop'}: held up through a press elsewhere`);
+    overlay.emit('blur');
+    assert.deepEqual([win.shown, closed], [true, []], 'and through another');
+    // the answer finished and the pointer went over it: let go, and the bar takes the keyboard back
+    assert.equal(win.hold(false), true, 'given the keyboard back');
+    assert.deepEqual([win.away, win.focused(), win.shown], [false, true, true]);
+    // so the next press elsewhere closes it
+    overlay.focusedNow = false; overlay.emit('blur');
+    assert.deepEqual([win.shown, closed], [false, ['blur']]);
+    // let go while it still has the keyboard: nothing to give back; a press elsewhere then closes it
+    await win.show({ front: {}, timing: {} });
+    assert.equal(win.held, false, 'a new opening is not held');
+    win.hold(true);
+    assert.equal(win.hold(false), false);
+    overlay.focusedNow = false; overlay.emit('blur');
+    assert.deepEqual([win.shown, closed], [false, ['blur', 'blur']]);
+    // held, the × / Escape (the page asks) and ⌘⌘ while it has the keyboard close it as ever
+    await win.show({ front: {}, timing: {} });
+    win.hold(true);
+    win.hide('asked');
+    assert.deepEqual([win.shown, win.held, closed.at(-1)], [false, false, 'asked']);
+    // held and away, ⌘⌘ gives it the keyboard back (focused() false: index.cjs trigger refocuses rather than closing)
+    await win.show({ front: {}, timing: {} });
+    win.hold(true);
+    overlay.focusedNow = false; overlay.emit('blur');
+    assert.equal(win.focused(), false);
+    assert.equal(win.refocus(), true);
+    assert.deepEqual([win.focused(), win.away], [true, false]);
+    win.destroy();
+  }
+});
+
+test('Resume: the last conversation with Chat in the bar, while asking Chat was the last thing done there (2026-12-11)', () => {
+  const { createResume } = require('../src/main/capture/resume.cjs');
+  const resume = createResume();
+  assert.deepEqual([resume.available(), resume.snapshot()], [false, null], 'nothing asked yet');
+  // asked, still being answered: shown, the turn followed by its id
+  const held = { noteId: 'n1', name: '12-11-2026', turns: [], live: { id: 'sA', asked: 'what did @[Trails](lib:abc) say?', step: 'Sonnet · high', lines: ['so far'], activity: 'Reading' } };
+  resume.chat('sA', held);
+  assert.equal(resume.available(), true);
+  assert.deepEqual(resume.snapshot(), { thread: 'sA', noteId: 'n1', name: '12-11-2026', turns: [], live: { id: 'sA', asked: 'what did @Trails say?', lines: ['so far'], step: 'Sonnet · high', activity: 'Reading' } });
+  // answered, then a reply answered: every turn, as the bar drew it
+  held.live = null;
+  held.turns.push({ question: 'what did @[Trails](lib:abc) say?', answer: 'They link.', id: 'sA', body: ['They link [1].'], names: { 1: 'Trails' }, foot: 'Chat · Sonnet · high · 3 s', step: 'Sonnet · high' });
+  held.turns.push({ question: 'and why?', answer: 'Because.' });
+  const shown = resume.snapshot();
+  assert.deepEqual(shown.turns.map((t) => [t.id, t.asked, t.lines, t.foot]), [['sA', 'what did @Trails say?', ['They link [1].'], 'Chat · Sonnet · high · 3 s'], ['sA-1', 'and why?', ['Because.'], '']]);
+  assert.equal(shown.live, null);
+  // something else done in the bar: no Resume
+  resume.other();
+  assert.deepEqual([resume.available(), resume.snapshot()], [false, null]);
+  // a conversation whose only question failed: nothing to resume
+  resume.chat('sB', { turns: [], live: null });
+  assert.equal(resume.available(), false);
+});
+
 test('the bar is dragged by its page: both windows move by the pointer\'s travel from the press, for that opening', async () => {
   const { BrowserWindow, screen, made } = fakeElectron();
   // setPosition, and a parent that carries its child along when it moves (as macOS may): the overlay must still end where it goes

@@ -26,9 +26,21 @@ contextBridge.exposeInMainWorld('captureAPI', Object.freeze({
   tree: invoke('tree'),
   find: invoke('find'),
   preview: invoke('preview'),
+  // the @ menu: what it offers, the search its rows are ranked by, a folder's level
+  mentions: invoke('mentions'),
+  mentionSearch: invoke('mention-search'),
+  listFolder: invoke('list-folder'),
   link: invoke('link'),
   send: invoke('send'),
   stopAsk: invoke('stop-ask'),
+  // the bar's last Chat conversation, drawn again (the Resume pill), and whether a press elsewhere may close the bar
+  resume: invoke('resume'),
+  // the last answer of the bar's conversation with Chat, asked again on the model picked: { id, thread, choice }
+  regenerate: invoke('regenerate'),
+  // a reminder's time picked in the time pill ({ text, at }), and taken back (its id)
+  remind: invoke('remind'),
+  unremind: invoke('unremind'),
+  hold: (on) => ipcRenderer.send('capture:hold', on === true),
   onAnswer: (callback) => subscribe('capture:answer', callback),
   open: invoke('open'),
   openPlace: invoke('open-place'),

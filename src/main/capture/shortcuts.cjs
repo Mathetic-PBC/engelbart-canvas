@@ -31,8 +31,11 @@ function writeStored(file, binds) {
  * `file`: shortcuts.json. `globalShortcut`: Electron's. `keys`: the helper (./keys.cjs), or null. `onCapture(front)`:
  * quick capture's shortcut was pressed (`front` given when the helper saw it). `changed(state)`: told after every change.
  */
-function createShortcuts({ file, globalShortcut, keys = null, onCapture, changed = () => {}, enabled = true }) {
-  let binds = withDefaults(readStored(file));
+function createShortcuts({ file, globalShortcut, keys = null, onCapture, changed = () => {}, enabled = true, captureDefault = null }) {
+  // `captureDefault`: quick capture's shortcut where the file sets none, in place of ⌘ twice (a window on a copy of the
+  // data, scripts/dev-copy.sh, beside the real app: both would open their bar on the same ⌘⌘, 2026-11-30).
+  const stored = readStored(file);
+  let binds = withDefaults(captureDefault && !stored.capture ? { ...stored, capture: captureDefault } : stored);
   let registered = null; // the accelerator held now
   let capture = { ok: false, why: 'off' };
 
