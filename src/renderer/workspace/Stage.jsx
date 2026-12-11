@@ -11,6 +11,7 @@ import { KindGlyph, SEARCH, FOLDER, Expand, Collapse } from '../ui/Icons.jsx';
 import { kindOf, stripScheme, copiedAddress, OPEN_IN_BROWSER } from '../model/address.js';
 import { CLOSED_MAX, closedEntry, SAVE_LABEL, TAB_ICON_SIDE_W, tabLook, tabWidth, WAKE_RETRY_MS, addressKey, afterClose, landTab, landingFinds, linkPlan, looksLikePlace, onStage, placeTab, previewName, previewWait, restoreTabs, keepsCopy, opensAtAddress, copyRowAt, stageRows, stageSnapshot, tabKey, tabPlace, parseTable, withPassage, withFoundSections, tabSource, sourceKey, sameSource } from '../model/stage.js';
 import { markdownBlocks, inlineRuns } from '../model/markdown.js';
+import { ZOOMS, fileZoomKey, pinchZooms, pinchZoom, zoomAfter, anchoredScroll, fileZooms } from '../model/file-zoom.js';
 import PaperView from '../pdf/PaperView.jsx';
 import { withAsk } from '../pdf/canvas.js';
 import { ComposeIcon } from '../ui/SidebarIcons.jsx';
@@ -480,6 +481,23 @@ const Stage = React.forwardRef(function Stage({ projectId, visible, full, onFull
   const activeIndex = tabs.indexOf(tab);
   const pdf = tab.pdf || null; // { url, input, name, under, seq, loading, bytes, error, marks (undefined until read), rowId }
   const view = !pdf && tab.file && VIEWS.has(tab.file.kind) ? tab.file : null; // a file drawn here
+  // A Markdown, text or table file's zoom (2026-11-30, Hudson: "allow me to zoom in on md files as well"): ⌘+ ⌘− ⌘0 while
+  // the Stage has the keyboard and a pinch over the file, as a web page on the Stage zooms (main's views.cjs), by the same
+  // steps; kept by the file's path while the app runs (model/file-zoom.js), as Chromium keeps a site's.
+  const zoomable = view && ZOOMS.has(view.kind) ? view : null;
+  const [, setZoomDrawn] = React.useState(0);
+  const zoomed = () => setZoomDrawn((n) => n + 1);
+  const fileZoom = zoomable ? fileZooms.get(zoomable.path) : 1;
+  const zoomScroll = React.useRef(null); // { path, top }: where the pane scrolls once the file is drawn at its new zoom
+  const zoomFile = (to, at) => {
+    const host = viewRef.current;
+    if (!zoomable) return;
+    const from = fileZooms.get(zoomable.path);
+    if (Math.abs(to - from) < 0.001) return;
+    zoomScroll.current = host ? { path: zoomable.path, top: anchoredScroll(host.scrollTop, at == null ? host.clientHeight / 2 : at, from, to) } : null;
+    fileZooms.set(zoomable.path, to);
+    zoomed();
+  };
   const k = kindOf(tab.url); // under a pdf: the page that led to it
   const page = !pdf && !view && (isPage(k) || !!tab.opened);
   const blank = !pdf && !view && !page && k.kind === 'blank' && !tab.restore; // (a tab given back shows nothing while it opens)
@@ -659,6 +677,21 @@ const Stage = React.forwardRef(function Stage({ projectId, visible, full, onFull
       // the website not switched on (its folder not chosen, or one that cannot take readings): why, said
       if (key === 'site' && on && status && !status.site && status.error && onError) onError(new Error(status.error));
     }, (error) => { if (onError) onError(error); });
+  };
+  // The ad blocker (2026-11-30, main/browser/adblock.cjs): a web page's menu has its switch, the same one Settings ›
+  // Stage has; a switch in either (or another window) is heard here.
+  const [adblockOn, setAdblockOn] = React.useState(null); // null until main says, or an app without it
+  React.useEffect(() => {
+    if (typeof api.adblock !== 'function') return undefined;
+    let live = true;
+    api.adblock().then((value) => { if (live) setAdblockOn(!(value && value.on === false)); }).catch(() => {});
+    const off = typeof api.onAdblock === 'function' ? api.onAdblock((value) => { if (live && value) setAdblockOn(value.on !== false); }) : () => {};
+    return () => { live = false; off(); };
+  }, []);
+  const setAdblock = (on) => {
+    if (typeof api.setAdblock !== 'function') return;
+    setAdblockOn(on);
+    Promise.resolve(api.setAdblock(on)).then((value) => { if (value) setAdblockOn(value.on !== false); }, (error) => { setAdblockOn(!on); if (onError) onError(error); });
   };
   const pdfRow = pdf && pdf.rowId ? (library || []).find((r) => r && r.id === pdf.rowId) || null : null;
   const pdfAddress = pdf ? (pdfRow ? pdfRow.url || '' : pdf.url || '') : '';
@@ -975,7 +1008,10 @@ const Stage = React.forwardRef(function Stage({ projectId, visible, full, onFull
   }, []);
   // A box's card (MATH-70 build 2): its asks and Stops, through what the workspace gave; what runs goes back to main.
   const boxHandlers = React.useRef(null);
-  boxHandlers.current = { onAsk, onStopAsk, onDismissAsk, pendingAsks, onContinueAsk, onOpenItem, library };
+  // A link in a note's answer, in a pdf's popup or a web page's (main's card): a citation of a project's document or a note
+  // goes beside the document (Workspace openCited), anything else to a tab of its own here, the page with its notes kept.
+  const openAnswerLink = (href) => { if (!(onOpenCited && onOpenCited(href))) openInput(href, { newTab: true }); };
+  boxHandlers.current = { onAsk, onStopAsk, onDismissAsk, pendingAsks, onContinueAsk, onOpenItem, library, openAnswerLink };
   // Where Continue goes, for a web note's popup to say (main's browser views; a pdf's popup takes the prop).
   React.useEffect(() => { if (typeof api.browserContinueIn === 'function') api.browserContinueIn(continueIn === 'note' ? 'note' : 'project').catch(() => {}); }, [continueIn]);
   React.useEffect(() => {
@@ -1000,7 +1036,9 @@ const Stage = React.forwardRef(function Stage({ projectId, visible, full, onFull
       const h = boxHandlers.current, row = (h.library || []).find((r) => r && r.id === id);
       if (row && h.onOpenItem) h.onOpenItem(row);
     }) : () => {};
-    return () => { offAsk(); offStop(); offContinue(); offItem(); };
+    // a link or citation clicked in an answer in a page note's popup or a box's card (main's browser/views.cjs `browser:card-link`)
+    const offLink = api.onBrowserCardLink ? api.onBrowserCardLink(({ url }) => { if (typeof url === 'string' && url) boxHandlers.current.openAnswerLink(url); }) : () => {};
+    return () => { offAsk(); offStop(); offContinue(); offItem(); offLink(); };
   }, []);
   const boxAsks = React.useMemo(() => (pendingAsks || []).filter((p) => p && p.source === 'web' && p.askId && p.markId), [pendingAsks]);
   React.useEffect(() => { if (api.browserBoxAsks) quiet(api.browserBoxAsks(boxAsks)); }, [boxAsks]);
@@ -1157,21 +1195,37 @@ const Stage = React.forwardRef(function Stage({ projectId, visible, full, onFull
     return () => { observer.disconnect(); clearTimeout(timer); };
   }, [visible, page, tab.id]);
 
+  // Where the page goes, in the window: the placeholder, short of the window's right and bottom edges, where the resize
+  // strips are (WindowEdges.jsx). null when there is no place for it.
+  const slotRect = () => {
+    const slot = slotRef.current;
+    if (!slot) return null;
+    const r = slot.getBoundingClientRect();
+    if (r.width < 1 || r.height < 1) return null;
+    return { x: r.left, y: r.top, width: Math.min(r.width, window.innerWidth - WINDOW_EDGE - r.left), height: Math.min(r.height, window.innerHeight - WINDOW_EDGE - r.top) };
+  };
+  // Something over the page (a chat window left over the Stage, a menu): the page gives way to a picture of itself.
+  const under = visible && page && !failed && !wait && occluded;
+  const frontUrl = (web && web.url) || tab.url;
+  const snapUrl = React.useRef(''); // the page the picture shown is of
   // The view follows the placeholder; one page shows at a time, and none when there is no place for it.
   React.useLayoutEffect(() => {
     let cancelled = false;
     if (!showing) {
-      quiet(api.browserHide({ snapshot: visible && page && !failed && !wait && occluded }).then((picture) => { if (!cancelled) setSnapshot(picture || null); }));
+      const url = frontUrl;
+      quiet(api.browserHide(under ? { snapshot: true, tab: tab.id, rect: slotRect() } : { snapshot: false }).then((picture) => {
+        if (cancelled) return;
+        setSnapshot(picture || null);
+        snapUrl.current = picture ? url : '';
+      }));
       return () => { cancelled = true; };
     }
-    const slot = slotRef.current;
     const place = () => {
-      const r = slot.getBoundingClientRect();
-      if (r.width < 1 || r.height < 1) { quiet(api.browserHide()); return; }
-      // The page stops short of the window's right and bottom edges, where the resize strips are (WindowEdges.jsx).
-      const width = Math.min(r.width, window.innerWidth - WINDOW_EDGE - r.left), height = Math.min(r.height, window.innerHeight - WINDOW_EDGE - r.top);
-      quiet(api.browserShow(tab.id, { x: r.left, y: r.top, width, height }).then(() => { if (!cancelled) setSnapshot(null); }));
+      const at = slotRect();
+      if (!at) { quiet(api.browserHide()); return; }
+      quiet(api.browserShow(tab.id, at).then(() => { if (!cancelled) setSnapshot(null); }));
     };
+    const slot = slotRef.current;
     const observer = new ResizeObserver(place);
     observer.observe(slot);
     if (slot.parentElement) observer.observe(slot.parentElement);
@@ -1179,6 +1233,24 @@ const Stage = React.forwardRef(function Stage({ projectId, visible, full, onFull
     place();
     return () => { cancelled = true; observer.disconnect(); window.removeEventListener('resize', place); };
   }, [showing, visible, page, !!failed, occluded, tab.id, finding, full]);
+
+  // A page that arrives while something lies over the Stage (2026-11-30, Hudson: "Sometimes websites don't load in the
+  // browser and I have to reload the window"): a tab opened, brought forward or gone to another page under a chat
+  // window was never shown, so the Stage had no picture of it and showed nothing, or kept the picture of the page before
+  // (the address saying one page, the picture another), until the window was reloaded and the chat window with it. Once
+  // the page in front has stopped loading, main pictures it where it stands hidden (views.cjs hide's `tab`); a picture
+  // of another page is never left standing for it.
+  const settled = !!web && !web.loading;
+  React.useEffect(() => {
+    if (!under || !settled) return undefined;
+    let cancelled = false;
+    const url = frontUrl;
+    quiet(api.browserHide({ snapshot: true, tab: tab.id, rect: slotRect() }).then((picture) => {
+      if (cancelled) return;
+      if (picture) { setSnapshot(picture); snapUrl.current = url; } else if (snapUrl.current && snapUrl.current !== url) { setSnapshot(null); snapUrl.current = ''; }
+    }));
+    return () => { cancelled = true; };
+  }, [under, settled, frontUrl, tab.id]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // A local server that is not up yet: keep knocking while its tab is in front.
   React.useEffect(() => {
@@ -1397,6 +1469,9 @@ const Stage = React.forwardRef(function Stage({ projectId, visible, full, onFull
   const docHas = () => !!(toDoc.current && toDoc.current());
   keys.current = {
     tabId: tab.id,
+    zoomKind: zoomable ? zoomable.kind : null,
+    zoom: (command) => { if (zoomable) zoomFile(zoomAfter(fileZooms.get(zoomable.path), command)); },
+    pinch: (by, at) => { if (zoomable && by) zoomFile(pinchZoom(fileZooms.get(zoomable.path), by), at); },
     finding,
     findText,
     openInput,
@@ -1419,6 +1494,10 @@ const Stage = React.forwardRef(function Stage({ projectId, visible, full, onFull
       const key = event.key.toLowerCase();
       const inside = rootRef.current && event.target && rootRef.current.contains(event.target);
       const take = () => { event.preventDefault(); event.stopPropagation(); };
+      // ⌘+ ⌘− ⌘0 on a Markdown, text or table file in front, while the Stage has the keyboard (a web page takes them in
+      // main only while it has it): with the middle canvas clicked last they stay its own.
+      const zoom = fileZoomKey(event, { stageKeys: visible && !docHas(), terminal: inTerminal(event.target), kind: keys.current.zoomKind });
+      if (zoom) { take(); keys.current.zoom(zoom); return; }
       if (key === 't' && event.shiftKey) {
         if (inTerminal(event.target) || docHas() || !visible) return;
         take();
@@ -1439,6 +1518,27 @@ const Stage = React.forwardRef(function Stage({ projectId, visible, full, onFull
     window.addEventListener('keydown', onKey, true);
     return () => window.removeEventListener('keydown', onKey, true);
   }, [visible]);
+
+  // The file drawn at its new zoom: the point it was zoomed about (the pointer, or the pane's middle) stays near where it was.
+  React.useLayoutEffect(() => {
+    const want = zoomScroll.current, host = viewRef.current;
+    zoomScroll.current = null;
+    if (want && host && zoomable && want.path === zoomable.path) host.scrollTop = want.top;
+  }, [fileZoom, zoomable && zoomable.path]); // eslint-disable-line react-hooks/exhaustive-deps
+  // A pinch over the file (a ⌃ wheel, as it reaches a web page) zooms it instead of scrolling. A native listener: React's
+  // wheel listener is passive and cannot keep the pane from scrolling.
+  React.useEffect(() => {
+    const host = viewRef.current;
+    if (!host || !zoomable || typeof host.addEventListener !== 'function') return undefined;
+    const onWheel = (event) => {
+      if (!pinchZooms(event)) return;
+      event.preventDefault();
+      const k = keys.current;
+      if (k && k.pinch) k.pinch(event.deltaY, event.clientY - host.getBoundingClientRect().top);
+    };
+    host.addEventListener('wheel', onWheel, { passive: false });
+    return () => host.removeEventListener('wheel', onWheel);
+  }, [zoomable && zoomable.kind, zoomable && zoomable.path, tab.id]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // A link in a markdown file opens here too.
   const onViewClick = (event) => {
@@ -1715,7 +1815,7 @@ const Stage = React.forwardRef(function Stage({ projectId, visible, full, onFull
           <button type="button" className="hov-wash" data-stage-box={boxing === tab.id ? 'on' : 'off'} aria-pressed={boxing === tab.id} onClick={() => quiet(api.browserBox(tab.id))} aria-label="Box part of the page" title="Box part of the page (or hold ⌥ and drag)" style={{ ...ICON_BUTTON, display: 'flex', alignItems: 'center', justifyContent: 'center', background: boxing === tab.id ? '#f2f2f2' : 'transparent', color: boxing === tab.id ? '#0070f3' : '#4d4d4d' }}><BoxGlyph /></button>
         )}
         {annotMenu && source && !typing && (
-          <AnnotationMenu at={annotMenu} anchor={slidersRef} settings={annot} sections={sectionsHere ? sectionsHere.length : 0} onStyle={pickStyle} onSections={showSections} curius={null /* its own switch for the page went (2026-11-22, Hudson: "Get rid of the top one because it's redundant"): Write and Read are the switches */} onCurius={setCurius} curiusOptions={curiusOn ? { write: curiusNow.write !== false, read: curiusNow.read !== false, site: curiusNow.site === true, siteable: !!curiusNow.siteable } : null} onCuriusOption={setCuriusOption} onClose={closeAnnotMenu} />
+          <AnnotationMenu at={annotMenu} anchor={slidersRef} settings={annot} sections={sectionsHere ? sectionsHere.length : 0} onStyle={pickStyle} onSections={showSections} curius={null /* its own switch for the page went (2026-11-22, Hudson: "Get rid of the top one because it's redundant"): Write and Read are the switches */} onCurius={setCurius} curiusOptions={curiusOn ? { write: curiusNow.write !== false, read: curiusNow.read !== false, site: curiusNow.site === true, siteable: !!curiusNow.siteable } : null} onCuriusOption={setCuriusOption} adblock={!pdf && web ? adblockOn : null} onAdblock={setAdblock} onClose={closeAnnotMenu} />
         )}
         {saving && saveState === 'none' && <SaveCard key={pageInput} title={pageTitle || stripScheme(pageInput)} onSave={save.onSave} onClose={() => setSaving(false)} cardRef={saveCard} />}
         {/* A note on what is in front (2026-11-15, where the ⋮ menu was): named after it, its first line the item's
@@ -1781,7 +1881,7 @@ const Stage = React.forwardRef(function Stage({ projectId, visible, full, onFull
               continueIn={continueIn}
               onCopyText={onCopyText}
               // a citation of the person's own workspace or note opens beside the document (Workspace openIfCited)
-              onOpenLink={(href) => { if (!(onOpenCited && onOpenCited(href))) openInput(href, { newTab: true }); }}
+              onOpenLink={openAnswerLink}
               onMarksChange={(marks) => {
                 const { seq, url, rowId } = pdf, where = pdfWhere(pdf);
                 // Every other tab holding this pdf takes the ink as it is now: brought forward, it must not save what it read before.
@@ -1798,9 +1898,15 @@ const Stage = React.forwardRef(function Stage({ projectId, visible, full, onFull
         )}
         {view && (
           <div ref={viewRef} onClick={onViewClick} data-stage-view={view.kind} style={{ flex: 1, minHeight: 0, overflow: 'auto', background: view.kind === 'md' || view.kind === 'text' ? '#fff' : '#fafafa' }}>
-            {view.kind === 'md' && <MarkdownView text={view.text} />}
-            {view.kind === 'table' && <TableView text={view.text} delimiter={view.delimiter} truncated={view.truncated} />}
-            {view.kind === 'text' && <pre style={{ margin: 0, padding: '14px 16px', font: '12.5px/1.7 var(--font-mono)', color: '#171717', whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{view.text}</pre>}
+            {zoomable && (
+              // A Markdown, text or table file at its zoom (model/file-zoom.js): CSS zoom, so the text reflows to the pane as a
+              // web page's does at its zoom.
+              <div data-stage-zoom={fileZoom} style={{ zoom: fileZoom }}>
+                {view.kind === 'md' && <MarkdownView text={view.text} />}
+                {view.kind === 'table' && <TableView text={view.text} delimiter={view.delimiter} truncated={view.truncated} />}
+                {view.kind === 'text' && <pre style={{ margin: 0, padding: '14px 16px', font: '12.5px/1.7 var(--font-mono)', color: '#171717', whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{view.text}</pre>}
+              </div>
+            )}
             {view.kind === 'image' && <ImageView file={view} />}
             {view.kind === 'folder' && <Plain title={view.name} detail={view.path} />}
             {view.kind === 'unsupported' && <Plain title={view.name} detail={view.path} />}

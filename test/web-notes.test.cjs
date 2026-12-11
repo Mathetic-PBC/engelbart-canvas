@@ -507,6 +507,50 @@ test('a click on an answer\'s line: the popup, centred over the page, with the w
   assert.equal(card.visible, false);
 });
 
+test('a link or citation clicked in the popup\'s answer goes to the window\'s Stage, as a pdf popup\'s does; nothing but an address goes (Hudson, 2026-11-29: "the hyperlkinks when i open up abrt whn annotating a document dont work")', async () => {
+  const { handle, say, cardView, fromCard, onCard, saved, told } = setup();
+  await handle(PAGE.CHANNELS.keep, { quote: QUOTE, note: '@bart what is it' });
+  saved[0][1].asks = [{ id: 'k1', question: 'what is it', answer: 'A [system](https://example.com/s#find=A%20system&cite=source).' }];
+  say(PAGE.CHANNELS.open, { id: 'h-1', askId: 'k1' });
+  cardView().webContents.emit('did-finish-load');
+  await settle();
+  const open = onCard('openLink');
+  assert.equal(typeof open, 'function', 'the popup has a way to open a link');
+  const links = () => told.filter(([c]) => c === 'browser:card-link').map(([, v]) => v);
+  open(fromCard(), 'https://example.com/s#find=A%20system&cite=source');
+  open(fromCard(), 'http://127.0.0.1:8080/plain.html');
+  open(fromCard(), '/Users/someone/project/workspace.md#find=we%20said&cite=you');
+  open(fromCard(), 'file:///Users/someone/page.html');
+  assert.deepEqual(links(), [
+    { tab: 'a', url: 'https://example.com/s#find=A%20system&cite=source' },
+    { tab: 'a', url: 'http://127.0.0.1:8080/plain.html' },
+    { tab: 'a', url: '/Users/someone/project/workspace.md#find=we%20said&cite=you' },
+    { tab: 'a', url: 'file:///Users/someone/page.html' },
+  ]);
+  // what is not an address, or not from the popup's own page, goes nowhere
+  for (const bad of ['javascript:alert(1)', '//evil.test/x', 'engelbart://app/index.html', 'data:text/html,x', '', 'relative/path', `https://x.test/${'a'.repeat(9000)}`, 'https://x.test/\nb', 42, null]) open(fromCard(), bad);
+  open({ sender: { id: -1 }, senderFrame: null }, 'https://example.com/other');
+  assert.equal(links().length, 4);
+  // with no popup up there is nothing to open from
+  onCard('close')(fromCard());
+  open(fromCard(), 'https://example.com/late');
+  assert.equal(links().length, 4);
+});
+
+test('the popup\'s page sends a clicked link to main and never follows it itself; the window\'s Stage opens it as a pdf popup\'s link', () => {
+  const preload = fs.readFileSync(path.join(__dirname, '../src/main/browser/box-card-preload.cjs'), 'utf8');
+  assert.match(preload, /openLink: \(href\) => ipcRenderer\.send\(CHANNELS\.openLink, String\(href\)\)/);
+  assert.equal(CARD.CHANNELS.openLink, 'box-card:open-link');
+  const card = fs.readFileSync(path.join(__dirname, '../src/renderer/box-card/BoxCard.jsx'), 'utf8');
+  assert.match(card, /api\.openLink\(link\.getAttribute\('href'\)\)/, 'a link in an answer is handed to main');
+  assert.doesNotMatch(card, /onClick=\{noFollow\}/, 'no answer swallows its links any more');
+  const app = fs.readFileSync(path.join(__dirname, '../src/preload.cjs'), 'utf8');
+  assert.match(app, /onBrowserCardLink: \(callback\) => subscribe\('browser:card-link', callback\)/);
+  const stage = fs.readFileSync(path.join(__dirname, '../src/renderer/workspace/Stage.jsx'), 'utf8');
+  assert.match(stage, /api\.onBrowserCardLink\(/);
+  assert.match(stage, /const openAnswerLink = \(href\) => \{ if \(!\(onOpenCited && onOpenCited\(href\)\)\) openInput\(href, \{ newTab: true \}\); \};/, 'one way for both popups');
+});
+
 test('a guide\'s sections: given to the page, again when it navigates within its document or reloads; another document has none', () => {
   const { views, page, sentOn } = setup();
   const list = [{ label: 'Early life', find: 'Engelbart was born', to: 'Career' }, { label: 'Career', find: 'He joined' }];

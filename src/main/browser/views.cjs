@@ -103,7 +103,10 @@ const DEV_PARTITION = 'persist:browser-dev';
 /** The Stage's partition for this copy: `packaged` is app.isPackaged. */
 const stagePartition = (packaged) => (packaged ? PARTITION : DEV_PARTITION);
 const ERR_ABORTED = -3;
+const ERR_GONE = -1000; // not Chromium's: the page's process went twice running (render-process-gone)
+const GONE_AGAIN_MS = 15000;
 const SNAPSHOT_TIMEOUT_MS = 250;
+const HIDDEN_SNAPSHOT_TIMEOUT_MS = 1000; // a hidden page draws a frame for the picture first
 const ALLOWED_PERMISSIONS = new Set(['clipboard-sanitized-write']);
 const WEB_PREFERENCES = Object.freeze({ partition: PARTITION, nodeIntegration: false, contextIsolation: true, sandbox: true, webSecurity: true });
 const LOGIN_TIMEOUT_MS = 5 * 60 * 1000;
@@ -212,6 +215,15 @@ const CARD_MIN_H = 64; // its height until it says how tall it is
 // than the page; its answers scroll inside past that.
 const THREAD_W = 560;
 const THREAD_VIEW_W = THREAD_W + 2 * SEL.CARD_SHADE.side;
+/**
+ * A link clicked in a card's answer (box-card-preload openLink) as the Stage may be asked to open it: a web address, a
+ * file:// address, or an absolute path (a citation of a project's document or a note is its file, #find=…&cite=…), at
+ * most 8192 characters with no control character; anything else (javascript:, data:, the app's own pages) → null.
+ */
+function cardLink(href) {
+  if (typeof href !== 'string' || !href || href.length > 8192 || /[\u0000-\u001f\u007f]/.test(href)) return null;
+  return /^(https?:\/\/|file:\/\/)/i.test(href) || (href.startsWith('/') && !href.startsWith('//')) ? href : null;
+}
 const THREAD_MIN_H = 160;
 const THREAD_SETTLE_MS = 400; // the popup's own opening can blur it once: a blur this soon after does not close it
 /** What a note asks Bart: the words after a leading @bart, or null for a note that asks nothing (pdf/canvas.js noteQuestion). */
@@ -571,7 +583,7 @@ function decide(shared, member, contents, permission, details) {
   return shared.decided.get(key);
 }
 
-function joinSession(browsing, member) {
+function joinSession(browsing, member, adblock = null) {
   let shared = sessions.get(browsing);
   if (!shared) {
     shared = { members: new Set(), decided: new Map() };
@@ -603,23 +615,18 @@ function joinSession(browsing, member) {
     // Every page in the session has the highlights' preload (MATH-54 build 2): a tab adopt() built around a webContents
     // Chromium made gets it as well, which a preload in a view's webPreferences would not reach.
     if (typeof browsing.registerPreloadScript === 'function') browsing.registerPreloadScript({ type: 'frame', id: PAGE_PRELOAD_ID, filePath: PAGE_PRELOAD });
+    // The ad blocker (2026-11-30, ./adblock.cjs) takes the session's onBeforeRequest, for requests a Stage page makes.
+    if (adblock) adblock.attach(browsing, { owns: (contents) => !!ownerOf(contents) });
   }
   shared.members.add(member);
   return shared;
 }
 
-// A page's zoom (2026-11-11): the steps ⌘+ and ⌘− move through, as Chrome's, and a pinch's continuous change, between
-// a quarter and five times.
-const ZOOM_STEPS = Object.freeze([0.25, 0.33, 0.5, 0.67, 0.75, 0.8, 0.9, 1, 1.1, 1.25, 1.5, 1.75, 2, 2.5, 3, 4, 5]);
-/** The zoom after `now`: `step` +1 / −1 to the next step up or down; `by` a pinch's wheel distance (negative zooms in). */
-function nextZoom(now, { step = 0, by = 0 } = {}) {
-  const lo = ZOOM_STEPS[0], hi = ZOOM_STEPS[ZOOM_STEPS.length - 1], at = Math.max(lo, Math.min(hi, Number(now) || 1));
-  if (step > 0) return ZOOM_STEPS.find((z) => z > at + 0.005) || hi;
-  if (step < 0) return [...ZOOM_STEPS].reverse().find((z) => z < at - 0.005) || lo;
-  return Math.round(Math.max(lo, Math.min(hi, at * Math.exp(-(Number(by) || 0) * 0.01))) * 1000) / 1000;
-}
+// A page's zoom (2026-11-11): the steps ⌘+ and ⌘− move through and a pinch's change, shared with a Markdown file drawn on
+// the Stage (2026-11-30; shared/page-zoom.cjs).
+const { ZOOM_STEPS, nextZoom, zoomCommand } = require('../../shared/page-zoom.cjs');
 
-function createBrowserViews({ electron, getWindow, send, appName, fileRoot, onLayerChange = () => {}, pdfDir = path.join(os.tmpdir(), 'engelbart-pdf'), partition = PARTITION, pageMarks = null, pageTheirs = null, saveLink = null, pageText = null, mention = null, newId = randomUUID, nextShortcut = () => null }) {
+function createBrowserViews({ electron, getWindow, send, appName, fileRoot, onLayerChange = () => {}, pdfDir = path.join(os.tmpdir(), 'engelbart-pdf'), partition = PARTITION, pageMarks = null, pageTheirs = null, saveLink = null, pageText = null, mention = null, newId = randomUUID, nextShortcut = () => null, adblock = null }) {
   const { WebContentsView, session, Menu, clipboard, dialog, shell, screen = null } = electron;
   const entries = new Map(); // tab id -> { view, error, requested, pending, seq, found }
   const popups = new Set(); // child windows opened by pages
@@ -659,7 +666,7 @@ function createBrowserViews({ electron, getWindow, send, appName, fileRoot, onLa
   function configureSession() {
     if (configured) return;
     configured = true;
-    shared = joinSession(session.fromPartition(partition), member);
+    shared = joinSession(session.fromPartition(partition), member, adblock);
   }
 
   /** GitHub's sign-in cookies in the Stage's session, gone (endedGithubSession): the next GitHub page is asked for signed out. */
@@ -1309,6 +1316,13 @@ function createBrowserViews({ electron, getWindow, send, appName, fileRoot, onLa
       contents.ipc.on(CARD.CHANNELS.continue, (event, askId) => { if (fromCard(event) && typeof askId === 'string' && askId.length <= 64) void continueAsk(askId); });
       contents.ipc.on(CARD.CHANNELS.deleteAsk, (event, askId) => { if (fromCard(event) && typeof askId === 'string' && askId.length <= 64) void deleteAsk(askId); });
       contents.ipc.on(CARD.CHANNELS.close, (event) => { if (fromCard(event) && card.mode === 'thread') closeThread(true); });
+      // a link or a citation clicked in an answer (2026-11-30, Hudson: "the hyperlkinks when i open up abrt whn annotating a
+      // document dont work"): the card's page never follows one, so it is handed to the window's renderer, whose Stage
+      // opens it in a tab of its own as a link in a pdf note's popup opens (Stage.jsx openAnswerLink)
+      contents.ipc.on(CARD.CHANNELS.openLink, (event, href) => {
+        const url = cardLink(href);
+        if (fromCard(event) && url && card.tab) send('browser:card-link', { tab: card.tab, url });
+      });
       contents.ipc.on(CARD.CHANNELS.size, (event, value) => {
         const height = value && typeof value === 'object' ? Number(value.height) : NaN;
         const width = value && typeof value === 'object' ? Number(value.width) : NaN;
@@ -1538,7 +1552,7 @@ function createBrowserViews({ electron, getWindow, send, appName, fileRoot, onLa
     const contents = entry.view.webContents;
     if (contents.isDestroyed()) return false;
     entry.sections = clean.length ? { url: contents.getURL(), list: clean } : null;
-    contents.send(PAGE.CHANNELS.sections, clean);
+    try { contents.send(PAGE.CHANNELS.sections, clean); } catch { return false; } // a page whose process went: kept, and given again when it loads
     return true;
   }
 
@@ -1833,6 +1847,7 @@ function createBrowserViews({ electron, getWindow, send, appName, fileRoot, onLa
     popups.add(popup);
     const contents = popup.webContents;
     protect(contents, from);
+    if (adblock) adblock.page(contents);
     contents.setWindowOpenHandler(windowOpenHandler(from, contents));
     const title = () => {
       if (popup.isDestroyed()) return;
@@ -1872,6 +1887,7 @@ function createBrowserViews({ electron, getWindow, send, appName, fileRoot, onLa
 
     const contents = view.webContents;
     protect(contents, id);
+    if (adblock) adblock.page(contents);
     listenToPage(contents, id, entry);
     contents.setWindowOpenHandler(windowOpenHandler(id, contents));
     contents.on('did-create-window', (popup) => watchPopup(popup, id));
@@ -1888,6 +1904,23 @@ function createBrowserViews({ electron, getWindow, send, appName, fileRoot, onLa
       emit(id);
     });
     contents.on('did-navigate', () => { entry.error = null; entry.pending = ''; entry.found = ''; entry.drawn = true; emit(id); });
+    // The page's process went (2026-11-30, Hudson: "Sometimes websites don't load in the browser and I have to reload the
+    // window"): a crash, the system ending it for memory, a kill. The view stays as it was, blank, and Chromium says
+    // nothing more, so until now only reloading the window (which makes every view again) brought the page back. The
+    // tab in front loads its page again at once; one behind does when it comes forward (show). One that goes again
+    // within GONE_AGAIN_MS of being brought back says so, with Retry, instead of going round.
+    contents.on('render-process-gone', (_event, details) => {
+      if (entries.get(id) !== entry || contents.isDestroyed()) return;
+      const reason = String((details && details.reason) || '');
+      if (reason === 'clean-exit') return; // the tab closing, not a page lost
+      const again = entry.revivedAt && Date.now() - entry.revivedAt < GONE_AGAIN_MS;
+      entry.gone = { reason, url: goneUrl(entry, contents) };
+      if (again) {
+        entry.error = { code: ERR_GONE, description: reason === 'oom' ? 'The page ran out of memory' : 'The page stopped working', url: entry.gone.url };
+        entry.pending = '';
+      } else if (entry.view.getVisible()) revive(id, entry);
+      emit(id);
+    });
     contents.on('did-stop-loading', () => {
       // The tab's first load stopped with no page and nothing else on the way (2026-10-04): cancelled (a 204, a sandbox
       // waking), it would leave the tab blank for good, with Chromium saying nothing. A pdf turned into a download is the
@@ -1912,9 +1945,8 @@ function createBrowserViews({ electron, getWindow, send, appName, fileRoot, onLa
       if (input.type !== 'keyDown' || input.alt || !(process.platform === 'darwin' ? input.meta : input.control)) return;
       const key = String(input.key).toLowerCase();
       // ⌘+ (and ⌘=), ⌘− and ⌘0 zoom the page, as in a browser (2026-11-11)
-      if (key === '=' || key === '+') command(id, 'zoom-in');
-      else if (key === '-' || key === '_') command(id, 'zoom-out');
-      else if (key === '0' && !input.shift) command(id, 'zoom-reset');
+      const zoom = zoomCommand(key, input.shift);
+      if (zoom) command(id, zoom);
       else if (key === 'r') command(id, 'reload');
       else if (key === 'l') focusAddress();
       else if (key === '[') command(id, 'back');
@@ -2012,6 +2044,23 @@ function createBrowserViews({ electron, getWindow, send, appName, fileRoot, onLa
     send('browser:shortcut', { name, tab });
   }
 
+  /** Where a tab whose page went was: the page it showed, else where it was headed. */
+  function goneUrl(entry, contents) {
+    let url = '';
+    try { url = contents.getURL(); } catch { url = ''; }
+    return url && url !== 'about:blank' ? url : entry.requested || entry.pending || '';
+  }
+
+  /** A tab whose page's process went, loaded again (a crashed webContents makes a new process for it). */
+  function revive(id, entry) {
+    const gone = entry.gone;
+    if (!gone || entries.get(id) !== entry || entry.view.webContents.isDestroyed()) return;
+    entry.gone = null;
+    entry.revivedAt = Date.now();
+    if (gone.url) load(entry, gone.url);
+    else entry.view.webContents.reload();
+  }
+
   // A retry keeps the failure on screen until a page actually arrives (did-navigate clears it).
   function load(entry, href, keepError) {
     if (!keepError) entry.error = null;
@@ -2050,6 +2099,7 @@ function createBrowserViews({ electron, getWindow, send, appName, fileRoot, onLa
     entry.seq += 1;
     entry.view.setBounds(bounds);
     entry.view.setVisible(true);
+    if (entry.gone && !entry.error) { revive(id, entry); emit(id); } // its page went while it was behind
     if (keyboard && !entry.view.webContents.isDestroyed()) entry.view.webContents.focus();
     if (layer.tab && layer.tab !== id) endBox(false);
     else if (layer.tab === id && layer.view) layer.view.setBounds(bounds);
@@ -2059,12 +2109,12 @@ function createBrowserViews({ electron, getWindow, send, appName, fileRoot, onLa
     return true;
   }
 
-  async function capture(entry) {
+  async function capture(entry, hidden = false) {
     let timer;
     try {
       const image = await Promise.race([
-        entry.view.webContents.capturePage(),
-        new Promise((resolve) => { timer = setTimeout(() => resolve(null), SNAPSHOT_TIMEOUT_MS); }),
+        hidden ? entry.view.webContents.capturePage(undefined, { stayHidden: true }) : entry.view.webContents.capturePage(),
+        new Promise((resolve) => { timer = setTimeout(() => resolve(null), hidden ? HIDDEN_SNAPSHOT_TIMEOUT_MS : SNAPSHOT_TIMEOUT_MS); }),
       ]);
       if (!image || image.isEmpty()) return null;
       return `data:image/jpeg;base64,${image.toJPEG(82).toString('base64')}`;
@@ -2076,7 +2126,11 @@ function createBrowserViews({ electron, getWindow, send, appName, fileRoot, onLa
   }
 
   /** Hides whatever shows. With `snapshot`, the page's picture comes back first, so the renderer
-   *  can keep it on screen under a menu or a modal that the native view would have covered. */
+   *  can keep it on screen under a menu or a modal that the native view would have covered.
+   *  `tab` (2026-11-30): the tab the Stage has in front. When no page was showing to be pictured (a tab opened, brought
+   *  forward or gone to another page while something lay over the Stage: a chat window left over it, mostly), its own
+   *  page is pictured where it stands hidden, laid out at `rect` (the place the Stage keeps for it), so the Stage shows
+   *  that page and not nothing or the page before. */
   async function hide(options) {
     endBox(false);
     hideCard();
@@ -2086,6 +2140,16 @@ function createBrowserViews({ electron, getWindow, send, appName, fileRoot, onLa
       const seq = entry.seq;
       if (options && options.snapshot) picture = await capture(entry);
       if (entry.seq === seq) entry.view.setVisible(false);
+    }
+    const tab = options && options.snapshot && typeof options.tab === 'string' ? entries.get(options.tab) : null;
+    if (!picture && tab && !tab.view.getVisible() && !tab.view.webContents.isDestroyed() && !tab.error) {
+      const seq = tab.seq;
+      if (options.rect) {
+        const win = getWindow();
+        try { tab.view.setBounds(boundsFrom(options.rect, win && !win.isDestroyed() ? win.webContents.getZoomFactor() : 1)); } catch { /* no place given: as it was */ }
+      }
+      const got = await capture(tab, true);
+      if (tab.seq === seq) picture = got; // shown meanwhile: the page itself is there
     }
     return picture;
   }
@@ -2106,7 +2170,10 @@ function createBrowserViews({ electron, getWindow, send, appName, fileRoot, onLa
     const contents = entry.view.webContents;
     if (name === 'back') { if (contents.navigationHistory.canGoBack()) contents.navigationHistory.goBack(); }
     else if (name === 'forward') { if (contents.navigationHistory.canGoForward()) contents.navigationHistory.goForward(); }
-    else if (name === 'reload') { if (entry.error) load(entry, entry.error.url || entry.requested, true); else contents.reload(); }
+    else if (name === 'reload') {
+      entry.gone = null;
+      if (entry.error) load(entry, entry.error.url || entry.requested, true); else contents.reload();
+    }
     else if (name === 'stop') contents.stop();
     else if (name === 'devtools') contents.openDevTools({ mode: 'detach' });
     else if (name === 'zoom-in' || name === 'zoom-out') zoomTo(contents, nextZoom(contents.getZoomFactor() || 1, { step: name === 'zoom-in' ? 1 : -1 }));
@@ -2240,4 +2307,4 @@ function registerBrowserIpc({ ipcMain, trustedHandler, viewsFor = null, views = 
   }
 }
 
-module.exports = { nextZoom, ZOOM_STEPS, PAGE_PRELOAD, BOX_LAYER_PRELOAD, BOX_CARD_PRELOAD, BOX_CARD_URL, CARD_W, CARD_HIDE_WHILE_SCROLLING, boxViewInput, boxResizeInput, boxAsksInput, cardAsks, MARK_CSS, SELECTION_TIMEOUT_MS, SHOT_MAX_EDGE, fileablePage, quoteInput, selectionInput, marksForPage, forPage, patchInput, sectionsInput, askTitle, runningLabel, paintCss, caveatFaces, PAGE_TYPES, THREAD_W, boxReplyInput, boxReportInput, PARTITION, DEV_PARTITION, stagePartition, parseBrowserUrl, parseFileUrl, passageLink, externalScheme, isLoopback, cleanUserAgent, boundsFrom, pdfAddress, pdfAsDownload, pdfName, createBrowserViews, registerBrowserIpc };
+module.exports = { cardLink, nextZoom, ZOOM_STEPS, PAGE_PRELOAD, BOX_LAYER_PRELOAD, BOX_CARD_PRELOAD, BOX_CARD_URL, CARD_W, CARD_HIDE_WHILE_SCROLLING, boxViewInput, boxResizeInput, boxAsksInput, cardAsks, MARK_CSS, SELECTION_TIMEOUT_MS, SHOT_MAX_EDGE, fileablePage, quoteInput, selectionInput, marksForPage, forPage, patchInput, sectionsInput, askTitle, runningLabel, paintCss, caveatFaces, PAGE_TYPES, THREAD_W, boxReplyInput, boxReportInput, PARTITION, DEV_PARTITION, stagePartition, parseBrowserUrl, parseFileUrl, passageLink, externalScheme, isLoopback, cleanUserAgent, boundsFrom, pdfAddress, pdfAsDownload, pdfName, createBrowserViews, registerBrowserIpc };

@@ -1,0 +1,9 @@
+{
+  "taken": "2026-12-11T22:47:55.135Z",
+  "engine": 899,
+  "adblocker": "2.20.3",
+  "lists": [
+    "https://easylist.to/easylist/easylist.txt",
+    "https://easylist.to/easylist/easyprivacy.txt"
+  ]
+}

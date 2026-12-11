@@ -142,6 +142,39 @@ export function Appearance({ initial = null }) {
   );
 }
 
+// The Stage's ad blocker (2026-11-30, Hudson's capture: "I should also add an ad blocker."): one switch, on until it is
+// switched off, kept by main (browser/adblock.cjs) and taken at once by every page's next request. The Stage's sliders
+// menu has the same switch; each hears the other (engelbart:adblock).
+export function StageSettings({ initial = null }) {
+  const [on, setOn] = React.useState(initial); // null until main says
+  const [error, setError] = React.useState('');
+  React.useEffect(() => {
+    let live = true;
+    if (!api.adblock) { setError('Quit Engelbart and open it again to block ads.'); return undefined; }
+    api.adblock().then((value) => { if (live) setOn(!(value && value.on === false)); }, (e) => { if (live) setError(errorMessage(e)); });
+    const off = api.onAdblock ? api.onAdblock((value) => { if (live && value) setOn(value.on !== false); }) : () => {};
+    return () => { live = false; off(); };
+  }, []);
+  const flip = () => {
+    const next = !on;
+    setOn(next);
+    api.setAdblock(next).then((value) => { setOn(!(value && value.on === false)); setError(''); }, (e) => { setOn(!next); setError(errorMessage(e)); });
+  };
+  return (
+    <div data-stage-settings="1">
+      <Group title="Web pages">
+        <Row key="adblock" label="Block ads">
+          <button type="button" role="switch" aria-checked={on === true} aria-label="Block ads" data-adblock={on ? '1' : '0'} disabled={on === null} onClick={flip}
+            style={{ ...SWITCH, background: on ? '#171717' : '#d4d4d4', opacity: on === null ? 0.45 : 1 }}>
+            <span aria-hidden="true" style={{ ...KNOB, transform: on ? 'translateX(14px)' : 'none' }} />
+          </button>
+        </Row>
+      </Group>
+      {error && <div role="alert" style={{ marginTop: 10, ...text(12.5, 'var(--red-600)') }}>{error}</div>}
+    </div>
+  );
+}
+
 /** Test data (test mode only): the test library's folder, and starting it over. `close` shuts the window first where the app starts again. */
 function TestData({ test, close }) {
   const act = (run, shut) => () => { if (shut) close(); run(); };
@@ -189,6 +222,8 @@ const KEY_ICON = icon(<><path d="m15.5 7.5 2.3 2.3a1 1 0 0 0 1.4 0l2.1-2.1a1 1 0
 // Lucide's "moon".
 const SPELL_ICON = icon(<><path d="m6 16 6-12 6 12" /><path d="M8 12h8" /><path d="m16 20 2 2 4-4" /></>);
 const MOON_ICON = icon(<path d="M20.985 12.486a9 9 0 1 1-9.473-9.472c.405-.022.617.46.402.803a6 6 0 0 0 8.268 8.268c.344-.215.825-.004.803.401" />);
+// Lucide's "shield": the Stage (its ad blocker).
+const SHIELD_ICON = icon(<path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z" />);
 // Lucide's "keyboard": Keyboard shortcuts.
 const KEYBOARD_ICON = icon(<><path d="M10 8h.01M12 12h.01M14 8h.01M16 12h.01M18 8h.01M6 8h.01M7 16h10M8 12h.01" /><rect width="20" height="16" x="2" y="4" rx="2" /></>);
 const FLASK_ICON = icon(<><path d="M10 2v7.527a2 2 0 0 1-.211.896L4.72 20.55a1 1 0 0 0 .9 1.45h12.76a1 1 0 0 0 .9-1.45l-5.069-10.127A2 2 0 0 1 14 9.527V2" /><path d="M8.5 2h7" /><path d="M7 16h10" /></>);
@@ -206,6 +241,8 @@ export const PAGES = Object.freeze([
   // Spelling (2026-12-07, ./SpellingPage.jsx): spellcheck on or off for the note in front, and Accept all.
   { id: 'spelling', section: 'Settings', title: 'Spelling', icon: SPELL_ICON, Body: () => <SpellingPage />,
     keywords: ['spellcheck', 'spell check', 'spelling', 'typo', 'typos', 'misspelled', 'accept all', 'dictionary', 'note'] },
+  { id: 'stage', section: 'Settings', title: 'Stage', icon: SHIELD_ICON, Body: () => <StageSettings />,
+    keywords: ['ads', 'ad blocker', 'block ads', 'adblock', 'uBlock', 'trackers', 'web', 'pages', 'browser'] },
   { id: 'guided-setup', section: 'Settings', title: 'Import context', icon: ADD_ICON, run: startImport,
     keywords: ['onboarding', 'setup', 'guided setup', 'import', 'context', 'walkthrough', 'getting started', 'welcome', 'library'] },
   { id: 'import-signins', section: 'Settings', title: 'Import sign-ins', icon: KEY_ICON, run: startSignins, shown: isMac,

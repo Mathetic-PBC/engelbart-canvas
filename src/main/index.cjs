@@ -143,6 +143,23 @@ const PRELOAD_FILE = path.join(__dirname, '../preload.cjs');
 const APP_URL = 'engelbart://app/index.html';
 // The Stage's cookie store: a checkout keeps its own, apart from the package's encrypted one (browser/views.cjs).
 const BROWSER_PARTITION = stagePartition(app.isPackaged);
+// The Stage's ad blocker (2026-11-30, browser/adblock.cjs): one for the Stage's session, made when a window's Stage is,
+// on or off as <data root>/adblock.json says. Its lists are fetched again once a day at most, never by a headless run
+// (the smokes) or with ENGELBART_ADBLOCK_REFRESH=off; until then, and offline, it uses the lists the app ships.
+const adblockModule = require('./browser/adblock.cjs');
+let adblock = null;
+function stageAdblock() {
+  if (!adblock) {
+    adblock = adblockModule.createAdblock({
+      cacheDir: path.join(app.getPath('userData'), 'adblock'),
+      on: adblockModule.readSetting(store.config().dataRoot).on,
+      fetch: pageFetch,
+      refresh: process.env.ENGELBART_HEADLESS !== '1' && process.env.ENGELBART_ADBLOCK_REFRESH !== 'off',
+      log: (line) => console.warn(`[engelbart] ${line}`),
+    });
+  }
+  return adblock;
+}
 const MIME = {
   '.html': 'text/html; charset=utf-8',
   '.js': 'text/javascript; charset=utf-8',
@@ -194,6 +211,8 @@ app.commandLine.appendSwitch('disable-features', 'FedCm');
 
 protocol.registerSchemesAsPrivileged([
   { scheme: 'engelbart', privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: false, stream: true } },
+  // the ad blocker's do-nothing stand-ins for a blocked script a page calls (browser/adblock.cjs), on the Stage's session
+  { scheme: require('./browser/adblock.cjs').STAND_IN_SCHEME, privileges: require('./browser/adblock.cjs').STAND_IN_PRIVILEGES },
 ]);
 
 function trustedHandler(handler) {
@@ -996,6 +1015,7 @@ if (!hasSingleInstanceLock) {
           fileRoot: () => homeDir,
           onLayerChange: () => postItViews.raise(),
           partition: BROWSER_PARTITION,
+          adblock: stageAdblock(),
           // The @ menu in a page's note and in the popup's field (2026-11-11): the library's rows whose name holds every
           // word typed (those that start with it first), then what the search finds by what things say; with nothing
           // typed yet, the rows changed last.
@@ -1604,6 +1624,12 @@ if (!hasSingleInstanceLock) {
         set: (dark) => applyAppearance(appearanceStore.write(store.config().dataRoot, dark === true).dark),
       },
       curius,
+      // Settings › Stage and the Stage's sliders menu: whether the ad blocker is on ({ on } both ways), kept in
+      // <data root>/adblock.json and taken at once by every page from its next request.
+      adblock: {
+        read: () => ({ on: stageAdblock().isOn() }),
+        set: (on) => stageAdblock().set(adblockModule.writeSetting(store.config().dataRoot, on === true).on),
+      },
       // Test mode's reset (2026-10-15): what the app keeps outside the data root forgotten too, so onboarding's popups and
       // sign-ins come back: the sign-in answers in memory, a pretend machine's installs, and (a copy run from a checkout,
       // whose browser is its own) the sign-ins copied into Engelbart's browser. A packaged copy's browser is left alone: it

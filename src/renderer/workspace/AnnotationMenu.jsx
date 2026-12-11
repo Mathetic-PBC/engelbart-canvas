@@ -81,8 +81,10 @@ function Switch({ on, onChange, label, data = 'sections' }) {
  * connected, or the source is a pdf); `onCurius(on)`. `curiusOptions` ({ write, read }; null while Curius is not
  * connected): Curius's two switches for every page (2026-11-22), as Settings has them, and (`siteable`, `site`) the
  * website's (2026-12-11); `onCuriusOption(key, on)`.
+ * `adblock`: whether the Stage blocks ads (2026-11-30; null: no switch — a pdf, or not known yet), the switch Settings ›
+ * Stage has too; `onAdblock(on)`.
  */
-export default function AnnotationMenu({ at, settings, sections = 0, onStyle, onSections, curius = null, onCurius, curiusOptions = null, onCuriusOption, onClose, anchor }) {
+export default function AnnotationMenu({ at, settings, sections = 0, onStyle, onSections, curius = null, onCurius, curiusOptions = null, onCuriusOption, adblock = null, onAdblock, onClose, anchor }) {
   const boxRef = React.useRef(null);
   const style = (settings && cleanStyle(settings.style)) || { ...DEFAULT_STYLE };
   const shown = !(settings && settings.sectionsHidden);
@@ -139,6 +141,12 @@ export default function AnnotationMenu({ at, settings, sections = 0, onStyle, on
             </div>
           )}
         </>
+      )}
+      {adblock !== null && (
+        <div style={{ display: 'flex', alignItems: 'center', gap: 10, padding: '10px 10px 2px' }}>
+          <span style={{ flex: 1, minWidth: 0, font: '13px/1.4 var(--font-sans)', color: '#171717' }}>Block ads</span>
+          <Switch on={adblock} onChange={onAdblock} label="Block ads" data="adblock" />
+        </div>
       )}
 
       <div style={LABEL}>Style</div>

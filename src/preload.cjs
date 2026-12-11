@@ -449,6 +449,8 @@ const engelbartAPI = Object.freeze({
   // Continue in project from an answer in a web note's popup (2026-11-11): { tab, markId, url, title, quote, question, answer, foot }.
   onBrowserBoxContinue: (callback) => subscribe('browser:box-continue', callback),
   onBrowserOpenItem: (callback) => subscribe('browser:open-item', callback), // a mention clicked in a web note: { id }
+  // A link or citation clicked in an answer in a web note's popup or a box's card (2026-11-30): { tab, url }, for the Stage to open.
+  onBrowserCardLink: (callback) => subscribe('browser:card-link', callback),
   onBrowserState: (callback) => subscribe('browser:state', callback),
   onBrowserClosed: (callback) => subscribe('browser:closed', callback),
   onBrowserLogin: (callback) => subscribe('browser:login', callback),
@@ -488,6 +490,10 @@ const engelbartAPI = Object.freeze({
   spellingGuesses: (word) => { try { return webFrame.getWordSuggestions(String(word)); } catch { return []; } },
   onSpellingReplace: (callback) => subscribe('spelling:replace', callback),
   onSpellingLearned: (callback) => subscribe('spelling:learned', callback),
+  // The Stage's ad blocker (2026-11-30): { on }, a switch of it (true | false) → { on }, and every switch heard.
+  adblock: invoke('adblock'),
+  setAdblock: invoke('set-adblock'),
+  onAdblock: (callback) => subscribe('engelbart:adblock', callback),
   annotationSettings: invoke('annotation-settings'),
   setAnnotationStyle: invoke('set-annotation-style'),
   setSectionsHidden: invoke('set-sections-hidden'),
