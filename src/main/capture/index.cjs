@@ -22,11 +22,12 @@ const { dailyName } = require('../store/daily.cjs');
 const { comboLabel, caps, isDouble } = require('../../shared/shortcuts.cjs');
 const { commandOf, bodyOf, agentOf, firstLink, asksOutright } = require('../../shared/capture-text.cjs');
 const { EFFORT_LABELS, readQuestion, withChoice } = require('../bart/question.cjs');
+const { remindsOutright, readWhen } = require('../../shared/capture-when.cjs');
 
 // Browsers whose window says which page it shows once Engelbart may ask (Accessibility).
 const BROWSERS = /^(com\.google\.Chrome|com\.apple\.Safari|company\.thebrowser\.Browser|com\.brave\.Browser|com\.microsoft\.edgemac|org\.mozilla\.firefox|company\.thebrowser\.dia|org\.chromium\.Chromium)/i;
 const WARM_MS = 2500;
-function createQuickCapture({ app, BrowserWindow, screen, globalShortcut, ipcMain, shell, homeRoot, appRoot, context, projects, library, search, folders = null, zotero = null, docs, reveal, focusedPlace = () => null, ownState = async () => null, chatStep = () => '', chatModels = () => null, bart = () => null, nameChat = () => null, classify = null, importHighlights = null, shoot = shootWindow, clipboard = null, broadcast = () => {}, trustedHandler, platform = process.platform, headless = false, register = !headless, captureDefault = null, log = () => {} }) {
+function createQuickCapture({ app, BrowserWindow, screen, globalShortcut, ipcMain, shell, homeRoot, appRoot, context, projects, library, search, folders = null, zotero = null, docs, reveal, focusedPlace = () => null, ownState = async () => null, chatStep = () => '', chatModels = () => null, reminders = null, bart = () => null, nameChat = () => null, classify = null, importHighlights = null, shoot = shootWindow, clipboard = null, broadcast = () => {}, trustedHandler, platform = process.platform, headless = false, register = !headless, captureDefault = null, log = () => {} }) {
   const mac = platform === 'darwin';
   // The bar itself is the Mac's (the helper that hears ⌘⌘ and the screenshot are Mac-only). A hidden smoke run on Linux
   // (the VM the smokes run in, ENGELBART_CAPTURE_SMOKE=1) makes the bar's window and its handlers too, never the helper.
@@ -69,6 +70,7 @@ function createQuickCapture({ app, BrowserWindow, screen, globalShortcut, ipcMai
   function saidKind(typed, intent, dest) {
     const said = commandOf(typed), body = bodyOf(typed);
     if (said === 'remember') return { kind: 'remember', by: 'said' };
+    if (!said && !intent && !dest && reminders && remindsOutright(body)) return { kind: 'remind', by: 'said' }; // "remind me…" (2026-12-11)
     if (said === 'ask' || intent === 'ask' || agentOf(typed).agent || asksOutright(typed)) return { kind: 'ask', by: 'said' }; // an agent named is asked, and a line that asks outright
     if (intent === 'remember' || dest) return { kind: 'remember', by: 'said' };
     const link = firstLink(body);
@@ -80,7 +82,7 @@ function createQuickCapture({ app, BrowserWindow, screen, globalShortcut, ipcMai
     if (said) return said;
     if (!classify) return { kind: 'remember', by: 'fallback' };
     const read = await classify(bodyOf(typed));
-    return { kind: read.kind === 'question' ? 'ask' : 'remember', by: read.by, model: read.model || null };
+    return { kind: read.kind === 'question' ? 'ask' : read.kind === 'remind' && reminders ? 'remind' : 'remember', by: read.by, model: read.model || null };
   }
   // What a run says of itself, as the bar's answer shows it: the step it is on, what it is doing, the answer so far.
   const shownProgress = (progress) => ({
@@ -298,6 +300,16 @@ function createQuickCapture({ app, BrowserWindow, screen, globalShortcut, ipcMai
       // Pictures with nothing typed are kept: there is nothing for the reader to read.
       const read = reply ? { kind: 'ask', by: 'thread' } : !bodyOf(typed) && pictures.length ? { kind: 'remember', by: 'said' } : await kindOf(typed, value.intent === 'ask' || value.intent === 'remember' ? value.intent : '', dest);
       t.read = stamp();
+      // A reminder (2026-12-11): with a time the line gives, set now; without one, the bar shows its time pill and nothing
+      // is set until a time is picked there (capture:remind).
+      if (read.kind === 'remind') {
+        const said = readWhen(bodyOf(typed)), text = said.text || bodyOf(typed);
+        lastChat.other();
+        if (!said.at) { t.done = stamp(); return { kind: 'remind', by: read.by, text, at: null, day: said.day ? said.day.toISOString() : null, t }; }
+        const kept = reminders.add({ text, at: said.at, from: 'bar' });
+        t.done = stamp();
+        return { kind: 'remind', by: read.by, text: kept.text, at: kept.at, id: kept.id, t };
+      }
       if (read.kind === 'remember') { const kept = await actions.remember({ text: typed, dest, front, pictures }); t.done = stamp(); lastChat.other(); return { kind: 'remember', by: read.by, ...kept, t }; }
       const choice = choiceOf(value.choice);
       const told = answerFor(id);
@@ -312,6 +324,15 @@ function createQuickCapture({ app, BrowserWindow, screen, globalShortcut, ipcMai
       // A named agent starts on its own levels, as in a document; the bar is told the step once the run says it.
       return { kind: 'ask', by: read.by, name: started.name, noteId: started.noteId, agent: started.agent, chat: started.agent === 'bart' ? stepLabel(choice) : '', thread: held ? (reply ? value.thread : key) : null, t };
     })));
+    // A reminder's time picked in the bar's time pill (2026-12-11): { text, at } → { id, text, at }. Taken back with
+    // capture:unremind (its Undo).
+    ipcMain.handle('capture:remind', fromBar((input) => answer(async () => {
+      if (!reminders) throw new Error('Reminders are not on.');
+      const value = input && typeof input === 'object' ? input : {};
+      const kept = reminders.add({ text: text(value.text), at: typeof value.at === 'string' ? value.at : '', from: 'bar' });
+      return { id: kept.id, text: kept.text, at: kept.at };
+    })));
+    ipcMain.handle('capture:unremind', fromBar((id) => answer(async () => ({ removed: !!reminders && typeof id === 'string' && reminders.remove(id) }))));
     // The last answer of the bar's conversation with Chat asked again on the model and effort picked (2026-12-11, Hudson:
     // "It should also be able to escalate to a harder model, just like a Bart chat"): { id, thread, choice }. Its answer
     // follows on `capture:answer` under `id`, as a question's does.

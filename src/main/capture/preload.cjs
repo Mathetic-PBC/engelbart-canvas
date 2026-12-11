@@ -37,6 +37,9 @@ contextBridge.exposeInMainWorld('captureAPI', Object.freeze({
   resume: invoke('resume'),
   // the last answer of the bar's conversation with Chat, asked again on the model picked: { id, thread, choice }
   regenerate: invoke('regenerate'),
+  // a reminder's time picked in the time pill ({ text, at }), and taken back (its id)
+  remind: invoke('remind'),
+  unremind: invoke('unremind'),
   hold: (on) => ipcRenderer.send('capture:hold', on === true),
   onAnswer: (callback) => subscribe('capture:answer', callback),
   open: invoke('open'),

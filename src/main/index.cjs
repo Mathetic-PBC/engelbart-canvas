@@ -14,6 +14,7 @@ const {
   Menu,
   nativeTheme,
   net,
+  Notification,
   powerMonitor,
   protocol,
   safeStorage,
@@ -111,6 +112,8 @@ const { createChatBenchmark, askChat } = require('./agent-map/benchmark.cjs');
 const { createUpdates } = require('./updates.cjs');
 const projects = require('./store/projects.cjs');
 const { createQuickCapture } = require('./capture/index.cjs');
+const { createReminders } = require('./reminders.cjs');
+const { setReminderSink } = require('./bart/remind.cjs');
 const { createClassifier, createFakeClassifier } = require('./capture/classify.cjs');
 const { importHighlights } = require('./capture/highlights.cjs');
 const { forAnnotation } = require('./bart/in-force.cjs');
@@ -1695,6 +1698,33 @@ if (!hasSingleInstanceLock) {
       windows.send(ctx, 'engelbart:agent-reveal', target);
       return true;
     };
+    // Reminders (2026-12-11, ./reminders.cjs): set from the bar and by Chat (a REMIND line, ./bart/remind.cjs), kept in
+    // <dataRoot>/reminders.json, shown as a notification when due; one due while the app was closed is shown at launch,
+    // marked late (as is one the computer slept through). A click on it brings Engelbart forward.
+    const shownReminders = new Set(); // held, or a notification's click is lost with it
+    const reminders = createReminders({
+      file: () => path.join(store.config().dataRoot, 'reminders.json'),
+      notify: (r) => {
+        if (!Notification.isSupported()) return;
+        const when = new Date(r.at).toLocaleString('en-US', { weekday: 'short', hour: 'numeric', minute: '2-digit' });
+        const note = new Notification({ title: r.late ? 'Reminder (late)' : 'Reminder', body: r.late ? `${r.text}\nDue ${when}` : r.text });
+        shownReminders.add(note);
+        note.on('click', () => {
+          shownReminders.delete(note);
+          const ctx = focusedWindow() || openWindow();
+          if (!ctx || ctx.win.isDestroyed()) return;
+          if (ctx.win.isMinimized()) ctx.win.restore();
+          ctx.win.show(); app.focus({ steal: true }); ctx.win.focus();
+        });
+        note.on('close', () => shownReminders.delete(note));
+        note.show();
+      },
+      log: (line) => console.error(`[engelbart] ${line}`),
+    });
+    setReminderSink((input) => reminders.add(input));
+    reminders.start();
+    powerMonitor.on('resume', () => reminders.recheck());
+    app.on('will-quit', () => reminders.stop());
     // Quick capture: the bar, its shortcut and the helper that watches for it. Its documents are changed through the
     // IPC's own save queue (docs), so a window that has today's note open sees an entry arrive.
     quickCapture = createQuickCapture({
@@ -1731,6 +1761,7 @@ if (!hasSingleInstanceLock) {
       chatStep: () => { try { const step = readQuestion('a question', forAnnotation(readModels('bart'))).steps[0]; return step ? `${step.name} · ${String(EFFORT_LABELS[step.effort] || step.effort).toLowerCase()}` : ''; } catch { return ''; } },
       // The bar's model and effort selector (2026-12-11): what a document's @bart selector lists, and where a question from
       // the bar starts (as chatStep).
+      reminders,
       chatModels: () => { const models = forAnnotation(readModels('bart')), step = readQuestion('a question', models).steps[0]; return { models: { provider: models.provider, providers: models.providers }, current: step ? { provider: step.provider, model: step.key, effort: step.effort } : null }; },
       bart: () => bart,
       nameChat: () => nameChat,

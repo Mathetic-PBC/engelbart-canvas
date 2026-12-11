@@ -45,14 +45,18 @@ const MAX_TYPED = 4000;
 // than the literal presence of a question mark"): scored against the instructions of 2026-11-18 on his own November
 // captures (prototype/PROTOTYPE.md on overnight-11-30/barreply), it found the questions he typed without a "?" that those let through as notes, and
 // keeps his own tasks ("look into…", "fix…") and wishes for the app as notes.
+// A third answer (2026-12-11, board card `reminders`): "remind", a line asking to be reminded at a time; what it says of
+// the time is read by ../../shared/capture-when.cjs, not the model, and a line that opens by asking to be reminded
+// ("remind me…") never reaches the model (./index.cjs saidKind).
 const CLASSIFY_PROMPT = [
-  'You sort one line a person typed into a quick-capture bar on their computer. The bar keeps notes in their daily note; it can also ask their assistant, which answers at once. Reply with one JSON object and nothing else: {"kind":"question"} or {"kind":"remember"}.',
+  'You sort one line a person typed into a quick-capture bar on their computer. The bar keeps notes in their daily note; it can also ask their assistant, which answers at once, and set a reminder that pops up on their computer. Reply with one JSON object and nothing else: {"kind":"question"}, {"kind":"remember"} or {"kind":"remind"}.',
   '',
   'Ask who the line is addressed to, not whether it ends in a question mark.',
   '"question": it is addressed to the assistant and wants an answer now. A question about anything, including their own notes and history ("did I…", "what was my…", "when did I…"). Or a request only an assistant could carry out on the spot: find, search, look up, check whether, see if anyone has, explain, define, teach me, compare, summarize, recommend, translate, compute. Question mark or not, capitals or not, typos and all.',
-  '"remember": it is addressed to themselves, kept for later. A task or reminder they will do themselves, even in the imperative ("fix the export", "send Sam the deck", "follow up with Ana", "look into standing desks", "figure out why the sync lags", "remind me to…"). A wish or bug report about their software ("I should be able to…", "allow me to…", "add support for…", "X doesn\'t work"). An idea, plan, decision, log of what they did, feeling, quote, name, number, link or path. A question they are posing to themselves or to someone else later ("ask Ana whether…", "open question: …", "should I switch to X? revisit").',
+  '"remind": it asks for the computer to remind them of something, at a time or not: "remind me to…", "don\'t let me forget…", "ping me at 5 to…", "reminder: dentist friday 3pm", "nudge me tomorrow about the grant". Only when it asks to be reminded; a task with no such ask is "remember".',
+  '"remember": it is addressed to themselves, kept for later. A task they will do themselves, even in the imperative or with a time ("fix the export", "send Sam the deck", "follow up with Ana", "look into standing desks", "figure out why the sync lags", "call mom at 6"). A wish or bug report about their software ("I should be able to…", "allow me to…", "add support for…", "X doesn\'t work"). An idea, plan, decision, log of what they did, feeling, quote, name, number, link or path. A question they are posing to themselves or to someone else later ("ask Ana whether…", "open question: …", "should I switch to X? revisit").',
   '',
-  'Examples: "how long does sourdough proof in a cold fridge" → question. "find me papers on spaced repetition for adults" → question. "is there a mac app that records my screen locally?" → question. "what did I decide about the venue last week" → question. "buy oat milk" → remember. "the export button does nothing on big files, fix" → remember. "would people pay for this? think about it tomorrow" → remember. "look into a cheaper phone plan" → remember.',
+  'Examples: "remind me in 20 min to take the bread out" → remind. "don\'t let me forget the rent on the 1st" → remind. "how long does sourdough proof in a cold fridge" → question. "find me papers on spaced repetition for adults" → question. "is there a mac app that records my screen locally?" → question. "what did I decide about the venue last week" → question. "buy oat milk" → remember. "the export button does nothing on big files, fix" → remember. "would people pay for this? think about it tomorrow" → remember. "look into a cheaper phone plan" → remember.',
   '',
   'When unsure, "remember". Never answer the line.',
 ].join('\n');
@@ -70,20 +74,21 @@ function classifyStep(models) {
   return { provider, key, model: entry.models[key].id, name: entry.models[key].name || key, effort };
 }
 
-/** 'question' | 'remember' from what the model said, or '' when it said neither. */
+const KINDS = new Set(['question', 'remember', 'remind']);
+/** 'question' | 'remember' | 'remind' from what the model said, or '' when it said none of them. */
 function parseKind(raw) {
   const text = String(raw || '');
   for (const candidate of text.match(/\{[^{}]*\}/g) || []) {
     try {
       const kind = String(JSON.parse(candidate).kind || '').toLowerCase();
-      if (kind === 'question' || kind === 'remember') return kind;
+      if (KINDS.has(kind)) return kind;
     } catch { /* not that one */ }
   }
   const word = text.trim().toLowerCase().replace(/[^a-z]/g, '');
-  return word === 'question' || word === 'remember' ? word : '';
+  return KINDS.has(word) ? word : '';
 }
 
-const typedInput = (text) => `<typed>\n${String(text || '').trim().slice(0, MAX_TYPED)}\n</typed>\n\nDo not answer it. Reply with the JSON object alone: {"kind":"question"} or {"kind":"remember"}.`;
+const typedInput = (text) => `<typed>\n${String(text || '').trim().slice(0, MAX_TYPED)}\n</typed>\n\nDo not answer it. Reply with the JSON object alone: {"kind":"question"}, {"kind":"remember"} or {"kind":"remind"}.`;
 
 /**
  * A Claude Code run started ahead of what it will be asked, as createQuickRun's is (no tools, no session, the
@@ -154,7 +159,7 @@ function createWarmRun({ environment = process.env, runDirectory, tools = null, 
 }
 
 /**
- * → classify(text) → { kind: 'question' | 'remember', by: 'model' | 'fallback', model: { name, effort } | null, ms }.
+ * → classify(text) → { kind: 'question' | 'remember' | 'remind', by: 'model' | 'fallback', model: { name, effort } | null, ms }.
  * `readModels()`: the list in force for quick capture (../index.cjs readModels('capture')). Never throws.
  */
 function createClassifier({ readModels, environment = process.env, runDirectory = path.join(os.tmpdir(), 'engelbart-capture-runs'), codexHome = path.join(os.tmpdir(), 'engelbart-codex-home-capture'), codexAuthFile, run, spawn, tools = null, timeoutMs = CLASSIFY_TIMEOUT_MS, warmTimeoutMs = WARM_TIMEOUT_MS, now = Date.now, log = () => {} } = {}) {
@@ -230,7 +235,8 @@ function createFakeClassifier({ readModels, delayMs = 60 } = {}) {
     await new Promise((resolve) => { setTimeout(resolve, delayMs); });
     const typed = String(text || '').trim();
     const question = FAKE_ASKS.test(typed) && !/\b(?:revisit|todo|later)\b/i.test(typed);
-    return { kind: question ? 'question' : 'remember', by: 'model', model: step ? { name: step.name, effort: step.effort } : null, ms: delayMs };
+    const remind = /\b(?:remind me|don'?t let me forget|ping me|nudge me)\b/i.test(typed);
+    return { kind: remind ? 'remind' : question ? 'question' : 'remember', by: 'model', model: step ? { name: step.name, effort: step.effort } : null, ms: delayMs };
   };
   // Read ahead as the real one is (the latest line only), so a scripted run shows Enter taking what was read.
   let ahead = null;

@@ -48,6 +48,7 @@ import { pdfText } from '../model/paste.js';
 import { answerBody } from './answer.js';
 import { EFFORT_LABELS, effortOf } from '../../main/bart/question.cjs';
 import { showPicker, hidePicker } from './picker.jsx';
+import { whenLabel, quickChoices, localInput } from '../../shared/capture-when.cjs';
 import { Picks, readMention, menuRows, startIndex, pickOf, folderPath, namesOf, wrapEdit, indentEdit, newLineEdit, deleteEdit } from './mention.js';
 
 const api = window.captureAPI;
@@ -59,7 +60,7 @@ const q = $('#q'), barEl = $('#bar'), stack = $('#stack'), more = $('#more'), me
 const treeEl = $('#menu-tree'), findEl = $('#menu-find');
 
 const TOP_ROWS = 4; // top-level projects shown before More…
-const bar = { open: false, forcedAsk: false, sel: 0, dest: 'today', menu: false, busy: false, choice: null, picker: null };
+const bar = { open: false, forcedAsk: false, sel: 0, dest: 'today', menu: false, busy: false, choice: null, picker: null, reminding: null };
 let front = { kind: '', app: '', title: '', where: '', noun: '', marks: 0, allow: false };
 let today = '';
 let chat = ''; // the step a question starts on ("Sonnet · high"), as main said when the bar opened
@@ -90,7 +91,8 @@ function dropTalk() { ans = null; talk = null; sendId = null; more.innerHTML = '
 // Main keeps the word (window.cjs hold); Escape, the × and ⌘⌘ close it as ever.
 let seen = false, holding = false;
 function syncHold() {
-  const on = !!(bar.open && ans && (!ans.done || !seen));
+  // also while a reminder's time is being picked: the picker's calendar is a window of its own (./capture.js remind)
+  const on = !!(bar.open && ((ans && (!ans.done || !seen)) || (bar.reminding && bar.reminding.picking)));
   if (on === holding) return;
   holding = on;
   api.hold(on);
@@ -311,6 +313,9 @@ function renderBar() {
   // An answer stays under the bar until something else is typed.
   if (ans) { under.innerHTML = ''; return; }
   if (reading) return;
+  // A reminder waiting for its time stays under the bar until something is typed.
+  if (bar.reminding && !text.trim()) { under.innerHTML = ''; return; }
+  if (bar.reminding) { bar.reminding = null; syncHold(); }
 
   if (mode === 'ask') {
     const query = queryOf(text);
@@ -455,10 +460,63 @@ function submit(intent = '') {
     clearPics(); // they went with it
     if (out.kind === 'ask') { startAnswer(id, out); return; }
     sendId = null;
+    if (out.kind === 'remind') { reminded(out); return; }
     more.innerHTML = '';
     const from = front.kind && front.title ? `from ${front.title}${front.marks ? ' + highlight' : ''}` : front.kind === 'app' && front.app ? `from ${front.app}` : '';
     showSaved(`Saved to ${out.name}`, [d ? (d.path.length > 1 ? d.path.join(' › ') : 'top-level project') : 'daily note', from].filter(Boolean).join(' · '),
       { place: { noteId: out.noteId, projectId: out.projectId, workspaceId: out.workspaceId } });
+  });
+}
+
+/* ---------------------------------------------------------------- a reminder (2026-12-11, board card `reminders`)
+   The reader's third answer. A time the line gave: set, and the bar says what and when. No time: the bar shows a time
+   pill, a few quick choices and a picker for any other; until one is picked nothing is set, and closing the bar sets
+   nothing (Hudson: "it shouldn't default to the next day at 9 AM, that's stupid"). A day without a clock time ("remind me
+   tomorrow to…") puts the choices on that day. */
+function reminded(out) {
+  q.value = ''; picks.clear();
+  if (out.at) { showReminded(out); return; }
+  bar.reminding = { text: out.text, day: out.day ? new Date(out.day) : null, picking: false };
+  renderReminding();
+  renderBar();
+}
+function showReminded(kept) {
+  bar.reminding = null; syncHold();
+  more.innerHTML = '';
+  showSaved(`Reminder set for ${whenLabel(kept.at)}`, kept.text, { ms: 2600 });
+}
+function renderReminding() {
+  const r = bar.reminding;
+  if (!r) return;
+  const now = new Date(), choices = quickChoices(now, r.day);
+  const start = r.day && r.day > now ? new Date(r.day.getTime() + 9 * 3_600_000) : new Date(now.getTime() + 3_600_000);
+  more.innerHTML = `<div class="remind" data-solid>
+    <div class="rm-what"><span class="rm-k">Remind me</span><span class="rm-t">${esc(r.text)}</span></div>
+    <div class="rm-times" role="group" aria-label="When">
+      ${choices.map((c, i) => `<button type="button" class="act rm-at" data-i="${i}" title="${esc(whenLabel(c.at, now))}">${esc(c.label)}</button>`).join('')}
+      <label class="act rm-pick"><input type="datetime-local" id="rm-when" value="${localInput(start)}" min="${localInput(now)}" aria-label="Another time"></label>
+      <button type="button" class="act rm-set" id="rm-set">Set</button>
+    </div>
+    <div class="rm-err" id="rm-err" hidden></div>
+  </div>`;
+  more.querySelectorAll('.rm-at').forEach((el) => el.addEventListener('click', () => setReminder(choices[Number(el.dataset.i)].at)));
+  const when = $('#rm-when');
+  when.addEventListener('focus', () => { r.picking = true; syncHold(); });
+  when.addEventListener('blur', () => { r.picking = false; syncHold(); });
+  when.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); setReminder(new Date(when.value)); } });
+  $('#rm-set').addEventListener('click', () => setReminder(new Date(when.value)));
+}
+function setReminder(atTime) {
+  const r = bar.reminding;
+  if (!r || bar.busy) return;
+  const err = $('#rm-err');
+  if (Number.isNaN(atTime.getTime())) { err.hidden = false; err.textContent = 'Pick a time.'; return; }
+  void run(async () => {
+    let out = null;
+    try { out = await api.remind({ text: r.text, at: atTime.toISOString() }); } catch (error) { out = { ok: false, error: String((error && error.message) || error) }; }
+    if (!bar.open || bar.reminding !== r) return;
+    if (!out || !out.ok) { err.hidden = false; err.textContent = `Not set${out && out.error ? `: ${out.error}` : ''}`; return; }
+    showReminded(out);
   });
 }
 
@@ -1197,7 +1255,7 @@ api.onOpen((payload) => {
   today = (payload && payload.today) || '';
   chat = (payload && payload.chat) || '';
   pickable = payload && payload.pick && payload.pick.models && payload.pick.current ? payload.pick : null;
-  bar.choice = null; closePicker();
+  bar.choice = null; closePicker(); bar.reminding = null;
   layout = (payload && payload.layout) || layout;
   stack.style.setProperty('--left', `${layout.left}px`);
   stack.style.setProperty('--top', `${layout.top}px`);
@@ -1227,7 +1285,7 @@ api.onClosed(() => {
   drag = null;
   ans = null; talk = null; sendId = null; setReading(false);
   seen = false; holding = false; bar.resume = false;
-  closePicker();
+  closePicker(); bar.reminding = null;
   clearPics(); // nothing was kept of them: they are dropped with the bar
   clearTimeout(savedTimer); clearTimeout(findTimer); clearTimeout(linkTimer); clearTimeout(aheadTimer);
   closeMenu(); closeAt(); hidePeek();
