@@ -27,7 +27,7 @@ const { remindsOutright, readWhen } = require('../../shared/capture-when.cjs');
 // Browsers whose window says which page it shows once Engelbart may ask (Accessibility).
 const BROWSERS = /^(com\.google\.Chrome|com\.apple\.Safari|company\.thebrowser\.Browser|com\.brave\.Browser|com\.microsoft\.edgemac|org\.mozilla\.firefox|company\.thebrowser\.dia|org\.chromium\.Chromium)/i;
 const WARM_MS = 2500;
-function createQuickCapture({ app, BrowserWindow, screen, globalShortcut, ipcMain, shell, homeRoot, appRoot, context, projects, library, search, folders = null, zotero = null, docs, reveal, focusedPlace = () => null, ownState = async () => null, chatStep = () => '', chatModels = () => null, reminders = null, bart = () => null, nameChat = () => null, classify = null, importHighlights = null, shoot = shootWindow, savedPage = () => {}, clipboard = null, broadcast = () => {}, trustedHandler, platform = process.platform, headless = false, register = !headless, captureDefault = null, log = () => {} }) {
+function createQuickCapture({ app, BrowserWindow, screen, globalShortcut, ipcMain, shell, homeRoot, appRoot, context, projects, library, search, folders = null, zotero = null, docs, reveal, focusedPlace = () => null, ownState = async () => null, chatStep = () => '', chatModels = () => null, reminders = null, bart = () => null, nameChat = () => null, classify = null, importHighlights = null, shoot = shootWindow, savedPage = () => {}, markOwn = async () => false, clipboard = null, broadcast = () => {}, trustedHandler, platform = process.platform, headless = false, register = !headless, captureDefault = null, log = () => {} }) {
   const mac = platform === 'darwin';
   // The bar itself is the Mac's (the helper that hears ⌘⌘ and the screenshot are Mac-only). A hidden smoke run on Linux
   // (the VM the smokes run in, ENGELBART_CAPTURE_SMOKE=1) makes the bar's window and its handlers too, never the helper.
@@ -57,7 +57,7 @@ function createQuickCapture({ app, BrowserWindow, screen, globalShortcut, ipcMai
   const actions = createCapture({
     context, projects, library, search, folders, zotero,
     changeDoc: docs.changeDoc, addLink: docs.addLink, describeLink: docs.describeLink,
-    reveal, placeNow: focusedPlace, announce: (channel, payload) => broadcast(channel, payload), bart, nameChat, importHighlights, savedPage, log,
+    reveal, placeNow: focusedPlace, announce: (channel, payload) => broadcast(channel, payload), bart, nameChat, importHighlights, savedPage, log, markOwn,
     shoot: mac ? (target) => shoot(target) : null,
   });
 

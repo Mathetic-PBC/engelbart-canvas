@@ -225,7 +225,7 @@ const previews = (row) => row.type === 'md' && !!row.path;
  * `announce(channel, payload)`: to every window. `shoot(windowNumber)`: a picture of that window → its png bytes
  * (index.cjs: macOS's screencapture).
  */
-function createCapture({ context, projects, library, search, folders = null, zotero = null, changeDoc, addLink, describeLink = async () => null, reveal, placeNow = () => null, announce = () => {}, bart = () => null, nameChat = () => null, importHighlights = null, shoot = null, savedPage = () => {}, now = () => new Date(), newId = randomUUID, log = () => {} }) {
+function createCapture({ context, projects, library, search, folders = null, zotero = null, changeDoc, addLink, describeLink = async () => null, reveal, placeNow = () => null, announce = () => {}, bart = () => null, nameChat = () => null, importHighlights = null, shoot = null, savedPage = () => {}, markOwn = async () => false, now = () => new Date(), newId = randomUUID, log = () => {} }) {
   /** Where an entry goes: today's note, or the document of the project (or the project in it) picked. */
   async function destination(ctx, dest, at) {
     if (dest && typeof dest === 'object' && dest.projectId) {
@@ -574,6 +574,12 @@ function createCapture({ context, projects, library, search, folders = null, zot
     // (Engelbart's own: only what is selected on the Stage is the item's; a selection in the document stays the entry's.)
     const own = front.kind === 'engelbart';
     let marks = 0;
+    // Text selected in the note in front is highlighted there too (2026-12-11; Hudson, 2026-11-28: "Highlights on the middle
+    // canvas aren't saved. Fix."): by the window that holds it (`markOwn`, its editor's ⌘⇧H), so the note is saved, and
+    // undone, as any edit of it is; never written here underneath an open editor.
+    if (front.selection && own && front.selectionIn !== 'stage') {
+      try { if (await markOwn()) marks += 1; } catch (error) { log(`capture highlight in the note: ${error && error.message}`); }
+    }
     if (front.selection && !(own && front.selectionIn !== 'stage')) {
       marks = 1;
       if (front.url && (row.type === 'website' || row.type === 'html')) {

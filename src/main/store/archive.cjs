@@ -13,7 +13,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const projects = require('./projects.cjs');
-const { INLINE } = require('../context/expand-mentions.cjs');
+const { inlineTokens } = require('../context/expand-mentions.cjs');
 
 const ARCHIVE_DIR = '.archive';
 const IMPORTED = 'Imported from Task:';
@@ -50,7 +50,7 @@ async function mentionsIn(ctx, projectId, text) {
   const ids = [];
   const workspaces = [];
   const add = (list, id) => { if (!list.includes(id)) list.push(id); };
-  for (const token of String(text || '').split(INLINE)) {
+  for (const token of inlineTokens(text || '')) {
     if (!token) continue;
     const image = token.match(IMAGE_TOKEN);
     if (image) { if (images.has(image[1])) add(ids, image[1]); continue; }

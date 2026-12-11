@@ -1802,6 +1802,12 @@ if (!hasSingleInstanceLock) {
       // What the window in front is doing, said by its own page (screens/Workspace.jsx captureState): the document in
       // front, what the Stage shows, the text selected. A web page on the Stage is a view of its own, so its selection
       // is asked of that view. Null when the window does not answer in time.
+      // Quick capture's ⌘S with text selected in a document: the window highlights it in its note (Workspace.jsx).
+      markOwn: async () => {
+        const ctx = focusedWindow();
+        if (!ctx || !ctx.win || ctx.win.isDestroyed()) return false;
+        return !!(await ctx.win.webContents.executeJavaScript('typeof window.__engelbartHighlightSelection === "function" ? window.__engelbartHighlightSelection() : false', false).catch(() => false));
+      },
       ownState: async () => {
         const ctx = focusedWindow();
         if (!ctx || !ctx.win || ctx.win.isDestroyed()) return null;
