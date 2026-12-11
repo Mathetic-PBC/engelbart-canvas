@@ -187,7 +187,7 @@ app.whenReady().then(async () => {
     await pause(120);
     // A synthetic move sent while main is still placing the shrinking card can be lost (one run in three stalled partway,
     // docs/verification.md); the pointer resting over the can sends it again, as a hand on a real mouse does.
-    for (let again = 0; again < 10 && card.getBounds().width >= 120; again += 1) {
+    for (let again = 0; again < 10 && (card.getBounds().width >= 120 || card.getBounds().x < can.right); again += 1) {
       const bAt = card.getBounds(), vpAt = win.getContentBounds();
       card.webContents.sendInputEvent({ type: 'mouseMove', button: 'left', modifiers: ['leftbuttondown'], x: Math.round(can.x - bAt.x), y: Math.round(can.y - bAt.y), globalX: Math.round(vpAt.x + can.x), globalY: Math.round(vpAt.y + can.y) });
       await pause(120);
