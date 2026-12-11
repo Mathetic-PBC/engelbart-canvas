@@ -65,10 +65,11 @@ function quickNotes(dataRoot) {
 }
 
 /**
- * The library's folders of voice recordings → [{ name, dir, days: its day folders' names, oldest first }]: a folder row
- * whose folder holds the importer's own (HELD) and a day folder at least. Never the home folder or the disk's root.
+ * The library's folders of voice recordings → [{ id, name, dir, dayFolders }]: a folder row whose folder holds the
+ * importer's own (HELD); `dayFolders` every yyyy-mm-dd folder in it, oldest first, whatever it holds. Never the home
+ * folder or the disk's root. The Recordings panel (../omi/recordings.cjs) lists these; Chat is told of voiceRecordings.
  */
-function voiceRecordings(rows, home = os.homedir()) {
+function recordingFolders(rows, home = os.homedir()) {
   const out = [];
   for (const row of rows || []) {
     const at = row && row.type === 'folder' ? row.folder_path || row.path : null;
@@ -77,10 +78,24 @@ function voiceRecordings(rows, home = os.homedir()) {
     if (dir === path.parse(dir).root || dir === path.resolve(home) || out.some((held) => held.dir === dir)) continue;
     const inside = listing(dir);
     if (!inside || !inside.some((entry) => entry.name === HELD && entry.isDirectory())) continue;
-    const days = inside.filter((entry) => entry.isDirectory() && DAY_RE.test(entry.name)).map((entry) => entry.name).sort();
-    if (days.length) out.push({ name: clean(row.name) || path.basename(dir), dir, days });
+    const dayFolders = inside.filter((entry) => entry.isDirectory() && DAY_RE.test(entry.name)).map((entry) => entry.name).sort();
+    out.push({ id: row.id || null, name: clean(row.name) || path.basename(dir), dir, dayFolders });
   }
   return out;
+}
+
+/** Whether a day folder holds a transcript (a .md): most hold audio alone until it is transcribed, or for good when it is held. */
+const hasTranscript = (dir) => (listing(dir) || []).some((entry) => entry.isFile() && entry.name.endsWith('.md'));
+
+/**
+ * The library's folders of voice recordings → [{ name, dir, days }], `days` the day folders that hold a transcript,
+ * oldest first (2026-12-11: a day of audio alone, which most are until transcribed, has nothing Chat can read, and
+ * "today's is …" sent it to an empty folder); a folder with no such day is left out.
+ */
+function voiceRecordings(rows, home = os.homedir()) {
+  return recordingFolders(rows, home)
+    .map(({ name, dir, dayFolders }) => ({ name, dir, days: dayFolders.filter((day) => hasTranscript(path.join(dir, day))) }))
+    .filter((folder) => folder.days.length);
 }
 
 const span = (days) => `${days.length} ${days.length === 1 ? 'day' : 'days'}${days.length === 1 ? `, ${days[0]}` : ` from ${days[0]} to ${days.at(-1)}`}`;
@@ -100,7 +115,7 @@ function dayRecord({ dataRoot = null, rows = [], home = os.homedir(), now = new 
   }
   for (const voice of voices) {
     const today = localDay(now);
-    lines.push(`voice recordings: ${voice.dir} ("${voice.name}": transcripts of what was said around the person; a folder a day named yyyy-mm-dd by their local date, a .md per conversation named by when it started; ${span(voice.days)}; ${voice.days.includes(today) ? `today's is ${today}` : `none yet for today, ${today}`}; never open its ${HELD} folder)`);
+    lines.push(`voice recordings: ${voice.dir} ("${voice.name}": transcripts of what was said around the person; a folder a day named yyyy-mm-dd by their local date, a .md per conversation named by when it started; those from Omi's cloud mark a turn "**Speaker A** · m:ss", minutes into the conversation, its words on the next line; ${span(voice.days)}; ${voice.days.includes(today) ? `today's is ${today}` : `none yet for today, ${today}`}; never open its ${HELD} folder)`);
   }
   return { lines, dirs: voices.map((voice) => voice.dir), closed: voices.map((voice) => path.join(voice.dir, HELD)) };
 }
@@ -115,4 +130,4 @@ function withDirs(dirs, more) {
 /** Whether `file` is inside an importer's own folder: a transcript kept out of Engelbart, or the importer's records. */
 const isHeld = (file) => path.resolve(String(file || '')).split(path.sep).includes(HELD);
 
-module.exports = { HELD, dayRecord, quickNotes, voiceRecordings, nowLine, localDay, withDirs, isHeld };
+module.exports = { HELD, DAY_RE, dayRecord, quickNotes, voiceRecordings, recordingFolders, hasTranscript, nowLine, localDay, withDirs, isHeld };

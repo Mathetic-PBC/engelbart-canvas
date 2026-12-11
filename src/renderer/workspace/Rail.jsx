@@ -20,6 +20,7 @@ import { carriesLibRows, writeLibDrag } from '../model/mention.js';
 import TrashPanel from '../post-its/TrashPanel.jsx';
 import { openSettings } from '../ui/Settings.jsx';
 import * as I from '../ui/SidebarIcons.jsx';
+import RecordingsPanel, { MicIcon, useHasRecordings } from './RecordingsPanel.jsx'; // Recordings (2026-12-11, the omi card)
 import {
   AddPicker, AgentsPanel, ContextMenu, Count, CreateProjectDialog, FolderDialog, LibraryPanel, Pill, PeekCard, ProjectFlyout,
   ProjectMenu, ProjectsPanel, RenameField, RowAction, SearchDialog, ShortcutsDialog, SiblingsPanel, SourcesPanel, Tip, panelEdge,
@@ -465,6 +466,7 @@ export default function Rail({
   // does: pressed (`onWindowOpen(id)`), dragged off the sidebar (`onWindowPull(id, point)`, the pointer still down), its ×.
   // `sideRef`: the sidebar's element, where a window let go is kept.
   windows = [], windowOver = false, onWindowOpen = () => {}, onWindowPull = () => {}, onWindowClose = () => {}, sideRef = null,
+  onOpenRecording = null, // Recordings (2026-12-11): a readable page of the voice recordings' (its path), opened on the Stage
 }) {
   const [opened, setOpened] = useStored(OPEN_KEY, {});
   const [panel, setPanel] = React.useState(null); // { kind, anchor, key?, ... }: one beside the sidebar at a time
@@ -498,6 +500,7 @@ export default function Rail({
     setPanel((now) => (now && now.kind === kind && (now.key || null) === (extra.key || null) ? null : { kind, anchor: kind === 'project' ? rectOfEl(element) : anchorOf(element), ...extra }));
   };
   const close = React.useCallback(() => setPanel(null), []);
+  const hasRecordings = useHasRecordings(library); // Recordings (2026-12-11)
   const panelKind = panel ? panel.kind : null;
   React.useEffect(() => { if (panelKind) onPanel(panelKind); }, [panelKind]); // eslint-disable-line react-hooks/exhaustive-deps
   React.useEffect(() => {
@@ -995,6 +998,8 @@ export default function Rail({
           <Row data-sb-trigger="agents" data-sb-fixed-row="agents" icon={<I.AgentsIcon />} label="Agents" active={!!(panel && panel.kind === 'agents')} right={<span style={{ flex: 'none', display: 'flex', alignItems: 'center', marginLeft: 4 }}><Pill summary={agentsSummary} data-sb-count="agents" /></span>} onClick={(event) => toggle('agents', event.currentTarget)} />
           <Row data-sb-trigger="library" data-sb-fixed-row="library" icon={<I.LibraryIcon />} label="Library" active={!!(panel && panel.kind === 'library')} right={<span data-sb-count="library" style={{ flex: 'none', marginLeft: 6, ...text(12, '#8f8f8f'), fontVariantNumeric: 'tabular-nums' }}>{libraryLabel(libraryTotal)}</span>} onClick={(event) => toggle('library', event.currentTarget)} />
           <Row data-sb-fixed-row="search" icon={<I.SearchIcon />} label="Search" active={searching} onClick={() => { close(); setSearching(true); }} />
+          {/* Recordings (2026-12-11): only while the library holds a folder of voice recordings (RecordingsPanel.jsx). */}
+          {hasRecordings && onOpenRecording && <Row data-sb-trigger="recordings" data-sb-fixed-row="recordings" icon={<MicIcon />} label="Recordings" active={!!(panel && panel.kind === 'recordings')} onClick={(event) => toggle('recordings', event.currentTarget)} />}
         </nav>
 
         {/* Projects: the shortlist, what is open under it, More. */}
@@ -1114,6 +1119,7 @@ export default function Rail({
         const title = folder ? folder.name : nameOf(hereId) || project.name;
         return <SourcesPanel anchor={panel.anchor} title={title} rows={list} activeId={activeRowId} removeLabel={() => (folder ? `Remove from ${folder.name}` : 'Remove from this project')} onOpen={onOpenRow} onRemove={folder ? (row) => onRemoveFromFolder(folder.id, row.id) : (row) => { if (inRail(row.id)) onRemoveRow(row); }} onOpenWorkspace={onOpenHeld} onClose={close} ignore={ignore('sources', panel.key)} />;
       })()}
+      {panel && panel.kind === 'recordings' && onOpenRecording && <RecordingsPanel anchor={panel.anchor} onOpen={onOpenRecording} onClose={close} ignore={ignore('recordings')} />}
       {panel && panel.kind === 'trash' && (postItTrash || workspaceTrash) && <TrashPanel anchor={panel.anchor} trash={postItTrash} workspaces={workspaceTrash} onClose={close} />}
 
       {searching && <SearchDialog projectId={project.id} workspaces={flatWorkspaces(roots)} rows={rows} library={library} inRail={inRail} onGoWorkspace={go} onOpen={(row) => onOpenRow(row)} onLink={(row) => Promise.resolve(onLinkRow(row)).catch(() => {})} onAddInput={(input) => onAddInput(input, null)} onClose={() => setSearching(false)} />}

@@ -37,6 +37,7 @@ const { githubRepo } = require('./sandbox/runs.cjs');
 const { candidate: pdfCandidate } = require('./store/web-pdfs.cjs');
 const { detect: detectSources } = require('./connect/scan.cjs');
 const folderAccess = require('./connect/folder-access.cjs');
+const { registerRecordings } = require('./omi/ipc.cjs'); // the Recordings panel (2026-12-11)
 
 const BUILD_LINE_RE = /^build> ([a-z0-9]{6,32})$/;
 const buildId = (value) => { if (typeof value !== 'string' || !/^[0-9a-f]{10}$/.test(value)) throw new TypeError('build id is invalid'); return value; };
@@ -503,6 +504,8 @@ function registerEngelbartIpc({ appearance = null, curius = null, ipcMain, trust
   // Build 5: group libraries. zotero-list's top is My Library and each group (zotero/mirror.cjs listLibraries); an item
   // is named by its ref, `<key>` for My Library's and `g<groupID>:<key>` for a group's (mirror.cjs parseRef), in
   // zotero-open and zotero-attach and on the finding, waiting and downloaded channels.
+  // The Recordings panel: the voice recordings' days, a readable page of a session, Engelbart Recorder (omi/ipc.cjs).
+  registerRecordings({ handle, withCtx, str });
   handle('zotero-list', (rel) => {
     const root = zoteroRoot();
     if (!root) return { error: 'Zotero is not connected' };
