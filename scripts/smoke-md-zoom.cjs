@@ -150,14 +150,20 @@ app.whenReady().then(async () => {
     /* ------------------------------------------------ a web page on the Stage: ⌘= in it zooms it, as before */
     await press(wc, '[data-stage] input[aria-label="Open on stage"]');
     await cmd(wc, 'T');
+    // The new tab's address field takes the keys once it is drawn and has the caret (typing straight after ⌘T loses
+    // the first letters to the tab before; seen in the VM 2026-12-11).
+    await until(() => js(wc, `(()=>{const a=document.activeElement;return !!a&&a.matches('[data-stage] input[aria-label="Open on stage"]')&&a.value===''})()`), 'the new tab\'s address field has the caret');
+    await pause(300);
     await typeKeys(wc, pageUrl);
     await key(wc, 'Enter', { ch: '\r' });
     const page = await until(() => webContents.getAllWebContents().find((w) => w.getURL().startsWith(pageUrl) && !w.isLoading()), 'the page loaded');
     page.focus();
     await pause(200);
-    await cmd(page, '=');
+    // main's before-input-event reads ⌘ on a Mac and Ctrl elsewhere (the VM is Linux)
+    const pageKey = (letter) => key(page, letter, { modifiers: [process.platform === 'darwin' ? 'meta' : 'control'] });
+    await pageKey('=');
     await until(() => Math.abs(page.getZoomFactor() - 1.1) < 0.001, 'the page at 110%');
-    await cmd(page, '0');
+    await pageKey('0');
     await until(() => Math.abs(page.getZoomFactor() - 1) < 0.001, 'the page at 100%');
     console.log('PASS a web page on the Stage still zooms by ⌘= and ⌘0 pressed in it (main, the shared steps)');
   } catch (error) {
