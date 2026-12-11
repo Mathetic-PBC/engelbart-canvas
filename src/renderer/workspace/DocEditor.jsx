@@ -59,7 +59,7 @@ import React from 'react';
 import { createPortal } from 'react-dom';
 import { HAMMER_PATHS } from '../model/hammer.js';
 import { parseLine, parseLines, codeBlocks, todoLine, esc, tokShown, ATTACH_RE, mathBlockHtml, textMathHtml, tokensOf, rawOffset, replyRawOffset, inlineHtml, highlight, fenceShown, isFence, isCode, isAnswer, isMarked, isInset, insetLine, lineText, sameLine, replyLine, titleLine, canonicalLine, retypedRow, listMark, renumberList, threads, turnText, holdsLink, isResearch, researchText, isRefine, refineLine, isAddress, sameAddress, madeMentionOf, madeKey, chatMention, mentionAt, folderPath, folderMentionAt, agentOf, answeredBy, askedNow, flattenPaste, selectionMarkdown, selectionHtml, withLinks, INLINE, AGENT_TOKEN, ATTRIBUTION_RE, BART_RE, FENCE_RE, BUILD_TOKEN, tokenOf, topicOfThread, whenShown, endsWhole } from '../model/doc.js';
-import { footnotes, insertFootnote, definitionAt, referenceAt } from '../model/footnote.js';
+import { footnotes, insertFootnote, definitionAt, referenceAt, renumberFootnotes, footCaret, addDefinitions, pastedFootnotes, withDefinitions, footMarks } from '../model/footnote.js';
 import { spellMarked, unchecked, wordsOf, wordNear, withFixes, checkWords, forgetSpelling } from '../model/spelling.js';
 import { fieldRows, isVerbRow, isFolderRow, folderRows, firstPick, parentRel } from '../model/rail.js';
 import { readFlags, readQuestion, readDiscover, withChoice, withMode, discoverSpans, modelOf, effortOf, buildRequestOf, EFFORT_LABELS } from '../../main/bart/question.cjs';
@@ -1200,6 +1200,7 @@ export default class DocEditor extends React.Component {
   // into it meanwhile: { text, caret, mark }, the steps from `mark` on given way to that one.
   setDoc(text, caret, undo = null) {
     const prev = this.docText();
+    ({ text, caret } = this.footFixed(prev, text, caret));
     if (prev !== text) {
       if (undo) this.history.length = Math.min(this.history.length, undo.mark);
       this.history.push(undo ? { text: undo.text, caret: undo.caret } : { text: prev, caret: this.caretInfo()?.anchor || null });
@@ -1210,6 +1211,18 @@ export default class DocEditor extends React.Component {
     if (caret) this.caret = caret;
   }
   setLines(fn, caret) { this.setDoc(fn(this.lines()).join('\n'), caret); }
+  // Footnotes numbered by where they stand (2026-12-11, model/footnote.js): an edit that took a reference out (fewer `[^`
+  // than before), or a paste that carried footnotes (pasteFoot, set by editorPaste just before its edit), is followed in
+  // the same step of undo by the note's footnotes numbered again in reading order, the paste's definitions among the
+  // note's own first. The caret moves with its line and its offset with the labels before it.
+  footFixed(prev, text, caret) {
+    const paste = this.pasteFoot; this.pasteFoot = null;
+    if (!paste && !(footMarks(text) < footMarks(prev))) return { text, caret };
+    let ls = text.split('\n');
+    if (paste && paste.defs.length) { const added = addDefinitions(ls, paste.defs); ls = added.lines; if (caret && caret.line != null) caret = { ...caret, line: added.at[caret.line] ?? caret.line }; }
+    const r = renumberFootnotes(ls);
+    return { text: r.lines.join('\n'), caret: footCaret(ls, r, caret) };
+  }
 
   /* ---------------------------------------------------------------- spellcheck (model/spelling.js) */
   // The words underlined in this note: { line, from, to, word, guess }, `from` and `to` in the text the caret moves
@@ -3884,6 +3897,11 @@ export default class DocEditor extends React.Component {
     // A quote's lines are all it holds (2026-10-07), so blank lines at the ends of a paste would only leave quote lines of
     // nothing, which cannot be edited away.
     if (p.type === 'quote') text = text.replace(/^\n+|\n+$/g, '');
+    // Footnotes pasted (2026-12-11, Hudson: "pasting one document with footnotes into another document with footnotes …
+    // just fix it and make it work"), whether the copy came from a note (its own lines), as plain text or from a page's
+    // HTML: the paste's labels made new, its definitions taken out to join the note's own and the whole note numbered in
+    // reading order, in the edit below (footFixed). Not in code, and not into a question (one line, its words as typed).
+    if (!isCode(p) && !isFence(p) && p.type !== 'bart') { const f = pastedFootnotes(ls, text); if (f) { text = f.text; this.pasteFoot = f; if (!text) { this.setLines((x) => x, { line: i, offset: c.anchor.offset }); return; } } }
     const same = c.anchor.line === c.focus.line;
     let a = same ? Math.min(c.anchor.offset, c.focus.offset) : c.anchor.offset, b = same ? Math.max(c.anchor.offset, c.focus.offset) : a;
     // `>` typed with no space, then a paste after it (2026-10-16): the quote is written `> ` and what was pasted, as when
@@ -3922,11 +3940,12 @@ export default class DocEditor extends React.Component {
     const sel = this.hostSel(); if (!sel || sel.isCollapsed || !e.clipboardData) return;
     const ends = this.selEnds(); if (!ends) return;
     const ls = this.lines(); if (ends.start.line === ends.end.line && this.cardsOf(ls).lines.has(ends.start.line)) return;
-    const text = selectionMarkdown(ls, ends.start, ends.end); if (!text) return;
+    // The definitions of the footnotes it holds go with it (2026-12-11), so a paste into another note brings them along.
+    const text = withDefinitions(selectionMarkdown(ls, ends.start, ends.end), ls); if (!text) return;
     e.preventDefault();
     e.clipboardData.setData('text/plain', text);
     e.clipboardData.setData('text/html', selectionHtml(text));
-    const over = this.across(); if (over) e.clipboardData.setData(OWN_LINES, this.acrossSource(over));
+    const over = this.across(); if (over) e.clipboardData.setData(OWN_LINES, withDefinitions(this.acrossSource(over), ls));
     if (cut && !this.props.readOnly && !this.deleteAcross()) { this.bulkDelete = true; document.execCommand('delete'); this.bulkDelete = false; }
   }
   // A drag that begins in a line that cannot be typed in (2026-11-16, Hudson: "fix copying of @bart messages they dont

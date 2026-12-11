@@ -5,8 +5,9 @@
 // look hard-wrapped (a list, code, lines that end where their sentences end) keeps its line breaks.
 
 const LIGATURES = { 'ﬀ': 'ff', 'ﬁ': 'fi', 'ﬂ': 'fl', 'ﬃ': 'ffi', 'ﬄ': 'ffl', 'ﬅ': 'st', 'ﬆ': 'st' };
-// A line that starts an item of its own: a bullet, a number (`1.`, `2)`, `(3)`), a letter (`a)`, `(b)`) or a reference (`[4]`).
-const ITEM_RE = /^(?:[•◦▪▫●○‣∙·\-–—*]\s|\(?\d{1,3}[.)]\s|\(?[a-z][.)]\s|\(\d{1,3}\)\s|\[\d{1,3}\]\s)/;
+// A line that starts an item of its own: a bullet, a number (`1.`, `2)`, `(3)`), a letter (`a)`, `(b)`), a reference (`[4]`)
+// or a Markdown footnote's definition (`[^4]:`, 2026-12-11: a paste carrying footnotes keeps each on its line).
+const ITEM_RE = /^(?:[•◦▪▫●○‣∙·\-–—*]\s|\(?\d{1,3}[.)]\s|\(?[a-z][.)]\s|\(\d{1,3}\)\s|\[\d{1,3}\]\s|\[\^[^\]\s]{1,40}\]:)/;
 // Where a sentence (or a heading, or a clause the next line may not carry on) ends.
 const END_RE = /[.!?:;]["'”’)\]]*$/;
 // A word split across two lines: a letter, then the hyphen the layout put there.
