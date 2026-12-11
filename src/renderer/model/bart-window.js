@@ -70,7 +70,7 @@ export function dragWindow(start, how, dx, dy, view) {
 
 /* Out of the app's window (2026-11-30, Hudson: "allow me t drag these prompt windows outside engelbart, just like cmd cmd
  * works on any screen"). A window dragged by its bar to the app window's edge or past it leaves it: it becomes a window of
- * its own on the desktop (BartWindow.jsx opens it, main/bart-window-out.cjs lets it open and floats it), under the pointer
+ * its own on the desktop (BartWindow.jsx opens it, main/bart-window-out.cjs lets it open), under the pointer
  * where the bar was held, its size kept. The edge counts as past it: a window that fills the screen (full screen, or as
  * wide as the display) has no outside the pointer can reach. */
 export const OUT_NAME = 'engelbart-bart-window:'; // the name main lets such a window open under, with the window's id after it

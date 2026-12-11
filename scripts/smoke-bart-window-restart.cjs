@@ -9,8 +9,8 @@ const { app, BrowserWindow } = require('electron');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
-const root = process.argv[2];
-const phase = process.argv[3];
+// (the last two: a Chromium switch given to electron, as the Linux VM's --no-sandbox, comes before the script in argv)
+const [root, phase] = process.argv.slice(-2);
 if (!root || !fs.existsSync(root) || !['first', 'second'].includes(phase)) { console.error('usage: smoke-bart-window-restart.cjs <empty folder> first|second'); process.exit(2); }
 app.setPath('userData', path.join(root, 'electron'));
 process.env.ENGELBART_HOME_DIR = root;

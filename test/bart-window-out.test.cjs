@@ -71,10 +71,13 @@ function fakes({ openerId = 7 } = {}) {
   return { opener, child, contents, calls };
 }
 
-test('kept over other apps and on every desktop, full-screen ones too, shown without the keyboard (not in a smoke)', () => {
+test('an ordinary window of the app\'s: never kept over other apps or on every desktop; shown without the keyboard (not in a smoke)', () => {
+  // 2026-12-11 (Hudson, Dec 1: "it shouldn't be fixed to anywhere. It should just be on whatever desktop, like an application")
   const { opener, child, calls } = fakes();
   attachBartWindow(child, opener, { name: 'engelbart-bart-window:a1' });
-  assert.deepEqual(calls.slice(0, 3), [['top', true, 'floating'], ['spaces', true, { visibleOnFullScreen: true, skipTransformProcessType: true }], ['showInactive']]);
+  assert.deepEqual(calls, [['showInactive']], 'no level and no desktops set: a BrowserWindow\'s own, the normal level on one desktop');
+  const made = bartWindowOptions({});
+  for (const key of ['alwaysOnTop', 'visibleOnAllWorkspaces', 'parent', 'modal', 'skipTaskbar', 'focusable', 'excludedFromShownWindowsMenu', 'type']) assert.equal(made[key], undefined, `${key} left as a window's own`);
   const hidden = fakes();
   attachBartWindow(hidden.child, hidden.opener, { name: 'engelbart-bart-window:a2', headless: true });
   assert.ok(!hidden.calls.some(([c]) => c === 'showInactive'), 'a smoke\'s run puts nothing on the desktop');

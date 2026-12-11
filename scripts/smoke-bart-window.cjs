@@ -158,7 +158,11 @@ app.whenReady().then(async () => {
     await pause(300);
     const placed = outWin.getBounds();
     assert.deepEqual([placed.x, placed.y, placed.width, placed.height], [at0.x + last.x - grab.x, at0.y + last.y - grab.y, inBox.w, inBox.h], `under the pointer where its bar was held, its size kept (${JSON.stringify(placed)})`);
-    assert.equal(outWin.isAlwaysOnTop(), true, 'over other apps, as the ⌘⌘ bar is');
+    // an ordinary window of the app's (2026-12-11): the normal level, one desktop, no parent window
+    assert.equal(outWin.isAlwaysOnTop(), false, 'not kept over other apps');
+    assert.equal(outWin.isVisibleOnAllWorkspaces(), false, 'on one desktop, not on every one');
+    assert.equal(outWin.getParentWindow(), null, 'a window of its own, not one held to the app window');
+    console.log('PASS out of the app it is an ordinary window: not over other apps, on one desktop, no parent');
     const outView = () => js(outWin.webContents, '(()=>{const w=document.querySelector("[data-bart-window-out]");return w?{title:w.getAttribute("aria-label"),doc:document.title,text:w.querySelector("[data-bart-window-body]").innerText.replace(/\\s+/g," ").trim()}:null})()');
     const shown = await outView();
     assert.equal(shown.title, 'and at sunset?');

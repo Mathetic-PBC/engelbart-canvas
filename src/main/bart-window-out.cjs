@@ -4,9 +4,14 @@
 // engelbart, just like cmd cmd works on any screen"). The app's page opens it (renderer workspace/BartWindow.jsx: a
 // window.open of about:blank under a name of this kind) and draws into it itself, so its words, its links and an answer
 // still being written stay the page's. Main lets that one kind of window open from the app's page and makes it a window
-// of its own: no frame, moved by its bar and sized from its edges, over other apps and on every desktop, full-screen ones
-// too, as the ⌘⌘ bar is (capture/window.cjs), and shown without taking the keyboard (it appears under a drag). It goes
-// when the page that drew it goes (a reload, the window closed, the page's process gone).
+// of its own: no frame, moved by its bar and sized from its edges, and shown without taking the keyboard (it appears under
+// a drag). It goes when the page that drew it goes (a reload, the window closed, the page's process gone).
+// It is an ordinary window of the app's (2026-12-11; Hudson, Dec 1: "Rather than being fixed to the screen on every
+// desktop like the Command command is, which makes sense for this, it shouldn't be fixed to anywhere. It should just be on
+// whatever desktop, like an application."): on the desktop it was dragged out on, at the normal level, so another app's
+// window goes over it, and among Engelbart's windows (the Window menu, ⌘`). Until then it was kept over other apps and
+// on every desktop, full-screen ones too, as the ⌘⌘ bar is (capture/window.cjs). Neither is set here, so neither is on:
+// a window made by window.open has no parent, and a BrowserWindow is made at the normal level, on one desktop.
 
 const NAME = /^engelbart-bart-window:[a-z0-9]{1,40}$/;
 const PREFIX = 'engelbart-bart-window:';
@@ -50,8 +55,6 @@ function attachBartWindow(child, opener, { name = '', openLink = () => {}, headl
   const id = String(name).slice(PREFIX.length);
   const key = `${opener.id} ${id}`;
   open.set(key, child);
-  child.setAlwaysOnTop(true, 'floating');
-  child.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true, skipTransformProcessType: true });
   child.webContents.setWindowOpenHandler(({ url }) => { openLink(url); return { action: 'deny' }; });
   child.webContents.on('will-navigate', (event, url) => { event.preventDefault(); openLink(event.url || url); });
   let byApp = false;

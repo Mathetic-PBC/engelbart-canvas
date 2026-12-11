@@ -9,8 +9,9 @@ import { dragWindow, placeWindow, leftApp, outBox, outFeatures, OUT_NAME, BAR_H,
 // Dragged by its bar to the app window's edge or past it (2026-11-30, Hudson: "allow me t drag these prompt windows outside
 // engelbart, just like cmd cmd works on any screen"), it leaves the app: a window on the desktop, under the pointer, that
 // goes on following it until it is let go (useOwnWindow). Then it is moved by its bar and sized from its edges as any
-// window is, stays over other apps and on every desktop as the ⌘⌘ bar does (main/bart-window-out.cjs), and closes with its
-// ×. It stays out until it is closed.
+// window is, sits on the desktop it went out on as any window of the app does, other apps' windows over it once they are
+// in front (2026-12-11, main/bart-window-out.cjs; over every app and on every desktop, as the ⌘⌘ bar is, before), and
+// closes with its ×. It stays out until it is closed.
 // Let go with the pointer over the sidebar (2026-11-30, Hudson: "allow me to drag these windows into the sidebar. To
 // essentially hide them, but then I can grab them very easily again"), from the app or from the desktop, it is kept there,
 // a row of the sidebar's Windows section (`onKeep`); while held over it, it is drawn as its bar alone, so the section under
