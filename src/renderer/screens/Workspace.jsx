@@ -5,6 +5,7 @@ import { matches as matchesShortcut } from '../../shared/shortcuts.cjs';
 import Rail from '../workspace/Rail.jsx';
 import DocTabs from '../workspace/DocTabs.jsx';
 import NotePicker from '../workspace/NotePicker.jsx';
+import { noteClosed, closedNotes } from '../model/closed-notes.js'; // ⌘T's closed notes (2026-12-11)
 import { BART_ITEM, CHAT_ITEM, BRAINSTORM_ITEM, DISCOVER_ITEM, CREATE_ITEM, askStarted, askProgressed, madeToOpen } from '../workspace/DocEditor.jsx';
 import DocPane from '../workspace/DocPane.jsx';
 import DocEditor from '../workspace/DocEditor.jsx';
@@ -1195,6 +1196,8 @@ export default function Workspace({ tree, library, initialWorkspaceId, initialTa
   const closeTab = (id) => {
     if (id === 'ws') return;
     flush(id === PROJECT_TAB ? 'project' : `note:${id}`);
+    // A note's tab is kept for ⌘T to bring back (2026-12-11, model/closed-notes.js); not the project page or an archive.
+    if (id !== PROJECT_TAB && !id.startsWith(ARCHIVE_TAB) && tabs.length > 1) noteClosed(project.id, tabs.find((tab) => tab.id === id));
     setTabs((current) => {
       if (current.length < 2 && current.some((tab) => tab.id === id)) return current;
       const next = current.filter((tab) => tab.id !== id);
@@ -2266,7 +2269,8 @@ export default function Workspace({ tree, library, initialWorkspaceId, initialTa
   };
   React.useEffect(() => addFrontNote(() => frontNoteRef.current && frontNoteRef.current()), []);
 
-  // The middle canvas's ⌘T opens the +'s note menu, as the + does; ⌘W closes the pane beside when it was clicked last, else
+  // The middle canvas's ⌘T opens the +'s note menu on the notes closed in this project, newest first (2026-12-11; Hudson,
+  // 2026-12-01: "add cmd t support for middle canvas so i can bring up closed notes"), the +'s own list when none was; ⌘W closes the pane beside when it was clicked last, else
   // the tab in front, never Workspace or the last tab (docClose); ⌘F opens find over the pane clicked last (DocFind.jsx),
   // and ⌘G / ⇧⌘G step through it while it is open.
   const [docFind, setDocFind] = React.useState(null); // { pane, focus, back } while ⌘F's card is open
@@ -2281,7 +2285,7 @@ export default function Workspace({ tree, library, initialWorkspaceId, initialTa
       const plus = notePlusRef.current;
       if (!plus || notePlus) return;
       const r = plus.getBoundingClientRect();
-      setNotePlus({ left: r.left, right: r.right, top: r.top, bottom: r.bottom, width: r.width });
+      setNotePlus({ left: r.left, right: r.right, top: r.top, bottom: r.bottom, width: r.width, closed: true });
     },
     closeTab: () => {
       const what = docClose({ tabs, active: activeTab, pane: sides.current.pane(), beside: beside.length });
@@ -2737,6 +2741,7 @@ export default function Workspace({ tree, library, initialWorkspaceId, initialTa
               onNew={(name) => makeNote(name, true)}
               onClose={closeNotePlus}
               onError={onError}
+              closed={notePlus.closed ? closedNotes(project.id) : null}
             />
           )}
           {topic && <button ref={notePlusRef} type="button" className="hov-tab-plus" data-note-plus="1" onClick={(event) => { const r = event.currentTarget.getBoundingClientRect(); setNotePlus(notePlus ? null : { left: r.left, right: r.right, top: r.top, bottom: r.bottom, width: r.width }); }} aria-label="Open or make a note" aria-expanded={!!notePlus} title="Open a note or make one" style={{ flex: 'none', alignSelf: 'flex-end', width: 28, height: 28, margin: '0 0 3px 6px', padding: 0, border: 0, borderRadius: '50%', background: 'transparent', cursor: 'pointer', font: '18px/1 var(--font-sans)', color: '#4d4d4d', transition: 'background 120ms' }}>+</button>}

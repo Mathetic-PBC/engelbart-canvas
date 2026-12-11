@@ -11,14 +11,16 @@ const NOTE_GLYPH = { type: 'md', tags: ['note'] };
  * The +'s menu beside the document's tabs (2026-09-25): a search over every note in the library, the caret in it from the
  * start, and New note. Nothing is made until New note is picked. ↑/↓ move, Enter picks, Esc closes (clears first).
  * `onPick(row)` opens a note, `onNew(name)` makes one; either may be async and the menu closes once it is done.
+ * `closed` (2026-12-11, ⌘T in the middle canvas): the notes closed in the project, newest first, listed before anything is
+ * typed (model/notepick.js).
  */
-export default function NotePicker({ anchor, library, openIds, inRail, onPick, onNew, onClose, onError }) {
+export default function NotePicker({ anchor, library, openIds, inRail, onPick, onNew, onClose, onError, closed = null }) {
   const [ref, placed] = usePlaced(anchor, { gap: 6, cap: 420 });
   const [q, setQ] = React.useState('');
   const [idx, setIdx] = React.useState(0);
   const [busy, setBusy] = React.useState(false);
   const fieldRef = React.useRef(null);
-  const rows = notePickRows({ query: q, library, openIds, inRail });
+  const rows = notePickRows({ query: q, library, openIds, inRail, closed }); // `closed`: opened by ⌘T, the notes closed first (2026-12-11)
   const at = rows.length ? Math.min(idx, rows.length - 1) : -1;
 
   // The panel is invisible for the frame in which it measures itself (ui/usePlaced.js), and an invisible field takes no focus.

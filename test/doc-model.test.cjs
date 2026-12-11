@@ -850,3 +850,47 @@ test('a paragraph set in (2026-11-21, Tab): two spaces a step, its text what fol
   assert.equal(selectionMarkdown(doc, { line: 1, offset: 0 }, { line: 1, offset: 3 }), 'set');
   assert.equal(selectionHtml('first\n  set in'), 'first<br>&nbsp;&nbsp;&nbsp;&nbsp;set in');
 });
+
+test('numbered rows count by where they stand: 1. a. i., children restart, the parent goes on (2026-11-30)', async () => {
+  // Hudson: "Children of a parent number should be a, and then a child of that should be i. It should not go 1 and then 2 is the child."
+  const { parseLines, listMark, numberLabel } = await load();
+  const marks = (ls) => parseLines(ls).map((p) => (p.type === 'list' ? listMark(p) : ''));
+  assert.deepEqual(marks(['1. first', '  1. child one', '  2. child two', '    1. grand one', '    2. grand two', '      1. deeper', '  3. child three', '2. second']),
+    ['1.', 'a.', 'b.', 'i.', 'ii.', '1.', 'c.', '2.']);
+  assert.deepEqual(marks(['1. x', '2. y', '  3. z', '  4. w', '5. v']), ['1.', '2.', 'a.', 'b.', '3.'], 'the file the old Enter and Tab wrote: drawn by place, not by its typed numbers');
+  assert.deepEqual(marks(['1. one', '   1. sub', '      1. deep', '2. two']), ['1.', 'a.', 'i.', '2.'], 'CommonMark three-space nesting');
+  assert.deepEqual(marks(['1. a', '1. b', '1. c']), ['1.', '2.', '3.'], 'a lazy list counts as Markdown does');
+  assert.deepEqual(marks(['Intro', '3. three', '4. four']), ['', '3.', '4.'], 'a list at the margin starts at its first number');
+  assert.deepEqual(marks(['1. a', '  5. nested', '  6. nested']), ['1.', 'a.', 'b.'], 'a nested list always starts at 1');
+  assert.deepEqual(marks(['1. a', '', '2. b', 'words', '1. c']), ['1.', '', '2.', '', '1.'], 'a blank line keeps the list; a paragraph ends it');
+  assert.deepEqual(marks(['1. a', '  more of a, set in', '2. b']), ['1.', '', '2.'], 'a paragraph set in stands inside it');
+  assert.deepEqual(marks(['1. a', '2) b', '3) c']), ['1.', '2)', '3)'], 'a new delimiter starts a new list at its own number');
+  assert.deepEqual(marks(['1. a', '- b', '1. c']), ['1.', '•', '1.'], 'a bullet at the same depth ends the numbered list');
+  assert.deepEqual(marks(['1. a', '  - b', '    1. c', '2. d']), ['1.', '•', 'a.', '2.'], 'the level counts numbered rows above, bullets between them aside');
+  assert.deepEqual(marks(['- b', '  1. c', '    1. d']), ['•', '1.', 'a.'], 'under bullets alone, numbering starts at 1.');
+  assert.deepEqual(marks(['1. a', '  1. b', '# Heading', '  1. c']), ['1.', 'a.', '', '1.'], 'a heading ends every list');
+  assert.deepEqual(marks(['1. a', '```', '1. code', '```']), ['1.', '', '', ''], 'code is not a row');
+  const ps = parseLines(['- bullet', '- [ ] task', 'a. typed letter', '  a. set in letter']);
+  assert.deepEqual(ps[0], { type: 'list', depth: 0, text: 'bullet' }, 'a bullet is read as it was');
+  assert.deepEqual(ps[1], { type: 'todo', depth: 0, done: false, text: 'task' });
+  assert.deepEqual([ps[2].type, ps[2].text, ps[3].type, ps[3].text, ps[3].depth], ['p', 'a. typed letter', 'p', 'a. set in letter', 1], 'letters typed are text');
+  assert.equal(listMark(parseLines(['1. a', '  7) b'])[1]), 'a)', 'the delimiter typed is kept');
+  assert.equal(listMark({ type: 'list', depth: 1, text: 'x', num: 4, delim: '.' }), '4.', 'a row read alone draws its number as typed (an answer line)');
+  assert.deepEqual([1, 2, 26, 27, 28, 52, 53].map((n) => numberLabel(n, 1)), ['a', 'b', 'z', 'aa', 'ab', 'az', 'ba']);
+  assert.deepEqual([1, 2, 3, 4, 9, 14, 40, 3999].map((n) => numberLabel(n, 2)), ['i', 'ii', 'iii', 'iv', 'ix', 'xiv', 'xl', 'mmmcmxcix']);
+  assert.deepEqual([numberLabel(4000, 2), numberLabel(0, 0), numberLabel(3, 3), numberLabel(3, 4), numberLabel(3, 5)], ['4000', '0', '3', 'c', 'iii'], 'past what roman counts: digits; levels go round');
+});
+
+test('renumberList writes a list as it is drawn: a row set under another starts at 1, the rest go on (2026-11-30)', async () => {
+  const { renumberList } = await load();
+  assert.deepEqual(renumberList(['1. first', '  2. moved'], 1, true), ['1. first', '  1. moved'], 'Tab on the row Enter made: its own count');
+  assert.deepEqual(renumberList(['1. first', '  1. a', '  3. b', '3. back'], 3, true), ['1. first', '  1. a', '  2. b', '2. back'], 'set back out: it follows the parent');
+  assert.deepEqual(renumberList(['- x', '  1. a', '2. b', '  2. c'], 2, true), ['- x', '  1. a', '1. b', '  1. c'], 'a row that starts a list at the margin after a move starts at 1');
+  assert.deepEqual(renumberList(['Intro', '3. three', '3. four'], 2), ['Intro', '3. three', '4. four'], 'a list keeps the number it starts at');
+  const other = ['1. a', '1. b', '', 'words', '1. c', '1. d'];
+  assert.deepEqual(renumberList(other, 5), ['1. a', '1. b', '', 'words', '1. c', '2. d'], 'only the list holding the row is written');
+  const same = ['1. a', '2. b'];
+  assert.equal(renumberList(same, 1), same, 'nothing to write: the same lines');
+  const bullets = ['- a', '  - b'];
+  assert.equal(renumberList(bullets, 1, true), bullets, 'bullets are never written');
+});

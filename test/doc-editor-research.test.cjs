@@ -116,7 +116,7 @@ test('drawn: the box stands in the card of the reply that asked for it (2026-10-
   assert.match(head, /contenteditable="false"/, 'its line is never edited in place');
   assert.match(head, />Research<\/span><span[^>]*> · <\/span><span data-chip="\d+"[^>]*><span class="bart-level" data-act="pick"[^>]*>Standard<span[^>]*><svg[^]*?<\/svg><\/span><\/span><\/span><span[^>]*margin:-4px -6px -4px auto[^>]*><button type="button" class="bart-fold" data-act="fold" data-turn="\d+" aria-expanded="true" aria-label="Collapse" title="Collapse"><svg[^]*?<\/svg><\/button><\/span><\/div>/, 'the box collapses alone, from its top right, a chevron');
   assert.ok(!head.replace(/ data-raw="[^"]*"/, '').includes('how do tutors'), 'the first box does not repeat the question above it');
-  assert.match(head, /data-box-status="finished"[^>]*>.*Finished in 2 s · Opus high<\/span><button type="button" class="bart-reply" data-act="restartresearch" data-row="\d+"[^>]*>Run again<\/button>/, 'under it its status row (2026-10-16, David\'s mockup): how long, the model, Run again');
+  assert.match(head, /data-box-status="finished"[^>]*>.*Finished in 2 s · Opus high<\/span><span[^>]*><button class="bart-ic" data-act="copybart" data-turn="\d+" aria-label="Copy"[^>]*>[^]*?<\/span><\/span><button type="button" class="bart-reply" data-act="restartresearch" data-row="\d+"[^>]*>Run again<\/button>/, 'under it its status row (2026-10-16, David\'s mockup): how long, the model, Copy (2026-11-30, Hudson), Run again');
   const foot = html.slice(html.indexOf(`data-foot="${box}"`));
   assert.ok(!foot.slice(0, foot.indexOf('</div>')).includes('data-act="fold"'), 'nothing to collapse on the box\'s foot');
   assert.ok(!replyFoot.slice(0, replyFoot.indexOf('</div>')).includes('data-act="fold"'), 'the reply\'s Collapse is not on its foot (2026-10-15)');
@@ -571,4 +571,39 @@ test('interrupted and failed boxes have no dot before what they say', () => {
     const m = stateOf(name), row = rowOf(m.html(), boxAt(m));
     assert.ok(!/border-radius:50%;background:/.test(row.split('data-box-status')[1] || ''), name);
   }
+});
+
+test('a research box collapses while it searches (2026-12-11; Hudson, 2026-12-01: "i should be able to collapse research"): its head\'s chevron hides the answer so far and the steps, Stop stays, and the guide lands folded', () => {
+  const asks = { run1: { agent: 'discover', activity: 'Reading paulgraham.com', lines: ['## Start here', '', '**A paper so far**'], log: ['Searched', 'Read a page'] } };
+  const m = mounted(conversation(RUNNING), { asks }), box = boxAt(m);
+  const open = m.html();
+  assert.match(rowOf(open, box), /data-box-state="running"[^]*<button type="button" class="bart-fold" data-act="foldrun" data-ask="run1" data-turn="\d+" aria-expanded="true" aria-label="Collapse" title="Collapse"><svg[^>]*><path d="m6 9 6 6 6-6"><\/path><\/svg><\/button>/, 'running, its head has the Collapse a finished box has');
+  assert.match(rowOf(open, box + 1), /data-stream="run1"/, 'open: the answer so far');
+  m.editor.openLogs.add('run1');
+  assert.match(rowOf(m.html(), box + 1), /Read a page/, 'open: its steps, when opened');
+  m.click('foldrun', { ask: 'run1', turn: String(box) });
+  const shut = m.html();
+  assert.match(rowOf(shut, box), /data-act="foldrun" data-ask="run1"[^>]*aria-expanded="false" aria-label="Expand" title="Expand"><svg[^>]*><path d="m9 18 6-6-6-6"><\/path><\/svg>/, 'collapsed: Expand, the chevron pointing right');
+  const row = rowOf(shut, box + 1);
+  assert.ok(!row.includes('data-stream=') && !row.includes('A paper so far'), 'collapsed: no answer so far');
+  assert.ok(!row.includes('Read a page'), 'collapsed: the steps closed');
+  assert.match(row, /Reading paulgraham\.com[^]*2 steps[^]*data-act="stopask" data-ask="run1"[^>]*>Stop</, 'what it is doing, its steps\' count and Stop stay');
+  assert.deepEqual(m.lines(), conversation(RUNNING), 'nothing written while it runs: the pending line is main\'s');
+  // Expand and collapse again; then the guide lands where the pending line was.
+  m.click('foldrun', { ask: 'run1', turn: String(box) });
+  assert.match(rowOf(m.html(), box + 1), /data-stream="run1"/, 'expanded again');
+  m.click('foldrun', { ask: 'run1', turn: String(box) });
+  const before = m.props.text;
+  m.props.text = conversation(DONE).join('\n'); m.props.asks = {};
+  m.editor.componentDidUpdate({ ...m.props, text: before }, m.editor.state);
+  const ls = m.lines();
+  assert.ok(ls.slice(box + 1, box + 1 + DONE.length).every((l) => l.startsWith('bart+>')), 'the guide landed folded');
+  assert.equal(ls[box], `@discover --research ${BRIEF}`);
+  assert.match(rowOf(m.html(), box), /data-act="fold"[^>]*aria-expanded="false" aria-label="Expand"/, 'and the box is its folded row, Expand opening it');
+  assert.equal(m.editor.foldedRuns.size, 0, 'the run let go');
+  // A box not collapsed lands open.
+  const n = mounted(conversation(RUNNING), { asks: { run1: { agent: 'discover' } } });
+  const was = n.props.text; n.props.text = conversation(DONE).join('\n'); n.props.asks = {};
+  n.editor.componentDidUpdate({ ...n.props, text: was }, n.editor.state);
+  assert.ok(!n.lines().some((l) => l.startsWith('bart+>')), 'open');
 });

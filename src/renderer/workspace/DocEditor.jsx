@@ -58,8 +58,8 @@
 import React from 'react';
 import { createPortal } from 'react-dom';
 import { HAMMER_PATHS } from '../model/hammer.js';
-import { parseLine, parseLines, codeBlocks, todoLine, esc, tokShown, ATTACH_RE, mathBlockHtml, textMathHtml, tokensOf, rawOffset, replyRawOffset, inlineHtml, highlight, fenceShown, isFence, isCode, isAnswer, isMarked, isInset, insetLine, lineText, sameLine, replyLine, titleLine, canonicalLine, retypedRow, listMark, threads, turnText, holdsLink, isResearch, researchText, isRefine, refineLine, isAddress, sameAddress, madeMentionOf, madeKey, chatMention, mentionAt, folderPath, folderMentionAt, agentOf, answeredBy, askedNow, flattenPaste, selectionMarkdown, selectionHtml, withLinks, INLINE, AGENT_TOKEN, ATTRIBUTION_RE, BART_RE, FENCE_RE, BUILD_TOKEN, tokenOf, topicOfThread, whenShown, endsWhole } from '../model/doc.js';
-import { footnotes, insertFootnote, definitionAt, referenceAt } from '../model/footnote.js';
+import { parseLine, parseLines, codeBlocks, todoLine, esc, tokShown, ATTACH_RE, mathBlockHtml, textMathHtml, tokensOf, rawOffset, replyRawOffset, inlineHtml, highlight, fenceShown, isFence, isCode, isAnswer, isMarked, isInset, insetLine, lineText, sameLine, replyLine, titleLine, canonicalLine, retypedRow, listMark, renumberList, threads, turnText, holdsLink, isResearch, researchText, isRefine, refineLine, isAddress, sameAddress, madeMentionOf, madeKey, chatMention, mentionAt, folderPath, folderMentionAt, agentOf, answeredBy, askedNow, flattenPaste, selectionMarkdown, selectionHtml, withLinks, INLINE, AGENT_TOKEN, ATTRIBUTION_RE, BART_RE, FENCE_RE, BUILD_TOKEN, tokenOf, topicOfThread, whenShown, endsWhole } from '../model/doc.js';
+import { footnotes, insertFootnote, definitionAt, referenceAt, renumberFootnotes, footCaret, addDefinitions, pastedFootnotes, withDefinitions, footMarks } from '../model/footnote.js';
 import { spellMarked, unchecked, wordsOf, wordNear, withFixes, checkWords, forgetSpelling } from '../model/spelling.js';
 import { fieldRows, isVerbRow, isFolderRow, folderRows, firstPick, parentRel } from '../model/rail.js';
 import { readFlags, readQuestion, readDiscover, withChoice, withMode, discoverSpans, modelOf, effortOf, buildRequestOf, EFFORT_LABELS } from '../../main/bart/question.cjs';
@@ -576,6 +576,10 @@ export default class DocEditor extends React.Component {
   history = []; future = []; caret = null; lastHtml = ''; lastKey = null; selRaw = null; openKey = ''; copied = null; copiedT = null;
   syncing = false; wantFocus = false; wantAnchor = false; composing = false; mounted = false; timers = new Set(); held = false; downOnRoot = false; downOnPage = false;
   openLogs = new Set(); // asks whose list of steps is open
+  // Research boxes collapsed while they search (2026-12-11; Hudson, 2026-12-01: "i should be able to collapse research"):
+  // askId → the box's line. Nothing is in the file while it runs (its pending line is main's to replace); the guide lands
+  // folded (foldLanded), as a conversation collapsed at work lands its answer hidden.
+  foldedRuns = new Map();
   madeOpen = new Set(); // @create's files opened inline in their frame (madeKey); clock: the timer that moves running rows' m:ss
   clock = null;
   waits = new Map(); // Deep research searches counting down (waitResearch): askId → { ask, left, timer }
@@ -758,6 +762,7 @@ export default class DocEditor extends React.Component {
 
   componentDidUpdate(prevProps, prevState) {
     this.autoCollapse();
+    if (prevProps.text !== this.props.text && this.foldedRuns.size) this.foldLanded();
     Promise.resolve().then(() => this.runClock()); // once this update has drawn (or patched) the rows
     if (prevProps.text !== this.props.text || prevProps.madeFiles !== this.props.madeFiles || prevProps.docKey !== this.props.docKey) this.needMade();
     // The @ menu opening and closing (a line's or a follow-up field's): the workspace asks for what things say then (MATH-29).
@@ -1195,6 +1200,7 @@ export default class DocEditor extends React.Component {
   // into it meanwhile: { text, caret, mark }, the steps from `mark` on given way to that one.
   setDoc(text, caret, undo = null) {
     const prev = this.docText();
+    ({ text, caret } = this.footFixed(prev, text, caret));
     if (prev !== text) {
       if (undo) this.history.length = Math.min(this.history.length, undo.mark);
       this.history.push(undo ? { text: undo.text, caret: undo.caret } : { text: prev, caret: this.caretInfo()?.anchor || null });
@@ -1205,6 +1211,18 @@ export default class DocEditor extends React.Component {
     if (caret) this.caret = caret;
   }
   setLines(fn, caret) { this.setDoc(fn(this.lines()).join('\n'), caret); }
+  // Footnotes numbered by where they stand (2026-12-11, model/footnote.js): an edit that took a reference out (fewer `[^`
+  // than before), or a paste that carried footnotes (pasteFoot, set by editorPaste just before its edit), is followed in
+  // the same step of undo by the note's footnotes numbered again in reading order, the paste's definitions among the
+  // note's own first. The caret moves with its line and its offset with the labels before it.
+  footFixed(prev, text, caret) {
+    const paste = this.pasteFoot; this.pasteFoot = null;
+    if (!paste && !(footMarks(text) < footMarks(prev))) return { text, caret };
+    let ls = text.split('\n');
+    if (paste && paste.defs.length) { const added = addDefinitions(ls, paste.defs); ls = added.lines; if (caret && caret.line != null) caret = { ...caret, line: added.at[caret.line] ?? caret.line }; }
+    const r = renumberFootnotes(ls);
+    return { text: r.lines.join('\n'), caret: footCaret(ls, r, caret) };
+  }
 
   /* ---------------------------------------------------------------- spellcheck (model/spelling.js) */
   // The words underlined in this note: { line, from, to, word, guess }, `from` and `to` in the text the caret moves
@@ -1498,7 +1516,8 @@ export default class DocEditor extends React.Component {
       const label = wait ? esc(doing) : ask ? `${esc(doing)}${ask.name ? ` · ${esc(ask.name)} ${esc(ask.effort)}` : ''}` : 'No answer came back: the run was interrupted.';
       const story = ask && ask.trace ? traceHtml(ask.trace, { writing: ask.activity === 'Writing' }) : '';
       // Told as a trace, the steps are its lines (a run of lookups is one); else each thing done.
-      const log = story ? ask.trace.groups.flatMap((group) => group.lines) : (ask && ask.log) || [], open = this.openLogs.has(p.id);
+      const shut = !!at && at.box && this.foldedRuns.has(p.id); // a research box collapsed while it searches: its status row alone
+      const log = story ? ask.trace.groups.flatMap((group) => group.lines) : (ask && ask.log) || [], open = this.openLogs.has(p.id) && !shut;
       // The answer so far is not the answer: smaller and grey. No rule beside it (2026-09-21); it starts where the answer's
       // text will, so nothing moves sideways when the answer lands. No mark pulsing where the next words go (2026-10-16, David).
       const cursor = '';
@@ -1525,7 +1544,7 @@ export default class DocEditor extends React.Component {
       // The answer so far is in a box of its own, as tall as min(240px, 35vh) at most (2026-10-13): a long answer scrolls
       // inside it, on its newest line unless the person scrolled up in it (placeStreams), and the card does not grow to
       // fill the pane or push the line being typed below it out of view. The log and the activity row stay under it.
-      const box = written ? `<div data-stream="${esc(p.id)}" style="max-height:${STREAM_CAP};overflow-y:auto">${written}</div>` : '';
+      const box = written && !shut ? `<div data-stream="${esc(p.id)}" style="max-height:${STREAM_CAP};overflow-y:auto">${written}</div>` : '';
       // A research box's running row is the foot of the box's own card (researchHtml), which it closes.
       const boxed = !!at && at.box;
       return `<div ${raw} data-pending="${esc(p.id)}" contenteditable="false" data-readonly="1" style="user-select:none;cursor:default;padding:${boxed ? 0 : at ? 12 : 2}px 16px 12px;background:#fafafa;border-radius:${radius(!at, closes)};margin-bottom:${closes ? '8px' : '0'};color:#8f8f8f;font:13px/1.5 var(--font-sans)">`
@@ -2541,6 +2560,13 @@ export default class DocEditor extends React.Component {
         const all = this.collapsesThread(thread, turn), label = turn.folded ? 'Expand' : all ? 'Collapse conversation' : 'Collapse';
         return `<span style="flex:none;display:inline-flex;margin:-4px -6px -4px auto;padding-left:10px"><button type="button" class="bart-fold" data-act="fold" data-turn="${turn.q}" aria-expanded="${!turn.folded}" aria-label="${label}" title="${label}">${turn.folded ? ICON.folded : ICON.open}</button></span>`;
       })() : '')
+      // Searching (2026-12-11; Hudson, 2026-12-01: "i should be able to collapse research", the box's answer so far filling
+      // his conversation), the same chevron: collapsed, the box is its head and its one status row (Stop, the steps), no
+      // answer so far; the guide lands folded.
+      + (state === 'running' && turn.pending ? (() => {
+        const shut = this.foldedRuns.has(turn.pending), label = shut ? 'Expand' : 'Collapse';
+        return `<span style="flex:none;display:inline-flex;margin:-4px -6px -4px auto;padding-left:10px"><button type="button" class="bart-fold" data-act="foldrun" data-ask="${esc(turn.pending)}" data-turn="${turn.q}" aria-expanded="${!shut}" aria-label="${label}" title="${label}">${shut ? ICON.folded : ICON.open}</button></span>`;
+      })() : '')
       + '</div>';
     const running = state === 'running', status = running || (done && turn.folded) ? '' : this.boxStatusHtml(ls, i, turn, state, can);
     // A card of its own (2026-10-16, David), white and ruled, inside the reply's card where it stood: running, it goes on
@@ -2575,8 +2601,17 @@ export default class DocEditor extends React.Component {
       : state === 'ready' ? `<button type="button" class="bart-go" data-act="startresearch" data-row="${i}" style="${blue}">${icon('<path d="M7 4.5v15l12-7.5z" fill="currentColor"></path>', 10, 1.5)}Start research</button>`
       : state === 'finished' ? `<button type="button" class="bart-reply" data-act="restartresearch" data-row="${i}" style="user-select:none;flex:none">Run again</button>`
       : `<button type="button" class="bart-go" data-act="restartresearch" data-row="${i}" style="${blue}">${icon('<path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"></path><path d="M3 3v5h5"></path>', 12, 2.2)}Restart</button>`;
+    // Finished, its guide can be copied from here as from its foot (copyHtml), read only too: Copy is no change.
+    const copy = state === 'finished' ? this.copyHtml(turn.q, 'right') : '';
     return `<div data-box-status="${state}" style="display:flex;align-items:center;gap:10px;min-height:28px;margin-top:8px;font:13px/1.5 var(--font-sans);color:#8f8f8f">`
-      + mark + `<span style="flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(said)}</span>` + action + '</div>';
+      + mark + `<span style="flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(said)}</span>` + copy + action + '</div>';
+  }
+  // An answer's Copy (copybart, copyText): the icon on its foot, and on a finished research box's status row too
+  // (2026-11-30, Hudson: "I should also be able to copy the results of our research, not just a BART"), where the only
+  // Copy in sight was the one over the box, on Discover's reply, which copies that reply.
+  copyHtml(q, side) {
+    const copied = this.copied === `bart${q}`;
+    return `<span style="flex:none;position:relative;display:inline-flex;"><button class="bart-ic" data-act="copybart" data-turn="${q}" aria-label="Copy" ${copied ? 'style="color:#8f8f8f"' : ''}>${ICON.copy}</button><span class="bart-tip" style="${side}:0">${copied ? 'Copied' : 'Copy'}</span></span>`;
   }
   // The foot of one turn (Answer Card): its button row (2026-10-13, inside the card, under the answer, no line above it).
   // On the left Copy and Regenerate as icons (no Reply since 2026-10-16: the reply field is always under the last turn), with a live card's Skip and Wrap up; on the right Collapse or Expand and Delete. What the
@@ -2590,7 +2625,6 @@ export default class DocEditor extends React.Component {
   footHtml({ raw, q, text, folded, closes, plain = false, busy = false, box = false, refine = null, guide = null }) {
     const wrap = (inner, extra = '') => `<span style="flex:none;position:relative;display:inline-flex;${extra}">${inner}</span>`;
     const tip = (label, side) => `<span class="bart-tip" style="${side}:0">${label}</span>`;
-    const copied = this.copied === `bart${q}`;
     const ls = this.lines();
     // A live card's Skip, and @brainstorm's Wrap up (2026-10-13: off the card, which is drawn as an answer, onto its foot),
     // but not on the card a conversation opens with (2026-10-16: a `focus` card; nothing to wrap up yet).
@@ -2598,7 +2632,7 @@ export default class DocEditor extends React.Component {
     const lefts = [
       // Refine (2026-10-15): on the reply that said what Discover will look for.
       ...(refine != null ? [`<button type="button" class="bart-reply" data-act="refine" data-thread="${refine}" style="user-select:none;flex:none;margin-right:4px">Refine</button>`] : []),
-      wrap(`<button class="bart-ic" data-act="copybart" data-turn="${q}" aria-label="Copy" ${copied ? 'style="color:#8f8f8f"' : ''}>${ICON.copy}</button>${tip(copied ? 'Copied' : 'Copy', 'left')}`),
+      this.copyHtml(q, 'left'),
       ...(box ? [] : [wrap(`<button class="bart-ic" data-act="regen" data-turn="${q}" data-quiet="1"${plain ? ' data-plain="1"' : ''} aria-label="Regenerate"${busy ? ' disabled' : ''}>${ICON.regenerate}</button>${tip(busy ? 'Regenerate once it answers' : 'Regenerate', 'left')}`)]),
       ...(answering ? [`<button type="button" class="bart-text" data-act="cardskip" data-turn="${q}" style="user-select:none;flex:none;margin-left:6px">Skip</button>`] : []),
       ...(answering && fixedStep(live.agent) && live.card.card !== 'focus' ? [`<button type="button" class="bart-text" data-act="cardwrap" data-turn="${q}" style="user-select:none;flex:none;margin-left:6px">Wrap up</button>`] : []),
@@ -3632,9 +3666,11 @@ export default class DocEditor extends React.Component {
       }
       // An empty paragraph set in steps back out, as an empty row does; one with text is continued at its depth (sameLine).
       if (isInset(p) && !p.text.trim()) { this.indent(i, -1); this.caret = { line: i, offset: 0 }; return; }
-      const head = cur.slice(0, a), tail = cur.slice(b), l1 = sameLine(p, head), l2 = p.type === 'todo' ? todoLine(p.depth, false, tail) : p.type === 'fndef' ? tail : p.num != null ? sameLine({ ...p, num: p.num + 1 }, tail) : sameLine(p, tail);
+      // A numbered row's next is the number after the one it draws (2026-11-30: numberRows), and the list's other rows are
+      // written as they are drawn (renumberList), so the file counts as the page does.
+      const head = cur.slice(0, a), tail = cur.slice(b), l1 = sameLine(p, head), l2 = p.type === 'todo' ? todoLine(p.depth, false, tail) : p.type === 'fndef' ? tail : p.num != null ? sameLine({ ...p, num: (p.value ?? p.num) + 1 }, tail) : sameLine(p, tail);
       if (isInset(p)) this.heldInset = i + 1; // Enter from a paragraph set in: the line it makes is set in the same, empty or not
-      this.setLines((x) => { const out = [...x]; out[i] = l1; out.splice(i + 1, 0, l2); return out; }, { line: i + 1, offset: 0 });
+      this.setLines((x) => { const out = [...x]; out[i] = l1; out.splice(i + 1, 0, l2); return p.num != null ? renumberList(out, i + 1) : out; }, { line: i + 1, offset: 0 });
       this.setState({ activeLine: i + 1, mention: null }); return;
     }
     // Beside a picture alone on its line (2026-10-15, David): Backspace after it or Delete before it takes it away (an
@@ -3861,6 +3897,11 @@ export default class DocEditor extends React.Component {
     // A quote's lines are all it holds (2026-10-07), so blank lines at the ends of a paste would only leave quote lines of
     // nothing, which cannot be edited away.
     if (p.type === 'quote') text = text.replace(/^\n+|\n+$/g, '');
+    // Footnotes pasted (2026-12-11, Hudson: "pasting one document with footnotes into another document with footnotes …
+    // just fix it and make it work"), whether the copy came from a note (its own lines), as plain text or from a page's
+    // HTML: the paste's labels made new, its definitions taken out to join the note's own and the whole note numbered in
+    // reading order, in the edit below (footFixed). Not in code, and not into a question (one line, its words as typed).
+    if (!isCode(p) && !isFence(p) && p.type !== 'bart') { const f = pastedFootnotes(ls, text); if (f) { text = f.text; this.pasteFoot = f; if (!text) { this.setLines((x) => x, { line: i, offset: c.anchor.offset }); return; } } }
     const same = c.anchor.line === c.focus.line;
     let a = same ? Math.min(c.anchor.offset, c.focus.offset) : c.anchor.offset, b = same ? Math.max(c.anchor.offset, c.focus.offset) : a;
     // `>` typed with no space, then a paste after it (2026-10-16): the quote is written `> ` and what was pasted, as when
@@ -3899,11 +3940,12 @@ export default class DocEditor extends React.Component {
     const sel = this.hostSel(); if (!sel || sel.isCollapsed || !e.clipboardData) return;
     const ends = this.selEnds(); if (!ends) return;
     const ls = this.lines(); if (ends.start.line === ends.end.line && this.cardsOf(ls).lines.has(ends.start.line)) return;
-    const text = selectionMarkdown(ls, ends.start, ends.end); if (!text) return;
+    // The definitions of the footnotes it holds go with it (2026-12-11), so a paste into another note brings them along.
+    const text = withDefinitions(selectionMarkdown(ls, ends.start, ends.end), ls); if (!text) return;
     e.preventDefault();
     e.clipboardData.setData('text/plain', text);
     e.clipboardData.setData('text/html', selectionHtml(text));
-    const over = this.across(); if (over) e.clipboardData.setData(OWN_LINES, this.acrossSource(over));
+    const over = this.across(); if (over) e.clipboardData.setData(OWN_LINES, withDefinitions(this.acrossSource(over), ls));
     if (cut && !this.props.readOnly && !this.deleteAcross()) { this.bulkDelete = true; document.execCommand('delete'); this.bulkDelete = false; }
   }
   // A drag that begins in a line that cannot be typed in (2026-11-16, Hudson: "fix copying of @bart messages they dont
@@ -4196,6 +4238,7 @@ export default class DocEditor extends React.Component {
         this.copiedT = this.timer(() => { this.copied = null; this.lastHtml = null; this.forceUpdate(); }, 1400);
         return;
       }
+      if (k === 'foldrun') { this.foldRun(act.dataset.ask, Number(act.dataset.turn)); return; }
       if (k === 'asklog') { const id = act.dataset.ask; if (this.openLogs.has(id)) this.openLogs.delete(id); else this.openLogs.add(id); this.patchPending(); return; }
       if (k.startsWith('build') && act.dataset.buildId) { this.buildAct(k, act.dataset.buildId, act.dataset.runName); return; }
       if (k === 'cancelwait') { this.cancelWait(act.dataset.ask); return; }
@@ -4856,6 +4899,25 @@ export default class DocEditor extends React.Component {
     this.setLines((x) => x.map((l, j) => { if (j < turn.from || j > turn.to) return l; const p = parseLine(l); return p.type === 'reply' ? replyLine(p.text, to).trimEnd() : l; }));
     this.setState({ activeLine: null, mention: null });
   }
+  // A research box's Collapse while it searches (researchHtml): drawn shut or open again; kept by its run, with its line,
+  // so its guide lands folded (foldLanded).
+  foldRun(id, q) {
+    if (!id) return;
+    if (this.foldedRuns.has(id)) this.foldedRuns.delete(id); else this.foldedRuns.set(id, this.lines()[q] ?? '');
+    this.forceUpdate();
+  }
+  // A guide landed (its pending line gone) for a box collapsed while it searched: its answer folded, as that box's Collapse
+  // folds it once finished. Not a step of undo, as autoCollapse's folds are not. A run whose box is gone is let go.
+  foldLanded() {
+    const ls = this.lines(), ps = this.parsedOf(ls); let out = null;
+    for (const [id, line] of [...this.foldedRuns]) {
+      if (ls.includes(`bart~> ${id}`)) continue;
+      this.foldedRuns.delete(id);
+      const turn = threads(ls, ps).flatMap((t) => t.turns).find((t) => ls[t.q] === line && isResearch(ps[t.q]) && t.answered && !t.pending && !t.folded);
+      if (turn && this.props.onChange && !this.props.readOnly) out = foldTurns(out || ls, [turn]);
+    }
+    if (out) this.props.onChange(out.join('\n'));
+  }
   // A turn's Collapse (2026-10-13, David): it folds that exchange alone, to a line at the top of its card, whatever else in
   // its conversation is at work. The first exchange of a titled conversation collapses the conversation to its title's row
   // instead (toggleThread), once nothing in it runs (2026-10-16, David: it was the last exchange left open, so a later
@@ -5034,7 +5096,11 @@ export default class DocEditor extends React.Component {
     const { question, answer } = turnText(ls, found.turn), card = cardOfAnswer(answer);
     // A card as it reads (2026-10-13), not its JSON: what it says, its question, its options as a list.
     const said = card ? [card.say, questionOf(card).title, questionOf(card).options.map((o) => `- ${o.label}`).join('\n')].filter(Boolean).join('\n\n') : answer;
-    return [this.props.models ? readFlags(question, this.props.models).rest : question, said].filter(Boolean).join('\n\n');
+    const asked = this.props.models ? readFlags(question, this.props.models).rest : question;
+    // A research box's line (2026-11-30) as its card reads it: the direction without --research or a level, then each
+    // reply added while it searched, as "Added: …" (researchHtml).
+    const [direction, ...steers] = isResearch(this.parsedOf(ls)[found.turn.q]) ? researchText(asked.replace(LEVEL_FLAGS, '$1')).split(STEER_SPLIT) : [asked];
+    return [[direction.trim(), ...steers.map((words) => `Added: ${words.trim()}`)].filter((x) => x && x !== 'Added: ').join('\n'), said].filter(Boolean).join('\n\n');
   }
   // The selector. Under an @bart line's chip a choice is written into the line as flags, so the line says what will answer
   // it and taking the flags out gives the ladder back. Under a card's follow-up chip the choice waits for the follow-up;
@@ -5303,7 +5369,9 @@ export default class DocEditor extends React.Component {
       if (dir > 0) { const prev = ps[i - 1] || parseLine(''); if (!isMarked(prev.type) || nd > prev.depth + 1) return ls; }
       const out = [...ls]; out[i] = sameLine({ ...p, depth: nd }, p.text);
       for (let j = i + 1; j < ls.length; j++) { const q = ps[j]; if (!isMarked(q.type) || q.depth <= p.depth) break; out[j] = sameLine({ ...q, depth: clamp(q.depth + dir, 0, 8) }, q.text); }
-      return out;
+      // A numbered row moved (2026-11-30): set under a row it starts that row's count at 1 (it kept the number Enter wrote,
+      // so a child read 2. under 1.); set back out it goes on from the row it now follows. The list is written as drawn.
+      return p.num != null ? renumberList(out, i, true) : out;
     });
   }
   removeLine(i) { this.setLines((ls) => (ls.length > 1 ? ls.filter((_, j) => j !== i) : [''])); this.setState({ mention: null }); }
