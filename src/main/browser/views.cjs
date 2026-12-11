@@ -103,6 +103,7 @@ const DEV_PARTITION = 'persist:browser-dev';
 /** The Stage's partition for this copy: `packaged` is app.isPackaged. */
 const stagePartition = (packaged) => (packaged ? PARTITION : DEV_PARTITION);
 const ERR_ABORTED = -3;
+const ERR_BLOCKED_BY_CLIENT = -20; // a request a webRequest listener cancelled (the adult block, for a page)
 const ERR_GONE = -1000; // not Chromium's: the page's process went twice running (render-process-gone)
 const GONE_AGAIN_MS = 15000;
 const SNAPSHOT_TIMEOUT_MS = 250;
@@ -566,7 +567,7 @@ function decide(shared, member, contents, permission, details) {
   return shared.decided.get(key);
 }
 
-function joinSession(browsing, member, adblock = null) {
+function joinSession(browsing, member, adblock = null, adult = null) {
   let shared = sessions.get(browsing);
   if (!shared) {
     shared = { members: new Set(), decided: new Map() };
@@ -598,8 +599,11 @@ function joinSession(browsing, member, adblock = null) {
     // Every page in the session has the highlights' preload (MATH-54 build 2): a tab adopt() built around a webContents
     // Chromium made gets it as well, which a preload in a view's webPreferences would not reach.
     if (typeof browsing.registerPreloadScript === 'function') browsing.registerPreloadScript({ type: 'frame', id: PAGE_PRELOAD_ID, filePath: PAGE_PRELOAD });
-    // The ad blocker (2026-11-30, ./adblock.cjs) takes the session's onBeforeRequest, for requests a Stage page makes.
-    if (adblock) adblock.attach(browsing, { owns: (contents) => !!ownerOf(contents) });
+    // The ad blocker (2026-11-30, ./adblock.cjs) takes the session's onBeforeRequest, for requests a Stage page makes; the
+    // adult block (2026-12-11, ./adult.cjs) answers first, for every request of the session, the ad blocker on or off.
+    const first = adult ? (details) => adult.verdict(details) : null;
+    if (adblock) adblock.attach(browsing, { owns: (contents) => !!ownerOf(contents), first });
+    else if (first) browsing.webRequest.onBeforeRequest({ urls: ['http://*/*', 'https://*/*'] }, (details, callback) => { let out = null; try { out = first(details); } catch { out = null; } callback(out || {}); });
   }
   shared.members.add(member);
   return shared;
@@ -609,7 +613,7 @@ function joinSession(browsing, member, adblock = null) {
 // the Stage (2026-11-30; shared/page-zoom.cjs).
 const { ZOOM_STEPS, nextZoom, zoomCommand } = require('../../shared/page-zoom.cjs');
 
-function createBrowserViews({ electron, getWindow, send, appName, fileRoot, onLayerChange = () => {}, pdfDir = path.join(os.tmpdir(), 'engelbart-pdf'), partition = PARTITION, pageMarks = null, pageTheirs = null, saveLink = null, pageText = null, mention = null, newId = randomUUID, nextShortcut = () => null, adblock = null }) {
+function createBrowserViews({ electron, getWindow, send, appName, fileRoot, onLayerChange = () => {}, pdfDir = path.join(os.tmpdir(), 'engelbart-pdf'), partition = PARTITION, pageMarks = null, pageTheirs = null, saveLink = null, pageText = null, mention = null, newId = randomUUID, nextShortcut = () => null, adblock = null, adult = null }) {
   const { WebContentsView, session, Menu, clipboard, dialog, shell, screen = null } = electron;
   const entries = new Map(); // tab id -> { view, error, requested, pending, seq, found }
   const popups = new Set(); // child windows opened by pages
@@ -649,7 +653,7 @@ function createBrowserViews({ electron, getWindow, send, appName, fileRoot, onLa
   function configureSession() {
     if (configured) return;
     configured = true;
-    shared = joinSession(session.fromPartition(partition), member, adblock);
+    shared = joinSession(session.fromPartition(partition), member, adblock, adult);
   }
 
   /** GitHub's sign-in cookies in the Stage's session, gone (endedGithubSession): the next GitHub page is asked for signed out. */
@@ -1881,7 +1885,9 @@ function createBrowserViews({ electron, getWindow, send, appName, fileRoot, onLa
     contents.on('did-fail-load', (_event, code, description, url, isMainFrame) => {
       if (!isMainFrame) return;
       if (code === ERR_ABORTED) return; // a cancelled load: did-stop-loading judges it, below
-      entry.error = { code, description: String(description || ''), url: String(url || entry.requested) };
+      // a page the adult block kept off (./adult.cjs): said so, in place of Chromium's ERR_BLOCKED_BY_CLIENT
+      const blocked = code === ERR_BLOCKED_BY_CLIENT && adult && adult.isBlocked(String(url || entry.requested));
+      entry.error = { code, description: blocked ? adult.message : String(description || ''), url: String(url || entry.requested), ...(blocked ? { blocked: 'adult' } : {}) };
       entry.pending = '';
       emit(id);
     });

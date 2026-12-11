@@ -209,8 +209,11 @@ function createAdblock({ cacheDir, on = true, fetch = globalThis.fetch, refresh 
     return {};
   }
 
-  /** Takes the session's onBeforeRequest. `owns(contents)`: whether a page is the Stage's (a tab or its popup). */
-  function attach(browsing, { owns }) {
+  /**
+   * Takes the session's onBeforeRequest. `owns(contents)`: whether a page is the Stage's (a tab or its popup). `first(details)`:
+   * asked before the blocker, on or off, for every request of the session (the adult block, ./adult.cjs): its answer, or null.
+   */
+  function attach(browsing, { owns, first = null }) {
     if (sessionsAttached.has(browsing)) return;
     sessionsAttached.add(browsing);
     if (browsing.protocol && typeof browsing.protocol.handle === 'function') browsing.protocol.handle(STAND_IN_SCHEME, (request) => standInResponse(request.url));
@@ -218,6 +221,8 @@ function createAdblock({ cacheDir, on = true, fetch = globalThis.fetch, refresh 
       let answered = false;
       const answer = (value) => { if (!answered) { answered = true; callback(value); } };
       try {
+        const before = first ? first(details) : null;
+        if (before) return answer(before);
         if (!isOn || details.resourceType === 'mainFrame') return answer({});
         const contents = details.webContents;
         if (!contents || contents.isDestroyed() || !owns(contents)) return answer({});
