@@ -240,3 +240,14 @@ test('a deep tree: levels 2 to 5 step in as before; from level 6 a level takes n
   assert.match(section, /class="sb-kids l6" data-sb-children="d5" data-flat="1"/, 'level 6 flat');
   assert.match(section, /aria-label="Create project within D7"/, 'the deepest still offers its +');
 });
+
+test('a sticky is made from the + on the sidebar\'s foot, beside Hide stickies (2026-12-11: nothing made one since 2026-10-13)', () => {
+  const { html, calls } = render();
+  const foot = between(html, 'data-sb-foot="1"');
+  assert.match(foot, /data-toggle-post-its="shown"/);
+  assert.match(foot, /aria-label="New sticky" data-sb-new-sticky="1"/);
+  const plus = elements.find((element) => element.props && element.props['data-sb-new-sticky'] === '1');
+  plus.props.onClick({ stopPropagation() {} });
+  assert.deepEqual(calls.filter(([name]) => name === 'sticky').length, 1, 'a press makes one');
+  assert.doesNotMatch(render({ onNewSticky: null }).html, /data-sb-new-sticky/, 'no + where no sticky can be made (a window not in front)');
+});

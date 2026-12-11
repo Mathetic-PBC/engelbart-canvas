@@ -2790,6 +2790,7 @@ export default function Workspace({ tree, library, initialWorkspaceId, initialTa
           onRemoveFromFolder={removeFromFolder}
           postItsHidden={postItsHidden}
           onTogglePostIts={active ? () => setPostItsHidden((now) => !now) : null}
+          onNewSticky={active ? () => api.postItsCreate(project.id).catch(onError) : null}
           trashFull={postItTrash > 0 || !!(tree.trash && tree.trash.length)}
           workspaceTrash={{ rows: tree.trash || [], restore: restoreTopic }}
           postItTrash={active ? { count: postItTrash, load: () => api.postItsTrashed(project.id), restore: (id) => api.postItsRestore(project.id, id) } : null}

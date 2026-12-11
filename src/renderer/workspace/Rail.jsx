@@ -467,7 +467,7 @@ export default function Rail({
   library = [], inRail = () => false, onOpenRow, onRenameRow, onRemoveRow, onLinkRow, onOpenHeld, onDropItems,
   onAddInput, onPickDisk, onNewNote, onPickRepo,
   folders = [], onCreateFolder = async () => {}, onRenameFolder = () => {}, onDeleteFolder = () => {}, onAddToFolder = async () => {}, onRemoveFromFolder = () => {},
-  postItsHidden = false, onTogglePostIts, postItTrash = null, workspaceTrash = null, trashFull = false, postItDrag = null, trashRef,
+  postItsHidden = false, onTogglePostIts, onNewSticky = null, postItTrash = null, workspaceTrash = null, trashFull = false, postItDrag = null, trashRef,
   libraryRequest = null, onPanel = () => {}, // the Welcome walkthrough (2026-10-09): a new { n, chip } opens Library on that tab; onPanel(kind) when one opens
   tourStep = null, // the sidebar tour's card (workspace/SidebarTour.jsx, 2026-10-14): 0 holds Library's popup open; 1 and 2 show Sources
   // Windows (2026-11-30): the kept windows ({ id, title, ready }), whether one is held over the sidebar now, and what a row
@@ -1065,7 +1065,9 @@ export default function Rail({
         </section>
       )}
 
-      {/* The foot: the stickies shown or hidden. A post-it held over it goes to the trash, which opens from here too. */}
+      {/* The foot: the stickies shown or hidden, and a + that makes one (2026-12-11: the only way to make a sticky, Add
+          sources' Sticky, went with the sidebar's redo of 2026-10-13; Hudson, 2026-12-01: "add back the ability to use a
+          sticky and create one"). A post-it held over it goes to the trash, which opens from here too. */}
       <div
         ref={trashRef}
         data-sb-foot="1"
@@ -1087,6 +1089,7 @@ export default function Rail({
               onClick={onTogglePostIts || undefined}
             />
           )}
+        {!stickiesDrag && onNewSticky && <AddButton label="New sticky" data-sb-new-sticky="1" onClick={() => onNewSticky()} onTip={labelTip} style={{ marginRight: trashFull ? 0 : 6 }} />}
         {!stickiesDrag && trashFull && (
           <RowAction label="Trash" shown data-sb-trigger="trash" data-sb-trash="1" onClick={(event) => toggle('trash', event.currentTarget)}><I.TrashIcon size={16} /></RowAction>
         )}
