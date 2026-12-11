@@ -266,3 +266,9 @@ input::placeholder,textarea::placeholder{color:var(--fnt2)}
 .am-hint{flex:0 1 auto;min-width:0;max-width:45%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:12px;line-height:1.4;color:var(--fnt2)}
 .am-hint.path{max-width:60%;direction:rtl;text-align:left}
 .am-go{flex:none;width:16px;height:16px;display:flex;align-items:center;justify-content:center;font-size:15px;line-height:1;color:var(--fnt2)}
+
+/* The model and effort selector (./picker.jsx): the document's, its colours each a light and a dark twin (the build's
+   theme plugin), so it follows the bar's light or dark. */
+.pick{color-scheme:light dark;font-family:var(--font-sans)}
+.dest[hidden]{display:none}
+.ans-foot .lnk.regen{display:inline-flex;align-items:center;justify-content:center;width:22px;padding:0}

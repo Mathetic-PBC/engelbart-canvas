@@ -35,6 +35,8 @@ contextBridge.exposeInMainWorld('captureAPI', Object.freeze({
   stopAsk: invoke('stop-ask'),
   // the bar's last Chat conversation, drawn again (the Resume pill), and whether a press elsewhere may close the bar
   resume: invoke('resume'),
+  // the last answer of the bar's conversation with Chat, asked again on the model picked: { id, thread, choice }
+  regenerate: invoke('regenerate'),
   hold: (on) => ipcRenderer.send('capture:hold', on === true),
   onAnswer: (callback) => subscribe('capture:answer', callback),
   open: invoke('open'),

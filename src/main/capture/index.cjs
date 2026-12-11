@@ -21,12 +21,12 @@ const { createCapture, describeFront, MAX_PICTURES, PICTURE_TYPES } = require('.
 const { dailyName } = require('../store/daily.cjs');
 const { comboLabel, caps, isDouble } = require('../../shared/shortcuts.cjs');
 const { commandOf, bodyOf, agentOf, firstLink, asksOutright } = require('../../shared/capture-text.cjs');
-const { EFFORT_LABELS } = require('../bart/question.cjs');
+const { EFFORT_LABELS, readQuestion, withChoice } = require('../bart/question.cjs');
 
 // Browsers whose window says which page it shows once Engelbart may ask (Accessibility).
 const BROWSERS = /^(com\.google\.Chrome|com\.apple\.Safari|company\.thebrowser\.Browser|com\.brave\.Browser|com\.microsoft\.edgemac|org\.mozilla\.firefox|company\.thebrowser\.dia|org\.chromium\.Chromium)/i;
 const WARM_MS = 2500;
-function createQuickCapture({ app, BrowserWindow, screen, globalShortcut, ipcMain, shell, homeRoot, appRoot, context, projects, library, search, folders = null, zotero = null, docs, reveal, focusedPlace = () => null, ownState = async () => null, chatStep = () => '', bart = () => null, nameChat = () => null, classify = null, importHighlights = null, shoot = shootWindow, clipboard = null, broadcast = () => {}, trustedHandler, platform = process.platform, headless = false, register = !headless, captureDefault = null, log = () => {} }) {
+function createQuickCapture({ app, BrowserWindow, screen, globalShortcut, ipcMain, shell, homeRoot, appRoot, context, projects, library, search, folders = null, zotero = null, docs, reveal, focusedPlace = () => null, ownState = async () => null, chatStep = () => '', chatModels = () => null, bart = () => null, nameChat = () => null, classify = null, importHighlights = null, shoot = shootWindow, clipboard = null, broadcast = () => {}, trustedHandler, platform = process.platform, headless = false, register = !headless, captureDefault = null, log = () => {} }) {
   const mac = platform === 'darwin';
   // The bar itself is the Mac's (the helper that hears ⌘⌘ and the screenshot are Mac-only). A hidden smoke run on Linux
   // (the VM the smokes run in, ENGELBART_CAPTURE_SMOKE=1) makes the bar's window and its handlers too, never the helper.
@@ -191,7 +191,9 @@ function createQuickCapture({ app, BrowserWindow, screen, globalShortcut, ipcMai
     frontNow = describeFront(raw, await ownFront(raw));
     timing.own = stamp();
     const bind = shortcuts.read().capture;
-    const payload = { front: shownFront(frontNow, raw), today: dailyName(new Date()), chat: chatStep(), resume: lastChat.available(), shortcut: { caps: caps(bind), double: isDouble(bind), label: comboLabel(bind) }, timing };
+    let pick = null;
+    try { pick = chatModels(); } catch { pick = null; }
+    const payload = { front: shownFront(frontNow, raw), today: dailyName(new Date()), chat: chatStep(), pick, resume: lastChat.available(), shortcut: { caps: caps(bind), double: isDouble(bind), label: comboLabel(bind) }, timing };
     timing.payload = stamp();
     const shown = await win.show(payload);
     // The reader's run is started once the bar is up, not before: starting it (a login shell, ~2 ms of this process)
@@ -225,6 +227,50 @@ function createQuickCapture({ app, BrowserWindow, screen, globalShortcut, ipcMai
   };
   const answer = async (work) => { try { return { ok: true, ...(await work()) }; } catch (error) { log(`capture: ${error && error.message}`); return { ok: false, error: String((error && error.message) || error).slice(0, 300) }; } };
 
+  // The step a Chat question starts on, as the bar shows it ("Sonnet · high"): the one picked in its selector, else Chat's own.
+  const stepLabel = (choice) => {
+    if (!choice) return chatStep();
+    try {
+      const { models } = chatModels() || {};
+      const step = models ? readQuestion(withChoice('a question', models, choice), models).steps[0] : null;
+      return step ? `${step.name} · ${String(EFFORT_LABELS[step.effort] || step.effort).toLowerCase()}` : chatStep();
+    } catch { return chatStep(); }
+  };
+  // The model and effort picked in the bar's selector (the document's, src/renderer/workspace/BartPicker.jsx), as sent.
+  const choiceOf = (value) => (value && typeof value === 'object' && /^[\w.-]{1,24}$/.test(String(value.model || '')) && /^[\w.-]{1,24}$/.test(String(value.effort || '')) ? { model: String(value.model), effort: String(value.effort) } : null);
+  // What the bar is told of a run under the id it sent (`capture:answer`), and the turn being answered as it was last told
+  // (`live`, which a Resume while it runs draws from).
+  function answerFor(id) {
+    const out = { live: null };
+    out.tell = (payload) => {
+      const live = out.live;
+      if (live && !payload.done) { if (payload.step) live.step = payload.step; if (Array.isArray(payload.lines)) live.lines = payload.lines; if (typeof payload.activity === 'string') live.activity = payload.activity; }
+      if (id && win) win.send('capture:answer', { id, ...payload });
+    };
+    out.onProgress = (progress) => { const shown = shownProgress(progress); if (Object.keys(shown).length) out.tell(shown); };
+    return out;
+  }
+  // A run the bar started, followed to its end: a row of Agents once the bar is closed, its conversation's turns kept.
+  function follow({ key, started, held, told, step = '' }) {
+    const run = { askId: started.askId, agent: started.agent, projectId: started.projectId, workspaceId: started.workspaceId, ref: started.ref, tracked: false };
+    asks.set(key, run);
+    if (held) { held.running = true; told.live = { id: key, asked: started.question, step, lines: [], activity: '' }; held.live = told.live; }
+    // sent with the bar already closed: in the background from the start
+    if (!win.shown) background();
+    void started.done.then((out) => {
+      asks.delete(key);
+      if (held) {
+        const live = told.live;
+        held.running = false;
+        if (held.live === live) held.live = null;
+        // what the bar showed of it too (its lines, sources and foot), for a Resume to draw it again
+        if (!out.failed && !out.stopped) held.turns.push({ question: started.question, answer: (out.body || []).join('\n').trim(), id: key, body: out.body || [], names: out.names || {}, foot: out.foot || '', step: (live && live.step) || step });
+      }
+      if (run.tracked) void tracking((ctx) => (out.stopped ? projects.agentStopped(ctx, run.askId) : projects.agentFinished(ctx, run.askId)));
+      told.tell({ done: true, ...out, t: { answered: stamp() } });
+    });
+  }
+
   if (windowed) {
     ipcMain.handle('capture:tree', fromBar(() => actions.tree()));
     ipcMain.handle('capture:find', fromBar((query) => actions.find(text(query, 2000))));
@@ -253,37 +299,34 @@ function createQuickCapture({ app, BrowserWindow, screen, globalShortcut, ipcMai
       const read = reply ? { kind: 'ask', by: 'thread' } : !bodyOf(typed) && pictures.length ? { kind: 'remember', by: 'said' } : await kindOf(typed, value.intent === 'ask' || value.intent === 'remember' ? value.intent : '', dest);
       t.read = stamp();
       if (read.kind === 'remember') { const kept = await actions.remember({ text: typed, dest, front, pictures }); t.done = stamp(); lastChat.other(); return { kind: 'remember', by: read.by, ...kept, t }; }
-      let live = null; // the turn being answered, as the bar was last told it (a Resume while it runs draws it from here)
-      const tell = (payload) => {
-        if (live && !payload.done) { if (payload.step) live.step = payload.step; if (Array.isArray(payload.lines)) live.lines = payload.lines; if (typeof payload.activity === 'string') live.activity = payload.activity; }
-        if (id && win) win.send('capture:answer', { id, ...payload });
-      };
-      const onProgress = (progress) => { const shown = shownProgress(progress); if (Object.keys(shown).length) tell(shown); };
+      const choice = choiceOf(value.choice);
+      const told = answerFor(id);
       if (reply && thread.running) throw new Error('Bart is still answering. Wait for the answer, then reply.');
-      const started = reply ? await actions.followUp({ thread, text: typed, pictures, onProgress }) : await actions.ask({ text: typed, front, pictures, onProgress });
+      const started = reply ? await actions.followUp({ thread, text: typed, pictures, choice, onProgress: told.onProgress }) : await actions.ask({ text: typed, front, pictures, choice, onProgress: told.onProgress });
       t.done = stamp();
-      const run = { askId: started.askId, agent: started.agent, projectId: started.projectId, workspaceId: started.workspaceId, ref: started.ref, tracked: false };
       const key = id || started.askId;
-      asks.set(key, run);
       // Chat's conversation, which a reply typed under its answer goes on with: kept under the bar's id for its first question.
       const held = reply ? thread : started.agent === 'bart' && started.at ? keepThread(key, { at: started.at, ref: started.ref, noteId: started.noteId, name: started.name, title: started.title }) : null;
-      if (held) { held.running = true; live = { id: key, asked: started.question, step: started.agent === 'bart' ? chatStep() : '', lines: [], activity: '' }; held.live = live; }
       if (held) lastChat.chat(reply ? value.thread : key, held); else lastChat.other();
-      // sent with the bar already closed: in the background from the start
-      if (!win.shown) background();
-      void started.done.then((out) => {
-        asks.delete(key);
-        if (held) {
-          held.running = false;
-          if (held.live === live) held.live = null;
-          // what the bar showed of it too (its lines, sources and foot), for a Resume to draw it again
-          if (!out.failed && !out.stopped) held.turns.push({ question: started.question, answer: (out.body || []).join('\n').trim(), id: key, body: out.body || [], names: out.names || {}, foot: out.foot || '', step: (live && live.step) || '' });
-        }
-        if (run.tracked) void tracking((ctx) => (out.stopped ? projects.agentStopped(ctx, run.askId) : projects.agentFinished(ctx, run.askId)));
-        tell({ done: true, ...out, t: { answered: stamp() } });
-      });
+      follow({ key, started, held, told, step: started.agent === 'bart' ? stepLabel(choice) : '' });
       // A named agent starts on its own levels, as in a document; the bar is told the step once the run says it.
-      return { kind: 'ask', by: read.by, name: started.name, noteId: started.noteId, agent: started.agent, chat: started.agent === 'bart' ? chatStep() : '', thread: held ? (reply ? value.thread : key) : null, t };
+      return { kind: 'ask', by: read.by, name: started.name, noteId: started.noteId, agent: started.agent, chat: started.agent === 'bart' ? stepLabel(choice) : '', thread: held ? (reply ? value.thread : key) : null, t };
+    })));
+    // The last answer of the bar's conversation with Chat asked again on the model and effort picked (2026-12-11, Hudson:
+    // "It should also be able to escalate to a harder model, just like a Bart chat"): { id, thread, choice }. Its answer
+    // follows on `capture:answer` under `id`, as a question's does.
+    ipcMain.handle('capture:regenerate', fromBar((input) => answer(async () => {
+      const value = input && typeof input === 'object' ? input : {};
+      const id = typeof value.id === 'string' && /^[\w-]{6,64}$/.test(value.id) ? value.id : '';
+      const key = typeof value.thread === 'string' ? value.thread : '', held = threads.get(key) || null;
+      if (!id || !held) throw new Error('That conversation is gone. Ask again.');
+      if (held.running) throw new Error('Bart is still answering. Wait for the answer, then try another model.');
+      const choice = choiceOf(value.choice), told = answerFor(id);
+      const started = await actions.regenerate({ thread: held, choice, onProgress: told.onProgress });
+      held.turns.pop(); // the answer that gave way
+      lastChat.chat(key, held);
+      follow({ key: id, started, held, told, step: stepLabel(choice) });
+      return { kind: 'ask', noteId: started.noteId, agent: 'bart', chat: stepLabel(choice), thread: key };
     })));
     // What is typed, read ahead while the typing rests (2026-11-22, Hudson: "find a way to make it faster"): the reader
     // is the slowest part of sending, 1.3–2.7 s on Haiku from a run held ready (scripts/probe-capture-reader.cjs), so

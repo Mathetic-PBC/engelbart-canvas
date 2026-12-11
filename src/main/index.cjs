@@ -1729,6 +1729,9 @@ if (!hasSingleInstanceLock) {
       // The step a question from the bar starts on: Sonnet at high or Codex's counterpart, whatever was picked last in a
       // document (bart/in-force.cjs forAnnotation, as a question from an annotation).
       chatStep: () => { try { const step = readQuestion('a question', forAnnotation(readModels('bart'))).steps[0]; return step ? `${step.name} · ${String(EFFORT_LABELS[step.effort] || step.effort).toLowerCase()}` : ''; } catch { return ''; } },
+      // The bar's model and effort selector (2026-12-11): what a document's @bart selector lists, and where a question from
+      // the bar starts (as chatStep).
+      chatModels: () => { const models = forAnnotation(readModels('bart')), step = readQuestion('a question', models).steps[0]; return { models: { provider: models.provider, providers: models.providers }, current: step ? { provider: step.provider, model: step.key, effort: step.effort } : null }; },
       bart: () => bart,
       nameChat: () => nameChat,
       // ⌘S on a pdf brings the highlights already made on it: the ones in the file, and Google Scholar's reader's

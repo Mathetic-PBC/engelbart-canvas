@@ -46,9 +46,10 @@ function findThread(text, at) {
   const first = lineOf(lines[i] || '');
   if (!first || first.type !== 'question') return null;
   const turns = [];
-  let end = i, open = false;
+  let end = i, open = false, last = i;
   for (;;) {
     const q = i, said = [];
+    last = q;
     let foot = -1, pending = false;
     while (i + 1 < lines.length) {
       const next = lineOf(lines[i + 1]);
@@ -70,12 +71,28 @@ function findThread(text, at) {
       // A Chat question right under the last answer with nothing under it: a reply the bar wrote that is still being
       // answered, or was stopped. The editor reads it as a line of its own until it is answered; a reply after it goes
       // after it, so the note keeps the order they were asked in.
-      end = i + 1; open = true;
+      end = i + 1; open = true; last = i + 1;
       break;
     }
     i += 1;
   }
-  return { title, end, turns, open };
+  return { title, end, turns, open, last };
+}
+
+/**
+ * `text` with the last answer of the conversation asked at `at` taken out, its question left to be answered again
+ * (escalated to another model from the bar, 2026-12-11, as Regenerate does in a document) → { text, asked (the question's
+ * line as it stands), question (its words), turns (the turns before it) } or null: not found, or its last question is
+ * not answered yet.
+ */
+function withoutLastAnswer(text, at) {
+  const held = String(text || ''), found = findThread(held, at);
+  if (!found || found.open || !found.turns.length || found.end <= found.last) return null;
+  const lines = held.replace(/\n$/, '').split('\n'), asked = lines[found.last], read = lineOf(asked);
+  if (!read || read.type !== 'question') return null;
+  if (lines.slice(found.last + 1, found.end + 1).some((line) => { const one = lineOf(line); return !one || one.type === 'pending'; })) return null; // still being answered
+  lines.splice(found.last + 1, found.end - found.last);
+  return { text: `${lines.join('\n')}\n`, asked, question: read.text.trim(), turns: found.turns.slice(0, -1) };
 }
 
 /**
@@ -96,4 +113,4 @@ function withFollowUp(text, { at, asked, title = '', remembered = [] }) {
   return { text: `${lines.join('\n')}\n`, turns: found.turns, found: true };
 }
 
-module.exports = { lineOf, findThread, withFollowUp };
+module.exports = { lineOf, findThread, withFollowUp, withoutLastAnswer };

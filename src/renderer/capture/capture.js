@@ -46,6 +46,8 @@ import { kindKey } from '../model/kind.js';
 import { withLinks } from '../model/doc.js';
 import { pdfText } from '../model/paste.js';
 import { answerBody } from './answer.js';
+import { EFFORT_LABELS, effortOf } from '../../main/bart/question.cjs';
+import { showPicker, hidePicker } from './picker.jsx';
 import { Picks, readMention, menuRows, startIndex, pickOf, folderPath, namesOf, wrapEdit, indentEdit, newLineEdit, deleteEdit } from './mention.js';
 
 const api = window.captureAPI;
@@ -57,10 +59,13 @@ const q = $('#q'), barEl = $('#bar'), stack = $('#stack'), more = $('#more'), me
 const treeEl = $('#menu-tree'), findEl = $('#menu-find');
 
 const TOP_ROWS = 4; // top-level projects shown before More…
-const bar = { open: false, forcedAsk: false, sel: 0, dest: 'today', menu: false, busy: false };
+const bar = { open: false, forcedAsk: false, sel: 0, dest: 'today', menu: false, busy: false, choice: null, picker: null };
 let front = { kind: '', app: '', title: '', where: '', noun: '', marks: 0, allow: false };
 let today = '';
 let chat = ''; // the step a question starts on ("Sonnet · high"), as main said when the bar opened
+// The models the selector lists and where a question starts ({ models, current }, main's `pick` as the bar opened), and
+// the model and effort picked in it for this opening (bar.choice).
+let pickable = null;
 let layout = { side: 352 };
 let TREE = [];
 let NODES = new Map(); // id → { node, path: [names from the top-level project down to it] }
@@ -95,6 +100,85 @@ function lookedAt() {
   seen = true;
   syncHold();
 }
+/* ---------------------------------------------------------------- the model and effort (2026-12-11)
+   Hudson: "It should also like show the selector picker like a Bart chat because I don't see that here. It should also be
+   able to escalate to a harder model, just like a Bart chat." The chip beside the field opens the document's selector for
+   the next question or reply; the ↻ under a finished answer opens it with a send that asks that answer again on what is
+   marked. A pick holds for this opening of the bar. Flags typed in the line (--opus, --max) still work; a pick wins. */
+const providerOf = (key) => (pickable ? Object.keys(pickable.models.providers).find((id) => pickable.models.providers[id].models[key]) : null) || null;
+const pickedNow = () => (bar.choice && providerOf(bar.choice.model) ? { provider: providerOf(bar.choice.model), ...bar.choice } : pickable && pickable.current);
+function chipLabel() {
+  const at = pickedNow(), entry = at && pickable.models.providers[at.provider], model = entry && entry.models[at.model];
+  return model ? `${model.name} ${EFFORT_LABELS[at.effort] || at.effort}` : chat.replace(' · ', ' ');
+}
+// What answered a turn, read from its foot ("Chat · Sonnet · high · 9 s"), as the document's Regenerate reads it.
+function ranWith(foot) {
+  if (!pickable) return null;
+  const parts = String(foot || '').split(' · ');
+  for (let i = 0; i < parts.length - 1; i += 1) {
+    const effort = effortOf(parts[i + 1]);
+    if (!effort) continue;
+    for (const [provider, entry] of Object.entries(pickable.models.providers)) for (const [key, model] of Object.entries(entry.models)) if (model.name === parts[i]) return { provider, model: key, effort };
+  }
+  return null;
+}
+// A choice as an answer's first line says its step: "Opus · max".
+function stepText(choice) {
+  const entry = pickable && pickable.models.providers[providerOf(choice.model)], model = entry && entry.models[choice.model];
+  return model ? `${model.name} · ${String(EFFORT_LABELS[choice.effort] || choice.effort).toLowerCase()}` : chat;
+}
+function anchorOf(el) { const r = el.getBoundingClientRect(); return { left: r.left, right: r.right, top: r.top, bottom: r.bottom }; }
+function drawPicker() {
+  const pk = bar.picker;
+  if (!pk || !pickable) { hidePicker(); return; }
+  showPicker($('#pick'), {
+    models: pickable.models,
+    current: pk.kind === 'regen' ? pk.current : pickedNow(),
+    anchor: pk.anchor,
+    onPick: (choice) => {
+      if (pk.kind === 'regen') { pk.current = { provider: providerOf(choice.model) || pk.current.provider, ...choice }; drawPicker(); return; }
+      bar.choice = { model: choice.model, effort: choice.effort };
+      $('#model-label').textContent = chipLabel();
+      drawPicker();
+    },
+    onSend: pk.kind === 'regen' ? () => { const { model, effort } = pk.current; closePicker(); regenerate({ model, effort }); } : undefined,
+  });
+}
+function openPicker(kind, el) {
+  if (!pickable) return;
+  if (bar.picker && bar.picker.kind === kind) { closePicker(); return; }
+  bar.picker = { kind, anchor: anchorOf(el), current: kind === 'regen' ? ranWith(ans && ans.foot) || pickedNow() : null };
+  if (kind === 'chip') $('#model').setAttribute('aria-expanded', 'true');
+  drawPicker();
+}
+function closePicker() {
+  if (!bar.picker) return;
+  bar.picker = null;
+  $('#model').setAttribute('aria-expanded', 'false');
+  hidePicker();
+}
+// The last answer asked again on `choice` (main's capture:regenerate): its turn waits for the new answer, which comes on
+// the same channel as a question's. Not asked, the answer it had is drawn again and the reason said on the foot.
+function regenerate(choice) {
+  if (!ans || !ans.done || !talk || !talk.thread || bar.busy) return;
+  const was = { ...ans }, id = newId();
+  Object.assign(ans, { id, lines: [], names: {}, done: false, foot: '', failed: false, stopped: false, activity: '', step: stepText(choice) });
+  sendId = id; seen = false; talk.error = '';
+  setReading(false); renderBar(); renderAnswer(); syncHold();
+  void (async () => {
+    let out = null;
+    try { out = await api.regenerate({ id, thread: talk.thread, choice }); } catch (error) { out = { ok: false, error: String((error && error.message) || error) }; }
+    if (!bar.open || !talk || ans.id !== id) return;
+    if (!out || !out.ok) {
+      Object.assign(ans, was); sendId = was.id;
+      talk.error = `Not asked again${out && out.error ? `: ${out.error}` : ''}`;
+      renderBar(); renderAnswer(); syncHold();
+      return;
+    }
+    if (out.chat && !ans.lines.length && !ans.done) { ans.step = out.chat; renderAnswer(); }
+  })();
+}
+
 let sendId = null; // what was last sent, as main tells its answer by
 const newId = () => `s${Date.now().toString(36)}${Math.random().toString(36).slice(2, 10)}`;
 // The pictures held with what is typed: { id, name, mime, bytes (Uint8Array), url (a blob's, for the thumbnail) }.
@@ -148,7 +232,7 @@ document.addEventListener('mouseleave', () => { if (!drag) setSolid(false); });
    and a move: main moves the window by how far the pointer went on the screen since the press. The field, the buttons,
    an answer's text (it can be selected), the pictures, the picker and a preview keep their presses. The caret stays in
    the field. For this opening: the next is placed where the bar always opens. */
-const DRAG_SKIP = 'textarea,input,button,a,[role=option],.ans-body,.atts,.menu,.amenu,.peek';
+const DRAG_SKIP = 'textarea,input,button,a,[role=option],.ans-body,.atts,.menu,.amenu,.peek,.pick';
 barEl.addEventListener('mousedown', (e) => {
   if (e.button !== 0 || !bar.open || (e.target.closest && e.target.closest(DRAG_SKIP))) return;
   e.preventDefault();
@@ -217,6 +301,13 @@ function renderBar() {
   $('#dest-label').textContent = d ? d.node.name : 'Today';
   $('#dest').title = d ? d.path.join(' › ') : `Today’s daily note, ${today} (UTC)`;
   $('#dest').style.visibility = mode === 'ask' || ans ? 'hidden' : '';
+  // The model chip, where a question to Chat is typed or a reply under its answer: in the place of the project picker.
+  const chip = !!pickable && !reading && (replying() || (mode === 'ask' && !ans && (!agentOf(wired(text)).agent || agentOf(wired(text)).agent === 'bart')));
+  const modelEl = $('#model');
+  if (modelEl.hidden === chip) modelEl.hidden = !chip;
+  $('#dest').style.display = chip ? 'none' : '';
+  if (chip) $('#model-label').textContent = chipLabel();
+  else if (bar.picker && bar.picker.kind === 'chip') closePicker();
   // An answer stays under the bar until something else is typed.
   if (ans) { under.innerHTML = ''; return; }
   if (reading) return;
@@ -347,14 +438,14 @@ function submit(intent = '') {
   // Under an answer, a line kept (/remember) or for another agent leaves the conversation: what it does is said as ever.
   const thread = talk && talk.thread && ans && ans.done ? talk.thread : undefined;
   sendId = id;
-  closeMenu(); closeAt(); hidePeek();
+  closeMenu(); closeAt(); hidePeek(); closePicker();
   clearTimeout(findTimer); clearTimeout(linkTimer); clearTimeout(aheadTimer);
   setReading(true);
   const timing = keep(timings.send, { id, sent: stamp() });
   void run(async () => {
     renderBar();
     let out = null;
-    try { out = await api.send({ id, text, dest: destInput(), intent, pictures, thread }); } catch (error) { out = { ok: false, error: String((error && error.message) || error) }; }
+    try { out = await api.send({ id, text, dest: destInput(), intent, pictures, thread, choice: bar.choice }); } catch (error) { out = { ok: false, error: String((error && error.message) || error) }; }
     Object.assign(timing, (out && out.t) || {}, { back: stamp(), kind: out && out.kind });
     if (sendId !== id || !bar.open) return;
     setReading(false);
@@ -398,8 +489,9 @@ function startAnswer(id, out) {
 // (index.cjs capture:send with `thread`). Not sent, the turn goes and what was typed is back in the field, the reason
 // said on the foot; the conversation stays.
 function sendReply(text, shown = text) {
+  closePicker();
   const id = newId(), pictures = sentPics(), turn = newTurn(id, shown);
-  turn.step = chat;
+  turn.step = bar.choice ? stepText(bar.choice) : chat;
   talk.turns.push(turn); talk.error = '';
   ans = turn; sendId = id; seen = false;
   q.value = '';
@@ -409,7 +501,7 @@ function sendReply(text, shown = text) {
   const timing = keep(timings.send, { id, sent: stamp(), reply: true });
   void run(async () => {
     let out = null;
-    try { out = await api.send({ id, text, intent: 'ask', pictures, thread: talk.thread }); } catch (error) { out = { ok: false, error: String((error && error.message) || error) }; }
+    try { out = await api.send({ id, text, intent: 'ask', pictures, thread: talk.thread, choice: bar.choice }); } catch (error) { out = { ok: false, error: String((error && error.message) || error) }; }
     Object.assign(timing, (out && out.t) || {}, { back: stamp(), kind: out && out.kind });
     if (!bar.open || !talk || !talk.turns.includes(turn)) return;
     if (!out || !out.ok || out.kind !== 'ask') {
@@ -461,10 +553,13 @@ function renderAnswer() {
   else if (atEnd && !ans.done) body.scrollTop = body.scrollHeight;
   const text = ans.lines.join('\n');
   $('#ans-meta').textContent = talk.error || (ans.done ? (ans.foot || (ans.stopped ? 'Stopped' : '')) : [ans.step, text.trim() ? ans.activity : ''].filter(Boolean).join(' · '));
-  const acts = ans.done ? (talk.noteId ? 'open' : '') : 'stop';
+  // ↻ under Chat's finished answer (not one stopped): the selector, to ask it again on another model.
+  const regen = ans.done && !ans.stopped && !!talk.thread && !!pickable;
+  const acts = ans.done ? `${regen ? 'regen ' : ''}${talk.noteId ? 'open' : ''}` : 'stop';
   if ($('#ans-acts').dataset.acts !== acts) {
     $('#ans-acts').dataset.acts = acts;
-    $('#ans-acts').innerHTML = acts === 'open' ? '<button type="button" class="lnk" id="ans-open">Open in Engelbart</button>' : acts === 'stop' ? '<button type="button" class="lnk" id="ans-background">Answer in background</button><button type="button" class="lnk quiet" id="ans-stop">Stop</button>' : '';
+    const regenEl = regen ? '<button type="button" class="lnk quiet regen" id="ans-regen" aria-label="Ask again on another model" title="Ask again on another model" aria-haspopup="dialog"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/></svg></button>' : '';
+    $('#ans-acts').innerHTML = ans.done ? `${regenEl}${talk.noteId ? '<button type="button" class="lnk" id="ans-open">Open in Engelbart</button>' : ''}` : acts === 'open' ? '<button type="button" class="lnk" id="ans-open">Open in Engelbart</button>' : acts === 'stop' ? '<button type="button" class="lnk" id="ans-background">Answer in background</button><button type="button" class="lnk quiet" id="ans-stop">Stop</button>' : '';
   }
 }
 api.onAnswer((event) => {
@@ -508,6 +603,7 @@ more.addEventListener('click', (e) => {
   }
   // The bar closes and the answer goes on into today's note; main makes the question a row of Agents (capture/index.cjs).
   if (e.target.closest('#ans-background')) { api.close(); return; }
+  if (e.target.closest('#ans-regen')) { openPicker('regen', e.target.closest('#ans-regen')); return; }
   if (e.target.closest('#ans-stop')) void api.stopAsk(ans.id);
   else if (e.target.closest('#ans-open') && talk && talk.noteId) { void api.openPlace({ noteId: talk.noteId }); api.close(); }
 });
@@ -666,6 +762,14 @@ q.addEventListener('keydown', (e) => {
     bar.sel = (Math.min(bar.sel, shown.length) + (e.key === 'ArrowDown' ? 1 : -1) + n) % n; markSel();
   }
 });
+$('#model').addEventListener('mousedown', (e) => e.preventDefault()); // the caret stays in the field
+$('#model').addEventListener('click', () => openPicker('chip', $('#model')));
+// A press anywhere but the selector and what opened it closes it.
+document.addEventListener('mousedown', (e) => {
+  if (!bar.picker || !e.target.closest) return;
+  if (e.target.closest('#pick') || e.target.closest('#model') || e.target.closest('#ans-regen')) return;
+  closePicker();
+}, true);
 $('#send').addEventListener('click', () => { if (replying() || modeOf(q.value) !== 'ask') submit(''); else openSelected(); });
 under.addEventListener('click', (e) => {
   if (e.target.closest('#save-page')) savePage();
@@ -1081,7 +1185,7 @@ q.addEventListener('scroll', () => { qm.scrollTop = q.scrollTop; });
 
 /* ---------------------------------------------------------------- keys that are the bar's wherever the caret is */
 document.addEventListener('keydown', (e) => {
-  if (e.key === 'Escape') { e.preventDefault(); if (at.menu) { closeAt(); q.focus(); } else if (bar.menu) { closeMenu(); q.focus(); } else api.close(); return; }
+  if (e.key === 'Escape') { e.preventDefault(); if (bar.picker) { closePicker(); q.focus(); } else if (at.menu) { closeAt(); q.focus(); } else if (bar.menu) { closeMenu(); q.focus(); } else api.close(); return; }
   if ((e.metaKey || e.ctrlKey) && !e.shiftKey && !e.altKey && e.code === 'KeyS') { e.preventDefault(); savePage(); }
   if ((e.metaKey || e.ctrlKey) && !e.shiftKey && !e.altKey && e.code === 'KeyK') { e.preventDefault(); void addShot(); }
 });
@@ -1092,6 +1196,8 @@ api.onOpen((payload) => {
   front = { kind: '', app: '', title: '', where: '', noun: '', marks: 0, allow: false, ...(payload && payload.front) };
   today = (payload && payload.today) || '';
   chat = (payload && payload.chat) || '';
+  pickable = payload && payload.pick && payload.pick.models && payload.pick.current ? payload.pick : null;
+  bar.choice = null; closePicker();
   layout = (payload && payload.layout) || layout;
   stack.style.setProperty('--left', `${layout.left}px`);
   stack.style.setProperty('--top', `${layout.top}px`);
@@ -1121,6 +1227,7 @@ api.onClosed(() => {
   drag = null;
   ans = null; talk = null; sendId = null; setReading(false);
   seen = false; holding = false; bar.resume = false;
+  closePicker();
   clearPics(); // nothing was kept of them: they are dropped with the bar
   clearTimeout(savedTimer); clearTimeout(findTimer); clearTimeout(linkTimer); clearTimeout(aheadTimer);
   closeMenu(); closeAt(); hidePeek();

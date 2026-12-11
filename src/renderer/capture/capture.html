@@ -54,6 +54,8 @@
           <div class="qm" id="qm" aria-hidden="true"></div>
           <textarea class="q" id="q" rows="1" autocomplete="off" spellcheck="false" placeholder="Capture a thought, or ask…" aria-label="Capture a thought, or ask"></textarea>
         </div>
+        <!-- The model and effort a question to Chat (or a reply) starts on; opens the selector (./picker.jsx). -->
+        <button type="button" class="dest" id="model" aria-haspopup="dialog" aria-expanded="false" hidden><span id="model-label"></span><svg width="12" height="12"><use href="#i-chev"/></svg></button>
         <button type="button" class="dest" id="dest" aria-haspopup="menu" aria-expanded="false"><span id="dest-label">Today</span><svg width="12" height="12"><use href="#i-chev"/></svg></button>
         <button type="button" class="send" id="send" aria-label="Capture" disabled><svg width="16" height="16"><use href="#i-up"/></svg></button>
       </div>
@@ -75,6 +77,8 @@
     <!-- The @ menu (2026-11-30): the document's, under the caret's line (capture.js, ./mention.js). -->
     <div class="amenu" id="amenu" role="listbox" aria-label="Mention" data-solid hidden></div>
     <div class="peek" id="peek" data-solid hidden></div>
+    <!-- The model and effort selector (2026-12-11): the document's, drawn by ./picker.jsx. -->
+    <div class="pick" id="pick" data-solid></div>
     <div class="under" id="under"></div>
   </div>
   <script src="capture.js"></script>
