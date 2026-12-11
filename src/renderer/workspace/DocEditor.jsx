@@ -2575,8 +2575,17 @@ export default class DocEditor extends React.Component {
       : state === 'ready' ? `<button type="button" class="bart-go" data-act="startresearch" data-row="${i}" style="${blue}">${icon('<path d="M7 4.5v15l12-7.5z" fill="currentColor"></path>', 10, 1.5)}Start research</button>`
       : state === 'finished' ? `<button type="button" class="bart-reply" data-act="restartresearch" data-row="${i}" style="user-select:none;flex:none">Run again</button>`
       : `<button type="button" class="bart-go" data-act="restartresearch" data-row="${i}" style="${blue}">${icon('<path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"></path><path d="M3 3v5h5"></path>', 12, 2.2)}Restart</button>`;
+    // Finished, its guide can be copied from here as from its foot (copyHtml), read only too: Copy is no change.
+    const copy = state === 'finished' ? this.copyHtml(turn.q, 'right') : '';
     return `<div data-box-status="${state}" style="display:flex;align-items:center;gap:10px;min-height:28px;margin-top:8px;font:13px/1.5 var(--font-sans);color:#8f8f8f">`
-      + mark + `<span style="flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(said)}</span>` + action + '</div>';
+      + mark + `<span style="flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(said)}</span>` + copy + action + '</div>';
+  }
+  // An answer's Copy (copybart, copyText): the icon on its foot, and on a finished research box's status row too
+  // (2026-11-30, Hudson: "I should also be able to copy the results of our research, not just a BART"), where the only
+  // Copy in sight was the one over the box, on Discover's reply, which copies that reply.
+  copyHtml(q, side) {
+    const copied = this.copied === `bart${q}`;
+    return `<span style="flex:none;position:relative;display:inline-flex;"><button class="bart-ic" data-act="copybart" data-turn="${q}" aria-label="Copy" ${copied ? 'style="color:#8f8f8f"' : ''}>${ICON.copy}</button><span class="bart-tip" style="${side}:0">${copied ? 'Copied' : 'Copy'}</span></span>`;
   }
   // The foot of one turn (Answer Card): its button row (2026-10-13, inside the card, under the answer, no line above it).
   // On the left Copy and Regenerate as icons (no Reply since 2026-10-16: the reply field is always under the last turn), with a live card's Skip and Wrap up; on the right Collapse or Expand and Delete. What the
@@ -2590,7 +2599,6 @@ export default class DocEditor extends React.Component {
   footHtml({ raw, q, text, folded, closes, plain = false, busy = false, box = false, refine = null, guide = null }) {
     const wrap = (inner, extra = '') => `<span style="flex:none;position:relative;display:inline-flex;${extra}">${inner}</span>`;
     const tip = (label, side) => `<span class="bart-tip" style="${side}:0">${label}</span>`;
-    const copied = this.copied === `bart${q}`;
     const ls = this.lines();
     // A live card's Skip, and @brainstorm's Wrap up (2026-10-13: off the card, which is drawn as an answer, onto its foot),
     // but not on the card a conversation opens with (2026-10-16: a `focus` card; nothing to wrap up yet).
@@ -2598,7 +2606,7 @@ export default class DocEditor extends React.Component {
     const lefts = [
       // Refine (2026-10-15): on the reply that said what Discover will look for.
       ...(refine != null ? [`<button type="button" class="bart-reply" data-act="refine" data-thread="${refine}" style="user-select:none;flex:none;margin-right:4px">Refine</button>`] : []),
-      wrap(`<button class="bart-ic" data-act="copybart" data-turn="${q}" aria-label="Copy" ${copied ? 'style="color:#8f8f8f"' : ''}>${ICON.copy}</button>${tip(copied ? 'Copied' : 'Copy', 'left')}`),
+      this.copyHtml(q, 'left'),
       ...(box ? [] : [wrap(`<button class="bart-ic" data-act="regen" data-turn="${q}" data-quiet="1"${plain ? ' data-plain="1"' : ''} aria-label="Regenerate"${busy ? ' disabled' : ''}>${ICON.regenerate}</button>${tip(busy ? 'Regenerate once it answers' : 'Regenerate', 'left')}`)]),
       ...(answering ? [`<button type="button" class="bart-text" data-act="cardskip" data-turn="${q}" style="user-select:none;flex:none;margin-left:6px">Skip</button>`] : []),
       ...(answering && fixedStep(live.agent) && live.card.card !== 'focus' ? [`<button type="button" class="bart-text" data-act="cardwrap" data-turn="${q}" style="user-select:none;flex:none;margin-left:6px">Wrap up</button>`] : []),
@@ -5036,7 +5044,11 @@ export default class DocEditor extends React.Component {
     const { question, answer } = turnText(ls, found.turn), card = cardOfAnswer(answer);
     // A card as it reads (2026-10-13), not its JSON: what it says, its question, its options as a list.
     const said = card ? [card.say, questionOf(card).title, questionOf(card).options.map((o) => `- ${o.label}`).join('\n')].filter(Boolean).join('\n\n') : answer;
-    return [this.props.models ? readFlags(question, this.props.models).rest : question, said].filter(Boolean).join('\n\n');
+    const asked = this.props.models ? readFlags(question, this.props.models).rest : question;
+    // A research box's line (2026-11-30) as its card reads it: the direction without --research or a level, then each
+    // reply added while it searched, as "Added: …" (researchHtml).
+    const [direction, ...steers] = isResearch(this.parsedOf(ls)[found.turn.q]) ? researchText(asked.replace(LEVEL_FLAGS, '$1')).split(STEER_SPLIT) : [asked];
+    return [[direction.trim(), ...steers.map((words) => `Added: ${words.trim()}`)].filter((x) => x && x !== 'Added: ').join('\n'), said].filter(Boolean).join('\n\n');
   }
   // The selector. Under an @bart line's chip a choice is written into the line as flags, so the line says what will answer
   // it and taking the flags out gives the ladder back. Under a card's follow-up chip the choice waits for the follow-up;
