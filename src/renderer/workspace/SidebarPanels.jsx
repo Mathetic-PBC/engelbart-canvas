@@ -16,7 +16,7 @@ import { isUntitled } from '../model/names.js';
 import { libraryPanelRows, looksAddable, parseSources, searchRows } from '../model/rail.js';
 import { LIBRARY_CHIPS, libraryCounts } from '../model/kind.js';
 import { findWorkspaces } from '../model/nav.js';
-import { countLabel, sinceWords, sourceIcon, shortcutProjects, versionsOf, buildInProgress } from '../model/sidebar.js';
+import { countLabel, sinceWords, sourceIcon, shortcutProjects, versionsOf, buildInProgress, MARKS_FROM } from '../model/sidebar.js';
 import { failureReason, sandboxStatus } from '../model/sandbox-notifications.js';
 import { usePlaced } from '../ui/usePlaced.js';
 import { useContentSearch } from './useContentSearch.js';
@@ -611,14 +611,14 @@ export function ProjectTree({ ids, depth = 0, tree, counts, hereId, folded = nul
         >
           {at.level === 2 ? <span style={{ flex: 'none', width: 18, height: 18, display: 'flex', alignItems: 'center', justifyContent: 'center', color: '#5c5c5c' }}><I.WorkspaceIcon size={18} /></span>
             : depth === 0 ? <span style={{ flex: 'none', width: 16, display: 'flex', justifyContent: 'center', color: '#4d4d4d' }}><I.WorkspaceIcon size={15} /></span> : null}
-          <span style={{ flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', ...text(depth ? 13.5 : 14, depth ? '#4d4d4d' : '#171717', id === contextRoot || here ? 500 : 400), ...(isUntitled(n.name) ? { color: '#8f8f8f' } : {}) }}>{n.name}</span>
+          <span style={{ flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', ...text(depth ? 13.5 : 14, depth ? '#4d4d4d' : '#171717', id === contextRoot || here ? 500 : 400), ...(isUntitled(n.name) ? { color: '#8f8f8f' } : {}) }}>{at.level >= MARKS_FROM && <span className="sb-level" data-tree-level={at.level}>{at.level}</span>}{n.name}</span>
           <span className="sb-tools" style={{ marginLeft: 0 }}>
             <span className="sb-slot-count"><Count summary={counts.get(id)} /></span>
             {!expandAll && <span className="sb-slot-chev">{under > 0 && <button type="button" className={`sb-chev${at.level > 1 && !inHere ? ' sb-on-hover' : ''}`} data-tree-fold={id} data-open={isFolded ? '0' : '1'} aria-label={`${isFolded ? 'Open' : 'Fold'} ${n.name}`} onClick={(event) => { event.stopPropagation(); if (onFold) onFold(id); }}>{CHEVRON()}</button>}</span>}
           </span>
         </div>
         {under > 0 && !isFolded && (
-          <div className="sb-fly-kids" data-parent={id} data-guide={at.level === guideLevel ? '1' : '0'} style={{ paddingLeft: depth ? 18 : 22 }}>
+          <div className="sb-fly-kids" data-parent={id} data-guide={at.level === guideLevel && at.level + 1 < MARKS_FROM ? '1' : '0'} style={{ paddingLeft: at.level + 1 >= MARKS_FROM ? 0 : depth ? 18 : 22 }}>
             <ProjectTree ids={kids} depth={depth + 1} tree={tree} counts={counts} hereId={hereId} folded={folded} onFold={onFold} expandAll={expandAll} guideLevel={guideLevel} contextRoot={contextRoot} q={q} onGo={onGo} onMenu={onMenu} onOpenVersion={onOpenVersion} notesBy={notesBy} onOpenNote={onOpenNote} />
             {held.map((note) => <TreeNote key={note.id} note={note} onOpen={onOpenNote} />)}
             {versions.map((version) => (

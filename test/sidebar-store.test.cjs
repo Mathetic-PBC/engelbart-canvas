@@ -1,7 +1,7 @@
 'use strict';
 
-// What the redone sidebar (2026-10-13, the "Sidebar" project) keeps on disk: projects nest four levels deep (the switcher's
-// top-level project, then three under it), the top-level project's page, and the person's folders, the same in every
+// What the redone sidebar (2026-10-13, the "Sidebar" project) keeps on disk: projects nested in projects (four levels deep
+// until 2026-11-30, as deep as one likes since), the top-level project's page, and the person's folders, the same in every
 // project.
 
 const test = require('node:test');
@@ -24,15 +24,48 @@ test.after(async () => {
   await db.closeAll();
 });
 
-test('projects nest four levels deep: three under the top-level project, then no more', async () => {
+test('projects nest as deep as one likes (2026-11-30): no rule of four levels, only the safety bound and the path macOS takes', async () => {
+  // Hudson, 2026-11-30: "Get rid of the limit of the number of child projects. It's silly."
   const top = await projects.createProject(ctx, 'Depth');
-  const two = await projects.createWorkspace(ctx, top.id, { name: 'Two' });
-  const three = await projects.createWorkspace(ctx, top.id, { name: 'Three', parentId: two.id });
-  const four = await projects.createWorkspace(ctx, top.id, { name: 'Four', parentId: three.id });
-  assert.ok(four.id);
-  await assert.rejects(projects.createWorkspace(ctx, top.id, { name: 'Five', parentId: four.id }), /four levels deep/);
-  const sibling = await projects.createWorkspace(ctx, top.id, { name: 'Also four', parentId: three.id });
-  assert.ok(sibling.id, 'the fourth level still takes siblings');
+  let parent = null;
+  const chain = [];
+  for (let level = 2; level <= 12; level += 1) {
+    const made = await projects.createWorkspace(ctx, top.id, { name: `Level ${level}`, ...(parent ? { parentId: parent.id } : {}) });
+    chain.push(made.id);
+    parent = made;
+  }
+  const names = [];
+  for (let list = (await projects.loadProject(ctx, top.id)).workspaces; list.length; list = list[0].children) names.push(list[0].name);
+  assert.equal(names.length, 11, 'eleven levels under the top-level project, all listed');
+  assert.equal(names[10], 'Level 12');
+  const sibling = await projects.createWorkspace(ctx, top.id, { name: 'Beside twelve', parentId: chain[9] });
+  assert.ok(sibling.id, 'a deep level takes siblings');
+  assert.ok(projects.findWorkspace(ctx, top.id, chain[10]).workspace, 'the deepest is found');
+  assert.equal(projects.flattenWorkspaces(top.dir).length, 12, 'and every walk reads it');
+
+  // the safety bound: MAX_NESTING under the top-level project (names of one letter, so the path stays short)
+  const bound = await projects.createProject(ctx, 'Bound');
+  parent = null;
+  for (let n = 1; n <= projects.MAX_NESTING; n += 1) parent = await projects.createWorkspace(ctx, bound.id, { name: 'a', ...(parent ? { parentId: parent.id } : {}) });
+  assert.equal(projects.MAX_NESTING, 64);
+  await assert.rejects(projects.createWorkspace(ctx, bound.id, { name: 'a', parentId: parent.id }), /64 levels deep at most/);
+  assert.equal(projects.flattenWorkspaces(bound.dir).length, 64, 'the walks read all the way to the bound');
+});
+
+test('a project whose folder path would pass what macOS takes is refused with a plain reason, not ENAMETOOLONG', async () => {
+  const top = await projects.createProject(ctx, 'Long names');
+  const long = 'A name of very many words that someone typed for a project to see how far it goes before the path ends';
+  // the first level's name is one letter, so renaming it to the longest name a project takes (120) adds more than a level
+  let parent = await projects.createWorkspace(ctx, top.id, { name: 'A' }), made = 1, refused = null;
+  for (let n = 0; n < 20 && !refused; n += 1) {
+    try { parent = await projects.createWorkspace(ctx, top.id, { name: `${long} ${n}`, ...(parent ? { parentId: parent.id } : {}) }); made += 1; } catch (error) { refused = error; }
+  }
+  assert.ok(refused && /too long for macOS/.test(refused.message), String(refused));
+  assert.ok(made >= 5 && made < 10, `long names: ${made} levels`);
+  // a rename that would push the deepest past it is refused too, and nothing moves
+  const first = (await projects.loadProject(ctx, top.id)).workspaces[0];
+  await assert.rejects(projects.renameWorkspace(ctx, top.id, first.id, `${long} ${long}`.slice(0, 120)), /too long for macOS/);
+  assert.equal(projects.findWorkspace(ctx, top.id, first.id).workspace.name, first.name);
 });
 
 test('the project page: made with the project from its description, read and written as a document', async () => {

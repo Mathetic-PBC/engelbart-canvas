@@ -108,6 +108,10 @@ app.whenReady().then(async () => {
     for (const name of ['01-03-2020', '01-07-20', '01-01-2020', '01-06-2020', '01-02-2020', '01-05-2020', '01-04-2020']) await api(wc, `createWorkspace(${JSON.stringify(pid)}, {name:${JSON.stringify(name)}, parentId:${JSON.stringify(journal)}})`);
     const byDay = [today, '01-07-20', '01-06-2020', '01-05-2020', '01-04-2020', '01-03-2020', '01-02-2020', '01-01-2020'];
     assert.deepEqual((await kids()).map((node) => node.name), byDay, 'the tree lists a journal\'s days from the latest back');
+    // In today's project the sidebar draws only the way down to it (2026-11-30): the days are drawn in the journal itself.
+    await click(wc, await until(() => spot(wc, `[data-sb-project-row="${journal}"]`), 'the journal\'s row'));
+    await until(async () => (await here(wc)) === journal, 'in the journal');
+    await pause(400);
     wc.reload();
     await until(() => js(wc, `!!document.querySelector('[data-sb-children="${journal}"] [data-sb-project-row]')`).catch(() => false), 'the sidebar again, the journal open');
     await pause(500);

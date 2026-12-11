@@ -73,13 +73,11 @@ async function shot(contents, name) {
   const picture = await contents.capturePage(undefined, { stayHidden: true, stayAwake: true });
   fs.writeFileSync(path.join(SHOTS, `${name}.png`), picture.toPNG());
 }
-// A post-it, from the sidebar's Add sources → Sticky (2026-10-07; the sticky-note picture at its foot until then).
+// A post-it, from the + on the sidebar's foot beside Hide stickies (2026-12-11; Add sources → Sticky from 2026-10-07 until
+// the sidebar's redo of 2026-10-13 took it away and left no way to make one).
 async function newPostIt(win) {
-  const add = await center(win.webContents, '[data-sb-fixed-row="add"]');
-  await click(win.webContents, add.x, add.y);
-  await until(() => js(win.webContents, '!!document.querySelector(\'[data-sb-panel="add"] [data-new="sticky"]\')'), 'Add sources');
-  const sticky = await center(win.webContents, '[data-sb-panel="add"] [data-new="sticky"]');
-  await click(win.webContents, sticky.x, sticky.y);
+  const plus = await center(win.webContents, '[data-sb-new-sticky]');
+  await click(win.webContents, plus.x, plus.y);
 }
 const readyCard = async (win, id) => until(async () => {
   for (const v of cards(win)) if (await js(v.webContents, 'document.querySelector("[data-editor]") ? window.postItAPI.ready().then(c=>c.id) : null').catch(() => null) === id) return v;
@@ -97,7 +95,7 @@ app.whenReady().then(async () => {
     const created = await js(win.webContents, `window.engelbartAPI.createProjectWithWelcome({name:'Post-it smoke', directory:${JSON.stringify(root)}})`);
     const pid = created.project.id;
     win.webContents.reload();
-    await until(() => js(win.webContents, '!!document.querySelector("[data-sb-fixed-row=add]") && !!document.querySelector("main [data-editor]")').catch(() => false), 'Add sources and the document');
+    await until(() => js(win.webContents, '!!document.querySelector("[data-sb-new-sticky]") && !!document.querySelector("main [data-editor]")').catch(() => false), 'the foot\'s + and the document');
     await pause(300);
     const db = await require('../src/main/store/db.cjs').openNotesDb(created.project.dir);
 
@@ -116,6 +114,7 @@ app.whenReady().then(async () => {
     await until(async () => (await db.postIts.list())[0]?.text === '**shared markdown**\n- first\n- second', 'list continues after Enter');
     await click(card.webContents, 200, 6); // the head strip: leaves the line, so the markdown renders
     await until(() => js(card.webContents, '!!document.querySelector("[data-editor] strong")'), 'same inline markdown compiler');
+    await shot(win.webContents, 'window-with-card');
     console.log('PASS square flat face, notes font, inline markdown, Enter continues a list');
 
     /* ------------------------------------------------ raise() leaves a correct stack alone */
@@ -152,7 +151,9 @@ app.whenReady().then(async () => {
     await typeKeys(card.webContents, '\nthree\nfour\nfive\nsix\nseven');
     await until(() => card.getBounds().height > 260, 'card grows with its text');
     await until(fits, 'grown card fits its text');
-    assert.equal(await zoomOf(), 1, 'growing keeps full-size type');
+    // the card's view is made taller by main; its page hears its new size a frame or two later and fits the type again
+    await until(async () => (await zoomOf()) === 1, `growing keeps full-size type (${await zoomOf()})`, 60);
+    await shot(card.webContents, 'card-grown');
     assert.equal(await js(card.webContents, 'getComputedStyle(document.querySelector(".postit-body")).overflowY'), 'hidden', 'the card never scrolls');
     const grip = await center(card.webContents, '[data-resize-post-it]');
     await drag(card, -40, -(card.getBounds().height - 200), grip);
@@ -184,9 +185,16 @@ app.whenReady().then(async () => {
     const from = { x: b1.x + start.x, y: b1.y + start.y };
     await dragThrough(card, start, line(from, { x: can.x, y: can.y }, 16), { release: false });
     await pause(120);
+    // A synthetic move sent while main is still placing the shrinking card can be lost (one run in three stalled partway,
+    // docs/verification.md); the pointer resting over the can sends it again, as a hand on a real mouse does.
+    for (let again = 0; again < 10 && (card.getBounds().width >= 120 || card.getBounds().x < can.right); again += 1) {
+      const bAt = card.getBounds(), vpAt = win.getContentBounds();
+      card.webContents.sendInputEvent({ type: 'mouseMove', button: 'left', modifiers: ['leftbuttondown'], x: Math.round(can.x - bAt.x), y: Math.round(can.y - bAt.y), globalX: Math.round(vpAt.x + can.x), globalY: Math.round(vpAt.y + can.y) });
+      await pause(120);
+    }
     const crumpled = card.getBounds();
     assert.ok(crumpled.width < 120, `crumpled over the trash: ${JSON.stringify(crumpled)}, the trash ${JSON.stringify(can)}, the card from ${JSON.stringify(b1)}, the window ${JSON.stringify(win.getContentBounds())}`);
-    assert.ok(crumpled.x >= can.right, 'the crumpled card sits clear of the can');
+    assert.ok(crumpled.x >= can.right, `the crumpled card sits clear of the can: ${JSON.stringify(crumpled)}, the can ${JSON.stringify(can)}, the card from ${JSON.stringify(b1)}`);
     assert.equal(await js(win.webContents, 'document.querySelector("[data-trash]").dataset.trashOver'), '1', 'the can shows it will take the card');
     await shot(card.webContents, 'crumpled-card');
     await shot(win.webContents, 'crumpled-window');
@@ -238,6 +246,13 @@ app.whenReady().then(async () => {
     }
     assert.equal(cards(win).length, 1, 'copying leaves the card');
     console.log('PASS Copy: the card’s markdown on the clipboard, from the lower left');
+
+    /* ------------------------------------------------ moved by its head, and kept where it was put */
+    const placedBefore = card.getBounds(), rowBefore = (await db.postIts.list())[0];
+    await drag(card, 120, 40, { x: 130, y: 6 });
+    await until(() => { const b = card.getBounds(); return Math.abs(b.x - (placedBefore.x + 120)) <= 3 && Math.abs(b.y - (placedBefore.y + 40)) <= 3; }, `the card follows the pointer: ${JSON.stringify(card.getBounds())} from ${JSON.stringify(placedBefore)}`);
+    await until(async () => { const row = (await db.postIts.list())[0]; return row.nx > rowBefore.nx && row.ny > rowBefore.ny; }, 'where it was put is saved');
+    console.log('PASS moved by its head, and kept where it was put');
 
     /* ------------------------------------------------ show/hide toggle: out of sight and back, nothing written */
     const rowsNow = async () => JSON.stringify([await db.postIts.list(), await db.postIts.trashed()]);

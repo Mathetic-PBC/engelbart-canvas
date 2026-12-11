@@ -132,3 +132,25 @@ test('⌘J has three places while the project has three: the ones worked in, the
   for (let press = 0; press < 4; press += 1) { at = nextPlace({ here: here(at), recent: none }).workspaceId; seen.push(at); }
   assert.deepEqual(seen, ['c', 'b', 'a', 'c']);
 });
+
+test('⌘J\'s places: every one worked in during the last day, of every project, however many; at least three, however old (2026-12-11)', async () => {
+  const { dayPlaces, nextPlace, DAY } = await load();
+  const now = Date.parse('2026-11-30T23:30:00.000Z');
+  const ago = (hours) => new Date(now - hours * 3600000).toISOString();
+  const worked = (workspaceId, hours, projectId = P) => ({ ...place(workspaceId, ago(hours), projectId), wrote: ago(hours) });
+  // Hudson's 2026-11-30: two projects, sub-projects, more than three places, more than an hour apart
+  const day = [worked('a', 0.1), worked('a1', 1.5), worked('x', 3, Q), worked('a2', 5), worked('y', 9, Q), worked('b', 23.5)];
+  const old = [worked('c', 30), worked('d', 24 * 21)];
+  const list = dayPlaces([...old, ...day], { now });
+  assert.deepEqual(list.map((e) => e.workspaceId), ['a', 'a1', 'x', 'a2', 'y', 'b'], 'all six of the last day, newest first, both projects; none older');
+  assert.equal(DAY, 24 * 3600000, 'a day is the last 24 hours, not since midnight');
+  // round and round through all of them, across projects
+  const seen = []; let at = here('a');
+  for (let press = 0; press < 7; press += 1) { const to = nextPlace({ here: at, recent: list }); seen.push(to.workspaceId); at = here(to.workspaceId, to.projectId); }
+  assert.deepEqual(seen, ['a1', 'x', 'a2', 'y', 'b', 'a', 'a1']);
+  // a quiet day: the three worked in last, weeks ago too
+  assert.deepEqual(dayPlaces([worked('c', 30), worked('a', 2), worked('d', 24 * 21), worked('e', 24 * 40)], { now }).map((e) => e.workspaceId), ['a', 'c', 'd']);
+  assert.deepEqual(dayPlaces([worked('d', 24 * 21)], { now }).map((e) => e.workspaceId), ['d'], 'one ever: one (atLeast fills from disk)');
+  // an entry kept with only `at` (before 2026-11-13) counts by it
+  assert.deepEqual(dayPlaces([place('z', ago(2))], { now }).map((e) => e.workspaceId), ['z']);
+});

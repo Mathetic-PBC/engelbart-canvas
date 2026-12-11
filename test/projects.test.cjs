@@ -555,7 +555,8 @@ test('where to next: state.json keeps the last three workspaces written in and t
   assert.deepEqual(nav.agents.map((agent) => agent.id), ['kept']);
   assert.equal(nav.recent.length, 4);
 
-  // Older than an hour: only the newest three stay, however many there were (2026-09-23; an hour since 2026-11-13).
+  // Older than an hour: all of them stay (2026-12-11; until then only the newest three did, 2026-09-23). Which ⌘J goes
+  // through is the renderer's (model/nav.js dayPlaces).
   const old = (minutes) => new Date(Date.now() - minutes * 60000).toISOString();
   fs.writeFileSync(file, JSON.stringify({ ...state, agents: [], recent: [
     { projectId: project.id, workspaceId: d.id, at: old(5) },
@@ -563,7 +564,7 @@ test('where to next: state.json keeps the last three workspaces written in and t
     { projectId: project.id, workspaceId: c.id, at: old(80) },
     { projectId: project.id, workspaceId: b.id, at: old(90) },
   ] }));
-  assert.deepEqual(projects.readNav(ctx).recent.map((entry) => entry.name), ['Delta', 'Alpha', 'Gamma'], 'the last three when fewer than three are fresh');
+  assert.deepEqual(projects.readNav(ctx).recent.map((entry) => entry.name), ['Delta', 'Alpha', 'Gamma', 'Beta'], 'all four, past the hour too');
   fs.writeFileSync(file, JSON.stringify({ ...state, agents: [], recent: [
     { projectId: project.id, workspaceId: d.id, at: old(1) },
     { projectId: project.id, workspaceId: a.id, at: old(2) },
@@ -575,7 +576,7 @@ test('where to next: state.json keeps the last three workspaces written in and t
   assert.deepEqual(projects.readNav(ctx).recent.map((entry) => entry.name), ['Alpha', 'Delta', 'Gamma', 'Beta']);
 });
 
-test('where to next: a workspace worked in is one used, one only gone to is not; the last three are each project\'s own and stay for weeks (2026-11-22)', async () => {
+test('where to next: a workspace worked in is one used, one only gone to is not; every one worked in is kept, of every project, for weeks (2026-11-22, 2026-12-11)', async () => {
   const project = await projects.createProject(ctx, 'Turns');
   const other = await projects.createProject(ctx, 'Turns elsewhere');
   const [a, b, c, d] = await Promise.all(['Alpha', 'Beta', 'Gamma', 'Delta'].map((name) => projects.createWorkspace(ctx, project.id, { name })));
@@ -595,7 +596,7 @@ test('where to next: a workspace worked in is one used, one only gone to is not;
     { projectId: project.id, workspaceId: c.id, at: old(1500) },
     { projectId: project.id, workspaceId: d.id, at: old(3000) },
   ] }));
-  assert.deepEqual(names(), ['Alpha', 'Beta', 'Gamma'], 'this project\'s last three, whatever was used elsewhere since');
+  assert.deepEqual(names(), ['Alpha', 'Beta', 'Gamma', 'Delta'], 'this project\'s four, whatever was used elsewhere since');
   assert.equal(projects.readNav(ctx).recent.filter((entry) => entry.projectId === other.id).length, 3);
   assert.ok(mine().every((entry) => entry.wrote === entry.at), 'an entry from before visits counted was a workspace written in');
 
@@ -603,16 +604,16 @@ test('where to next: a workspace worked in is one used, one only gone to is not;
   // click on. So I should actually have to edit it or rename it or do something with it"): nothing changes, nothing is written.
   const held = fs.readFileSync(file, 'utf8');
   projects.recordUse(ctx, project.id, d.id);
-  assert.deepEqual(names(), ['Alpha', 'Beta', 'Gamma'], 'gone to: not among them');
+  assert.deepEqual(names(), ['Alpha', 'Beta', 'Gamma', 'Delta'], 'gone to: not moved');
   assert.equal(fs.readFileSync(file, 'utf8'), held, 'and state.json is as it was');
   assert.throws(() => projects.recordUse(ctx, project.id, '99999999-9999-4999-8999-999999999999'), /Unknown workspace/);
 
-  // Writing brings it to the front and is remembered as writing; the oldest of four leaves.
+  // Writing brings it to the front and is remembered as writing; none leaves (2026-12-11).
   projects.recordEdit(ctx, project.id, d.id);
-  assert.deepEqual(names(), ['Delta', 'Alpha', 'Beta']);
+  assert.deepEqual(names(), ['Delta', 'Alpha', 'Beta', 'Gamma']);
   assert.equal(mine()[0].wrote, mine()[0].at);
   projects.recordUse(ctx, project.id, c.id);
-  assert.deepEqual(names(), ['Delta', 'Alpha', 'Beta'], 'going to another leaves the order: ⌘J goes through them as they are');
+  assert.deepEqual(names(), ['Delta', 'Alpha', 'Beta', 'Gamma'], 'going to another leaves the order: ⌘J goes through them as they are');
 
   // Kept from 2026-11-13 to 22, a workspace only gone to (`wrote: null`) is not read; one written in and gone to later
   // counts by when it was written in. The three stay however old: weeks.
@@ -624,6 +625,20 @@ test('where to next: a workspace worked in is one used, one only gone to is not;
   ] }));
   assert.deepEqual(names(), ['Gamma', 'Beta', 'Delta'], 'the three worked in last, three to six weeks ago; the one only clicked a minute ago is not one');
   assert.ok(mine().every((entry) => entry.wrote === entry.at));
+});
+
+test('where to next: the newest 200 places worked in are kept, and each project\'s last three however many came after them (2026-12-11)', async () => {
+  const project = await projects.createProject(ctx, 'Kept long');
+  const [a, b, c, d] = await Promise.all(['Alpha', 'Beta', 'Gamma', 'Delta'].map((name) => projects.createWorkspace(ctx, project.id, { name })));
+  const file = path.join(layout.testRoot, 'state.json');
+  const state = JSON.parse(fs.readFileSync(file, 'utf8'));
+  const old = (minutes) => new Date(Date.now() - minutes * 60000).toISOString();
+  const busy = Array.from({ length: 230 }, (_, i) => ({ projectId: '99999999-9999-4999-8999-999999999999', workspaceId: `99999999-9999-4999-8999-${String(i).padStart(12, '0')}`, at: old(i + 1) }));
+  fs.writeFileSync(file, JSON.stringify({ ...state, recent: [...busy, ...[a, b, c, d].map((w, i) => ({ projectId: project.id, workspaceId: w.id, at: old(60 * 24 * (20 + i)) }))] }));
+  projects.recordUse(ctx, project.id, a.id, { wrote: true }); // a write: state.json's list is cleaned and saved
+  const kept = JSON.parse(fs.readFileSync(file, 'utf8')).recent;
+  assert.equal(kept.length, 200 + 2, 'the newest 200 (Alpha among them now), and the other two of the project\'s last three');
+  assert.deepEqual(kept.filter((entry) => entry.projectId === project.id).map((entry) => entry.workspaceId), [a.id, b.id, c.id], 'its last three, three weeks old; Delta, the fourth, goes');
 });
 
 test('the sidebar\'s Starred: a project\'s starred library ids in state.json, oldest first, once each; another project\'s are its own (2026-10-07)', async () => {
@@ -814,10 +829,11 @@ test('a daily journal: a project marked as one gets a project named mm-dd-yyyy f
   assert.deepEqual((await projects.ensureJournals(ctx, day(16))).map((entry) => entry.parentId), [short.id]);
   assert.deepEqual(await kids(journal.id), ['11-14-2026', '11-13-2026']);
 
-  // No room under it (projects go four levels deep): refused, and it is not marked.
+  // Deep in the tree (four levels was the most until 2026-11-30): a journal there gets its day too.
   const deep = await projects.createWorkspace(ctx, project.id, { name: 'Deep', parentId: on.today.id });
-  await assert.rejects(() => projects.setJournal(ctx, project.id, deep.id, true, day(16)), /four levels deep/);
-  assert.deepEqual(await projects.ensureJournals(ctx, day(16, 12)), [], 'and the clock makes nothing there');
+  const deeper = await projects.setJournal(ctx, project.id, deep.id, true, day(16));
+  assert.deepEqual([deeper.today.name, deeper.made], ['11-16-2026', true]);
+  assert.deepEqual(await projects.ensureJournals(ctx, day(16, 12)), [], 'and the clock makes no second one');
   await assert.rejects(() => projects.setJournal(ctx, project.id, '99999999-9999-4999-8999-999999999999', true), /Unknown workspace/);
 });
 
@@ -858,11 +874,14 @@ test('a project is moved into another of its top-level project, or to its top, w
   // to the top
   await projects.moveWorkspace(ctx, project.id, a1.id, null);
   assert.deepEqual(await shape(), [['Papers', [['Notes', []]]], ['Reading', []], ['Writing', []]]);
-  // refused: into itself, into one of its own, and where what is nested would go too deep
+  // refused: into itself and into one of its own (a project nested in itself would be a folder inside itself)
   await assert.rejects(() => projects.moveWorkspace(ctx, project.id, a1.id, a1.id), /inside itself/);
   await assert.rejects(() => projects.moveWorkspace(ctx, project.id, a1.id, a2.id), /inside one of its own/);
   const deep = await projects.createWorkspace(ctx, project.id, { name: 'Deep', parentId: b.id });
-  await assert.rejects(() => projects.moveWorkspace(ctx, project.id, a1.id, deep.id), /four levels deep/);
+  // past the fourth level (refused until 2026-11-30): taken, with what is nested in it, and back again
+  await projects.moveWorkspace(ctx, project.id, a1.id, deep.id);
+  assert.deepEqual(await shape(), [['Reading', []], ['Writing', [['Deep', [['Papers', [['Notes', []]]]]]]]]);
+  await projects.moveWorkspace(ctx, project.id, a1.id, null);
   await projects.moveWorkspace(ctx, project.id, a2.id, deep.id); // a leaf fits at the third level
   assert.deepEqual(await shape(), [['Papers', []], ['Reading', []], ['Writing', [['Deep', [['Notes', []]]]]]]);
   // a name already taken where it lands is told apart, not written over

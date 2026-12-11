@@ -36,6 +36,7 @@ const { addressKey } = require('../../shared/address-key.cjs');
 const { holder } = require('../../shared/project-holds.cjs');
 const { mentionedIds } = require('../../shared/mentions.cjs');
 const { looseNote } = require('./daily.cjs');
+const { MAX_PROJECT_NESTING, MAX_PROJECT_PATH_BYTES, PROJECT_FILE_ROOM } = require('../../shared/project-depth.cjs');
 
 // A workspace's meta.json `status` is no longer shown or changed (2026-09-25: the todo / in progress / done marks were
 // deleted). It stays on disk only as the mark that a folder is a workspace and not an older layout's goal (migrate.cjs).
@@ -56,9 +57,11 @@ const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 // over it is read cut to it (contextOf) rather than emptied.
 const MAX_TREE_ENTRIES = 2000;
 const MAX_TREE_DEPTH = 6;
-// Projects nest four levels deep (2026-10-13, the "Sidebar" project: "we will give projects recursion to a fourth level of
-// depth"): the top-level project the switcher picks is the first, so what used to be workspaces go three deep under it.
-const MAX_NESTING = 3;
+// Projects nested four levels deep from 2026-10-13 (the "Sidebar" project) to 2026-11-30, when Hudson took the rule away
+// ("Get rid of the limit of the number of child projects. It's silly."). What is left is the safety bound of
+// shared/project-depth.cjs (MAX_PROJECT_NESTING, 64 under the top-level project) and the length of a folder's path,
+// which macOS caps (fitsPath). Every walk of the tree below reads as deep as the bound and no deeper.
+const MAX_NESTING = MAX_PROJECT_NESTING;
 // The project page (2026-10-13): the top-level project's own document, project-wide instructions like a PROJECT.md. A dot
 // file, so no note (whose names never start with a dot: home.cjs sanitizeName) and no workspace folder can take its name.
 const PROJECT_PAGE = '.project.md';
@@ -102,8 +105,9 @@ function writeTextAtomic(file, text) {
   fs.renameSync(temporary, file);
 }
 
-// When a project was last written in. A Build writing its record (`builds/`) is not the person writing.
-function latestMtime(dir, depth = 3) {
+// When a project was last written in. A Build writing its record (`builds/`) is not the person writing. As deep as projects
+// go (it was three levels, as deep as they went until 2026-11-30).
+function latestMtime(dir, depth = MAX_NESTING + 1) {
   let latest = 0;
   const walk = (current, level) => {
     let entries;
@@ -243,7 +247,7 @@ function publicProject(project, extra = {}) {
   return { id: project.id, name: project.name, slug: project.slug, dir: project.dir, created: project.created, directory: project.directory, directoryMissing: project.directoryMissing, description: project.description || '', ...extra };
 }
 
-const countWorkspaces = (dir) => workspaceRecords(dir).reduce((n, workspace) => n + 1 + countWorkspaces(workspace.dir), 0);
+const countWorkspaces = (dir, depth = 0) => (depth > MAX_NESTING ? 0 : workspaceRecords(dir).reduce((n, workspace) => n + 1 + countWorkspaces(workspace.dir, depth + 1), 0));
 const summary = (project) => ({ workspaceCount: countWorkspaces(project.dir), lastEdited: latestMtime(project.dir) || project.created });
 
 const RECENT_WORKSPACES = 4;
@@ -581,7 +585,7 @@ function workspaceRecords(parentDir) {
 }
 
 function findWorkspaceIn(parentDir, id, depth = 0) {
-  if (depth > 32) return null;
+  if (depth > MAX_NESTING) return null;
   for (const workspace of workspaceRecords(parentDir)) {
     if (workspace.id === id) return { workspace, parentDir };
     const deeper = findWorkspaceIn(workspace.dir, id, depth + 1);
@@ -603,7 +607,7 @@ function publicWorkspace(workspace) {
 
 /** Every workspace of a project, flat, with its path from the project directory ("Agents/Inline chat agent"). */
 function flattenWorkspaces(projectDir, prefix = '', depth = 0, out = []) {
-  if (depth > 32) return out;
+  if (depth > MAX_NESTING) return out;
   for (const workspace of workspaceRecords(depth === 0 ? projectDir : path.join(projectDir, prefix))) {
     const at = prefix ? `${prefix}/${workspace.name}` : workspace.name;
     out.push({ id: workspace.id, name: workspace.name, path: at, context: workspace.context, removed: workspace.removed || [], chars: workspace.chars });
@@ -636,7 +640,7 @@ async function notesMadeIn(projectDir, workspaces = null) {
 function recountWorkspaces(ctx) {
   let fixed = 0;
   const walk = (parentDir, depth) => {
-    if (depth > 32) return;
+    if (depth > MAX_NESTING) return;
     for (const workspace of workspaceRecords(parentDir)) {
       const meta = readJson(path.join(workspace.dir, 'meta.json'));
       if (meta && Number.isInteger(meta.chars) && meta.chars !== docChars(workspace.dir)) { patchWorkspaceMeta(workspace, { chars: docChars(workspace.dir) }); fixed += 1; }
@@ -672,7 +676,7 @@ function newestFirst(records, journal = false) {
 }
 
 function workspaceTree(parentDir, depth = 0, journal = false) {
-  if (depth > 32) return [];
+  if (depth > MAX_NESTING) return [];
   return newestFirst(workspaceRecords(parentDir), journal).map((workspace) => ({ ...publicWorkspace(workspace), folder: path.basename(workspace.dir), edited: editedAt(workspace.dir), children: workspaceTree(workspace.dir, depth + 1, workspace.journal === true) }));
 }
 
@@ -686,14 +690,29 @@ function workspaceDirName(parentDir, name, fallback) {
 /** How deep a workspace is under its project: 1 for one at the project's top. */
 const nestingOf = (projectDir, dir) => path.relative(projectDir, dir).split(path.sep).filter(Boolean).length;
 
+// Refusals where the tree has no room (2026-11-30): only the safety bound and the path's length are left.
+const TOO_DEEP = `Projects nest ${MAX_NESTING} levels deep at most: there is no room for one more level here.`;
+const TOO_LONG = 'The names on the way to this project make its folder path too long for macOS: shorten a name above it first.';
+/**
+ * Whether a project folder at `dir` stays inside the path length macOS takes, with `below` the bytes the deepest folder
+ * nested in it adds (deepestUnder) and room for the files kept in each (PROJECT_FILE_ROOM).
+ */
+const fitsPath = (dir, below = 0) => Buffer.byteLength(dir) + below + PROJECT_FILE_ROOM <= MAX_PROJECT_PATH_BYTES;
+/** The bytes the deepest project under `dir` adds to `dir`'s path ("/a/b" under it: 4), 0 for none. */
+function deepestUnder(dir, depth = 0) {
+  if (depth > MAX_NESTING) return 0;
+  return workspaceRecords(dir).reduce((most, held) => Math.max(most, Buffer.byteLength(path.relative(dir, held.dir)) + 1 + deepestUnder(held.dir, depth + 1)), 0);
+}
+
 async function createWorkspace(ctx, projectId, { name, parentId } = {}) {
   let parentDir;
   if (parentId) {
     const found = findWorkspace(ctx, projectId, parentId);
-    if (nestingOf(found.project.dir, found.workspace.dir) >= MAX_NESTING) throw new Error('Projects go four levels deep: there is no room for one inside this one.');
+    if (nestingOf(found.project.dir, found.workspace.dir) >= MAX_NESTING) throw new Error(TOO_DEEP);
     parentDir = found.workspace.dir;
   } else parentDir = findProject(ctx, projectId).dir;
   const dir = path.join(parentDir, workspaceDirName(parentDir, name, 'Untitled Workspace 1'));
+  if (!fitsPath(dir)) throw new Error(TOO_LONG);
   fs.mkdirSync(dir, { mode: DIR_MODE });
   writeJson(path.join(dir, 'meta.json'), { id: randomUUID(), status: 'open', context: [], created: nowIso(), chars: 0 });
   writeTextAtomic(path.join(dir, 'workspace.md'), '');
@@ -704,6 +723,7 @@ async function renameWorkspace(ctx, projectId, workspaceId, name) {
   const { workspace, parentDir } = findWorkspace(ctx, projectId, workspaceId);
   if (sanitizeName(name) === workspace.name) return publicWorkspace(workspace);
   const next = path.join(parentDir, workspaceDirName(parentDir, name, workspace.name));
+  if (!fitsPath(next, deepestUnder(workspace.dir))) throw new Error(TOO_LONG);
   fs.renameSync(workspace.dir, next);
   return publicWorkspace(workspaceRecord(next));
 }
@@ -715,7 +735,7 @@ async function renameWorkspace(ctx, projectId, workspaceId, name) {
  * view, a Build, a note made in it, ⌘J's places), stays. Refused: into itself or something inside it, and where what is
  * nested in it would then go deeper than projects go. Already there, nothing is done. → the workspace
  */
-const heightOf = (dir, depth = 0) => (depth > 32 ? 1 : 1 + workspaceRecords(dir).reduce((most, held) => Math.max(most, heightOf(held.dir, depth + 1)), 0));
+const heightOf = (dir, depth = 0) => (depth > MAX_NESTING ? 1 : 1 + workspaceRecords(dir).reduce((most, held) => Math.max(most, heightOf(held.dir, depth + 1)), 0));
 async function moveWorkspace(ctx, projectId, workspaceId, parentId = null) {
   const { project, workspace, parentDir } = findWorkspace(ctx, projectId, workspaceId);
   let into = project.dir;
@@ -727,8 +747,9 @@ async function moveWorkspace(ctx, projectId, workspaceId, parentId = null) {
   }
   if (into === parentDir) return publicWorkspace(workspace);
   const nesting = (into === project.dir ? 0 : nestingOf(project.dir, into)) + heightOf(workspace.dir);
-  if (nesting > MAX_NESTING) throw new Error('Projects go four levels deep: there is no room for this one there.');
+  if (nesting > MAX_NESTING) throw new Error(TOO_DEEP);
   const next = path.join(into, workspaceDirName(into, workspace.name, workspace.name));
+  if (!fitsPath(next, deepestUnder(workspace.dir))) throw new Error(TOO_LONG);
   fs.renameSync(workspace.dir, next);
   return publicWorkspace(workspaceRecord(next));
 }
@@ -821,7 +842,8 @@ async function journalToday(ctx, projectId, workspace, now = new Date()) {
 async function setJournal(ctx, projectId, workspaceId, on, now = new Date()) {
   const { project, workspace } = findWorkspace(ctx, projectId, workspaceId);
   if (!on) return { journal: patchWorkspaceMeta(workspace, { journal: false }), today: null, made: false };
-  if (nestingOf(project.dir, workspace.dir) >= MAX_NESTING) throw new Error('Projects go four levels deep: there is no room for one inside this one.');
+  if (nestingOf(project.dir, workspace.dir) >= MAX_NESTING) throw new Error(TOO_DEEP);
+  if (!fitsPath(path.join(workspace.dir, journalName(now)))) throw new Error(TOO_LONG);
   const day = await journalToday(ctx, projectId, workspace, now);
   return { journal: patchWorkspaceMeta(workspace, { journal: true }), ...day };
 }
@@ -831,7 +853,7 @@ async function ensureJournals(ctx, now = new Date()) {
   const made = [];
   for (const project of projectRecords(ctx)) {
     const walk = async (parentDir, depth) => {
-      if (depth > 32) return;
+      if (depth > MAX_NESTING) return;
       for (const workspace of workspaceRecords(parentDir)) {
         if (workspace.journal) {
           try {
@@ -1434,26 +1456,24 @@ function removeFromFolder(ctx, folderId, id) {
 /* ------------------------------------------------------------- where to next */
 
 // What the sidebar's "next" row and ⌘J go to (2026-09-22), kept in state.json beside the views:
-//   recent: [{ projectId, workspaceId, at, wrote }]  the workspaces used, the one used last first: of each project, every
-//           one used during the last hour, or its last three, whichever is more (2026-09-23, Hudson: "whichever group
-//           contains MORE workspaces"; 2026-11-13: "the ones I've used in the last hour or the last 3 that I've used").
-//           A workspace is used when something is done in it: it is made, renamed, its document or a note open in it
-//           is typed into, a Build is started from it (`at`, the same as `wrote`). Going to one is not using it
-//           (2026-11-22, Hudson: "I don't like how Command+J includes ones that I just click on. So I should actually
-//           have to edit it or rename it or do something with it"; from 2026-11-13 until then a visit counted, kept
-//           with `wrote: null`: those are no longer read). The three stay however old ("They should persist even for
-//           weeks"). The three are each project's own: ⌘J goes round one project's workspaces, and counted over all
-//           projects, three used elsewhere left the project in front with one, the one you are in, and ⌘J with
-//           nowhere to go. A project with fewer than three worked in is filled to three by the renderer, from its
-//           workspaces by when each last changed on disk (model/nav.js atLeast).
+//   recent: [{ projectId, workspaceId, at, wrote }]  the workspaces worked in, the one worked in last first, once each, of
+//           every project, kept for weeks: the newest MAX_RECENT, and each project's last RECENT_KEEP however many came
+//           after them elsewhere. A workspace is worked in when something is done in it: it is made, renamed, its
+//           document or a note open in it is typed into, a Build is started from it (`at`, the same as `wrote`). Going
+//           to one is not using it (2026-11-22, Hudson: "I don't like how Command+J includes ones that I just click on.
+//           So I should actually have to edit it or rename it or do something with it"; from 2026-11-13 until then a
+//           visit counted, kept with `wrote: null`: those are no longer read). Which of them ⌘J goes through is the
+//           renderer's (model/nav.js dayPlaces, 2026-12-11): every one worked in during the last day, of every project,
+//           at least three. Until 2026-12-11 this list itself was cut to each project's last three and those of the last
+//           hour (Hudson, 2026-11-30: "i had more than one project today and like even subprojects more than three and
+//           more than an hour and cmd j didnt save it").
 //   agents: [{ id, kind, projectId, workspaceId, doc, status, started, finished }]  every agent the app started that is
 //           still `running`, or has finished and is `waiting` for you to look (it is dropped when its workspace is
 //           visited). `kind` is 'bart' (the inline @bart asks) or 'build' (a Build's turn, 2026-09-25); `workspaceId`
 //           may be null for an agent that belongs to no workspace (a post-it's quick task). A `running` row from an
 //           earlier run of the app is stale and is not read.
 const RECENT_KEEP = 3;
-const RECENT_WINDOW = 60 * 60 * 1000;
-const MAX_RECENT = 100;
+const MAX_RECENT = 200;
 const MAX_AGENTS = 50;
 const AGENT_KINDS = new Set(['bart', 'brainstorm', 'discover', 'create', 'build']);
 const AGENT_STATUSES = new Set(['running', 'waiting']);
@@ -1461,11 +1481,12 @@ const liveAgents = new Set(); // ids of the agents running in this process
 const isoOrNull = (value) => (typeof value === 'string' && value.length <= 40 && !Number.isNaN(Date.parse(value)) ? value : null);
 
 /**
- * Once each, the one worked in last first: of each project, the three worked in last whatever their age, and any other
- * worked in during the last hour. An entry with no `wrote` key is from before going to a workspace counted (2026-11-13):
- * it was written in then. One with `wrote: null` was only gone to (2026-11-13 to 22) and is not among them.
+ * Once each, the one worked in last first, of every project: the newest MAX_RECENT, and each project's last RECENT_KEEP
+ * however old (weeks: "They should persist even for weeks", 2026-11-22). An entry with no `wrote` key is from before going
+ * to a workspace counted (2026-11-13): it was written in then. One with `wrote: null` was only gone to (2026-11-13 to 22)
+ * and is not among them.
  */
-function cleanRecent(value, now = Date.now()) {
+function cleanRecent(value) {
   const held = [];
   for (const entry of Array.isArray(value) ? value : []) {
     const input = plainObject(entry) || {};
@@ -1476,14 +1497,12 @@ function cleanRecent(value, now = Date.now()) {
     held.push({ projectId, workspaceId, at: wrote, wrote });
   }
   held.sort((a, b) => Date.parse(b.at) - Date.parse(a.at));
-  const kept = new Set(), counts = new Map();
-  for (const entry of held) {
+  const counts = new Map();
+  return held.filter((entry, i) => {
     const had = counts.get(entry.projectId) || 0;
-    if (had >= RECENT_KEEP && !(now - Date.parse(entry.at) <= RECENT_WINDOW)) continue;
     counts.set(entry.projectId, had + 1);
-    kept.add(entry);
-  }
-  return held.filter((entry) => kept.has(entry)).slice(0, MAX_RECENT);
+    return i < MAX_RECENT || had < RECENT_KEEP;
+  });
 }
 
 // A highlight on a pdf (MATH-27): its mark's id (PaperView's, not a uuid), the library row or the address the pdf is, its page.

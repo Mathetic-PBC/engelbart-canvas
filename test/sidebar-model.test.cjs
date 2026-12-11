@@ -273,13 +273,14 @@ test('a project that holds only notes opens and folds as one that holds projects
   assert.deepEqual([...toggleOpen(index, new Set(['a', 'a1']), 'a1', by)].sort(), ['a'], 'its chevron folds it');
 });
 
-test('the tree\'s rows: the way to where you are always; lines dealt a turn at a time, the level you are in first; projects and notes alternately', async () => {
+test('the tree\'s rows at the top-level project: lines dealt a turn at a time, the deepest open level first; projects and notes alternately', async () => {
   const { indexTree, notesByProject, treePlan } = await load();
   const roots = [node('a', [node('a1', [node('x')]), node('a2'), node('a3')]), node('b'), node('c'), node('d')];
   const index = indexTree(roots);
   const by = notesByProject(index, [madeIn('n1', 'a1', 9), madeIn('n2', 'a1', 8), madeIn('n3', 'a1', 7), madeIn('m1', 'a', 6)]);
   const keys = (list) => list.map((entry) => entry.id);
-  const plan = (rows, more = {}) => treePlan({ index, notesBy: by, slots: ['a', 'b', 'c'], expanded: new Set(['a', 'a1']), hereId: 'a1', rows, ...more });
+  // At the top-level project (no project you are in), a and a1 opened by their chevrons.
+  const plan = (rows, more = {}) => treePlan({ index, notesBy: by, slots: ['a', 'b', 'c'], expanded: new Set(['a', 'a1']), hereId: null, rows, ...more });
 
   const all = plan(40);
   assert.deepEqual(all.order, ['a', 'b', 'c', 'd'], 'with room, every level-2 project');
@@ -290,7 +291,7 @@ test('the tree\'s rows: the way to where you are always; lines dealt a turn at a
   assert.equal(all.rows, 12);
   assert.equal(all.guide, 'a1');
 
-  // Ten lines: a, b, c and More (4), a1 on the way (5) and its level's More (6). Then turn by turn: a1's level takes x
+  // Ten lines: a, b, c and More (4), a1 open (5) and its level's More (6). Then turn by turn: a1's level takes x
   // and its More (8); a's takes its first note, m1, a project being shown already (9); d takes the section's More's line.
   // Next turn: a1's level takes n1 (10); nothing else fits.
   const ten = plan(10);
@@ -302,23 +303,88 @@ test('the tree\'s rows: the way to where you are always; lines dealt a turn at a
   assert.deepEqual(keys(ten.groups.get('a1').hidden), ['n2', 'n3']);
   assert.equal(ten.rows, 10);
 
-  // No room at all: what must show still shows (the shortlist, the way down), and the open level you are in shows nothing.
+  // No room at all: what must show still shows (the shortlist, what is open), and the deepest open level shows nothing.
   const none = plan(3);
   assert.deepEqual(none.order, ['a', 'b', 'c']);
   assert.deepEqual(keys(none.groups.get('a').shown), ['a1']);
   assert.deepEqual(keys(none.groups.get('a1').shown), []);
   assert.deepEqual([...none.opened], ['a']);
 
-  // A level's last hidden row takes its More's line.
-  const one = treePlan({ index, notesBy: notesByProject(index, [madeIn('n1', 'a2', 1)]), slots: ['a', 'b', 'c', 'd'], expanded: new Set(['a']), hereId: 'a2', rows: 7 });
-  assert.deepEqual(keys(one.groups.get('a').shown), ['a1', 'a2', 'a3'], 'seven lines: four level-2, a2 on the way, More, then a1; a3 takes More\'s line');
-  assert.equal(one.rows, 7);
-  assert.equal(one.groups.get('a').mixed, false, 'a level of projects alone');
-
   // The level-2 projects left out come back the one worked in last first.
-  const recent = treePlan({ index, notesBy: new Map(), slots: ['a'], recency: new Map([['d', 9], ['c', 5], ['b', 1]]), expanded: new Set(), hereId: 'a', rows: 3 });
+  const recent = treePlan({ index, notesBy: new Map(), slots: ['a'], recency: new Map([['d', 9], ['c', 5], ['b', 1]]), expanded: new Set(), hereId: null, rows: 3 });
   assert.deepEqual(recent.order, ['a', 'd'], 'a, d and More');
   assert.deepEqual(recent.hidden, ['b', 'c']);
+});
+
+// Hudson's own tree (~/.engelbart/exploration, read 2026-11-30): Cosmos Institute > Human Flourishing Grant > Why I
+// Created Engelbart, Learning Embedded within devices, Specification is the bottleneck; The Philosopher-Builder is a note
+// of Cosmos Institute, the grant essay and the outline notes of Human Flourishing Grant.
+test('in a project, the tree is the way down to it and what it holds: no notes or other projects of the ones above; the level-2 shortlist stays (Hudson, 2026-11-30)', async () => {
+  const { indexTree, notesByProject, openPath, treePlan } = await load();
+  const roots = [
+    node('cosmos', [node('hfg', [node('why', [node('deeper')]), node('learning'), node('spec')])]),
+    node('reading', [node('bay')]),
+    node('small'),
+  ];
+  const index = indexTree(roots);
+  const by = notesByProject(index, [madeIn('philosopher', 'cosmos', 21), madeIn('essay', 'hfg', 29), madeIn('outline', 'hfg', 28), madeIn('why-note', 'why', 29), madeIn('bay-note', 'reading', 1)]);
+  const keys = (list) => list.map((entry) => entry.id);
+  const at = (hereId, rows = 40, expanded = openPath(index, hereId, by)) => treePlan({ index, notesBy: by, slots: ['cosmos', 'reading', 'small'], expanded, hereId, rows });
+
+  // "These notes should be hidden because I'm on the Why I Created Engelbart": the grant's notes and its other projects go.
+  const why = at('why');
+  assert.deepEqual(why.order, ['cosmos', 'reading', 'small'], 'the level-2 shortlist stays, the others folded');
+  assert.deepEqual(why.hidden, []);
+  assert.deepEqual([...why.groups.keys()].sort(), ['cosmos', 'hfg', 'why'], 'nothing open in the other level-2 projects');
+  assert.deepEqual(keys(why.groups.get('cosmos').shown), ['hfg'], 'not The Philosopher-Builder');
+  assert.deepEqual(keys(why.groups.get('cosmos').hidden), [], 'and no More for it');
+  assert.deepEqual(keys(why.groups.get('hfg').shown), ['why'], 'not Learning Embedded, Specification, the essay or the outline');
+  assert.deepEqual(keys(why.groups.get('hfg').hidden), []);
+  assert.deepEqual(keys(why.groups.get('why').shown), ['deeper', 'why-note'], 'what Why I Created Engelbart holds');
+  assert.deepEqual([why.groups.get('cosmos').mixed, why.groups.get('hfg').mixed, why.groups.get('why').mixed], [false, false, true]);
+  assert.equal(why.rows, 7, 'the three level-2, hfg, why, and its two: no line given to anything hidden');
+  assert.equal(why.guide, 'why');
+
+  // "they should show when I'm on the Human Flourishing": its projects and notes; "Just like the Philosopher Builder
+  // shouldn't show when I'm on Human Flourishing".
+  const hfg = at('hfg');
+  assert.deepEqual(hfg.order, ['cosmos', 'reading', 'small']);
+  assert.deepEqual(keys(hfg.groups.get('cosmos').shown), ['hfg']);
+  assert.deepEqual(keys(hfg.groups.get('hfg').shown), ['why', 'learning', 'spec', 'essay', 'outline']);
+  assert.equal(hfg.groups.get('hfg').mixed, true);
+  assert.equal(hfg.rows, 9);
+
+  // At a level-2 project: what it holds, The Philosopher-Builder included; the shortlist as before.
+  const cosmos = at('cosmos');
+  assert.deepEqual(cosmos.order, ['cosmos', 'reading', 'small']);
+  assert.deepEqual(cosmos.hidden, []);
+  assert.deepEqual(keys(cosmos.groups.get('cosmos').shown), ['hfg', 'philosopher']);
+
+  // At the top-level project, the shortlist as before; a level-2 project opened by its chevron shows all it holds.
+  const top = at(null, 40, new Set(['cosmos']));
+  assert.deepEqual(top.order, ['cosmos', 'reading', 'small']);
+  assert.deepEqual(keys(top.groups.get('cosmos').shown), ['hfg', 'philosopher']);
+
+  // Short of room, the way down still shows; only the project you are in gives up rows (to its More).
+  const tight = at('hfg', 6);
+  assert.deepEqual(tight.order, ['cosmos', 'reading', 'small']);
+  assert.deepEqual(keys(tight.groups.get('cosmos').shown), ['hfg']);
+  assert.deepEqual(keys(tight.groups.get('hfg').shown), ['why']);
+  assert.deepEqual(keys(tight.groups.get('hfg').hidden), ['learning', 'spec', 'essay', 'outline']);
+  assert.equal(tight.rows, 6);
+
+  // The last hidden row takes its More's line: hfg's five in eight lines are three and More; in nine, all five.
+  assert.deepEqual(keys(at('hfg', 8).groups.get('hfg').shown), ['why', 'learning', 'essay']);
+  assert.equal(at('hfg', 9).groups.get('hfg').hidden.length, 0);
+
+  // A project above you that you folded draws nothing under it; what you open under where you are shows what it holds.
+  const folded = at('why', 40, new Set(['cosmos']));
+  assert.deepEqual([...folded.opened], ['cosmos'], 'the grant folded: cosmos shows it, and nothing under it');
+  assert.equal(folded.groups.has('hfg'), false);
+  assert.equal(folded.rows, 4);
+  const opened = at('hfg', 40, new Set(['cosmos', 'hfg', 'why']));
+  assert.deepEqual(keys(opened.groups.get('why').shown), ['deeper', 'why-note']);
+  assert.deepEqual(keys(opened.groups.get('cosmos').shown), ['hfg']);
 });
 
 test('a question the capture bar left answering in today\'s note is a row of every project\'s Agents', async () => {
@@ -339,11 +405,19 @@ test('a question the capture bar left answering in today\'s note is a row of eve
   assert.deepEqual(agentEntries({ agents, projectId: 'p2' }).map((entry) => entry.id).sort(), ['agent:capture-1', 'agent:other']);
 });
 
-test('where a dragged project can be dropped: not into itself or its own, not where it is, not too deep', async () => {
-  const { dropInto, indexTree } = await load();
+test('where a dragged project can be dropped: not into itself or its own, not where it is; past the fourth level since 2026-11-30', async () => {
+  const { dropInto, indexTree, MAX_DEPTH } = await load();
   const node = (id, children = []) => ({ id, name: id, children });
   const index = indexTree([node('a', [node('a1', [node('a2')])]), node('b', [node('b1', [node('b2')])]), node('c')]);
-  assert.deepEqual([['c', 'a'], ['c', 'a1'], ['c', 'a2'], ['a1', 'c'], ['a1', null], ['a2', null]].map(([id, to]) => dropInto(index, id, to)), ['', '', 'deep', '', '', '']);
+  // what was 'deep' under the rule of four levels is taken now
+  assert.deepEqual([['c', 'a'], ['c', 'a1'], ['c', 'a2'], ['a1', 'c'], ['a1', null], ['a2', null]].map(([id, to]) => dropInto(index, id, to)), ['', '', '', '', '', '']);
   assert.deepEqual([['a', 'a'], ['a', 'a1'], ['a', 'a2'], ['a1', 'a'], ['a', null], ['a', 'b'], ['a1', 'b1'], ['a', 'gone'], ['gone', 'a']].map(([id, to]) => dropInto(index, id, to)),
-    ['inside', 'inside', 'inside', 'there', 'there', 'deep', 'deep', 'gone', 'gone']);
+    ['inside', 'inside', 'inside', 'there', 'there', '', '', 'gone', 'gone']);
+  // only the safety bound is left: level MAX_DEPTH (65) is the deepest a project goes
+  assert.equal(MAX_DEPTH, 65);
+  let chain = node('x63');
+  for (let n = 62; n >= 0; n -= 1) chain = node(`x${n}`, [chain]); // x0 at level 2 … x63 at level 65
+  const deep = indexTree([chain, node('leaf'), node('pair', [node('pair1')])]);
+  assert.equal(deep.get('x63').level, 65);
+  assert.deepEqual([dropInto(deep, 'leaf', 'x62'), dropInto(deep, 'leaf', 'x63'), dropInto(deep, 'pair', 'x61'), dropInto(deep, 'pair', 'x62')], ['', 'deep', '', 'deep']);
 });
