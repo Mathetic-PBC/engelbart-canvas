@@ -19,6 +19,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { uniqueName, readJson, writeJson, DIR_MODE } = require('./home.cjs');
+const { MAX_PROJECT_NESTING } = require('../../shared/project-depth.cjs');
 
 const BOXES = ['current', 'experimental', 'past'];
 const STATUSES = ['open', 'progress', 'done'];
@@ -41,7 +42,7 @@ const hasFolders = (entries) => (entries || []).some((entry) => entry && typeof 
 
 // Every workspace directory under `dir`, at any depth (also inside goal directories that are about to move).
 function workspacesUnder(dir, depth = 0, out = []) {
-  if (depth > 34) return out;
+  if (depth > MAX_PROJECT_NESTING + 2) return out; // goal folders sat one level above the workspaces, so a little past the bound
   for (const child of subdirs(dir)) { if (isWorkspace(child)) out.push(child); if (isWorkspace(child) || isGoal(child)) workspacesUnder(child, depth + 1, out); }
   return out;
 }

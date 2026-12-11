@@ -36,6 +36,7 @@ const { addressKey } = require('../../shared/address-key.cjs');
 const { holder } = require('../../shared/project-holds.cjs');
 const { mentionedIds } = require('../../shared/mentions.cjs');
 const { looseNote } = require('./daily.cjs');
+const { MAX_PROJECT_NESTING, MAX_PROJECT_PATH_BYTES, PROJECT_FILE_ROOM } = require('../../shared/project-depth.cjs');
 
 // A workspace's meta.json `status` is no longer shown or changed (2026-09-25: the todo / in progress / done marks were
 // deleted). It stays on disk only as the mark that a folder is a workspace and not an older layout's goal (migrate.cjs).
@@ -56,9 +57,11 @@ const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 // over it is read cut to it (contextOf) rather than emptied.
 const MAX_TREE_ENTRIES = 2000;
 const MAX_TREE_DEPTH = 6;
-// Projects nest four levels deep (2026-10-13, the "Sidebar" project: "we will give projects recursion to a fourth level of
-// depth"): the top-level project the switcher picks is the first, so what used to be workspaces go three deep under it.
-const MAX_NESTING = 3;
+// Projects nested four levels deep from 2026-10-13 (the "Sidebar" project) to 2026-11-30, when Hudson took the rule away
+// ("Get rid of the limit of the number of child projects. It's silly."). What is left is the safety bound of
+// shared/project-depth.cjs (MAX_PROJECT_NESTING, 64 under the top-level project) and the length of a folder's path,
+// which macOS caps (fitsPath). Every walk of the tree below reads as deep as the bound and no deeper.
+const MAX_NESTING = MAX_PROJECT_NESTING;
 // The project page (2026-10-13): the top-level project's own document, project-wide instructions like a PROJECT.md. A dot
 // file, so no note (whose names never start with a dot: home.cjs sanitizeName) and no workspace folder can take its name.
 const PROJECT_PAGE = '.project.md';
@@ -102,8 +105,9 @@ function writeTextAtomic(file, text) {
   fs.renameSync(temporary, file);
 }
 
-// When a project was last written in. A Build writing its record (`builds/`) is not the person writing.
-function latestMtime(dir, depth = 3) {
+// When a project was last written in. A Build writing its record (`builds/`) is not the person writing. As deep as projects
+// go (it was three levels, as deep as they went until 2026-11-30).
+function latestMtime(dir, depth = MAX_NESTING + 1) {
   let latest = 0;
   const walk = (current, level) => {
     let entries;
@@ -243,7 +247,7 @@ function publicProject(project, extra = {}) {
   return { id: project.id, name: project.name, slug: project.slug, dir: project.dir, created: project.created, directory: project.directory, directoryMissing: project.directoryMissing, description: project.description || '', ...extra };
 }
 
-const countWorkspaces = (dir) => workspaceRecords(dir).reduce((n, workspace) => n + 1 + countWorkspaces(workspace.dir), 0);
+const countWorkspaces = (dir, depth = 0) => (depth > MAX_NESTING ? 0 : workspaceRecords(dir).reduce((n, workspace) => n + 1 + countWorkspaces(workspace.dir, depth + 1), 0));
 const summary = (project) => ({ workspaceCount: countWorkspaces(project.dir), lastEdited: latestMtime(project.dir) || project.created });
 
 const RECENT_WORKSPACES = 4;
@@ -581,7 +585,7 @@ function workspaceRecords(parentDir) {
 }
 
 function findWorkspaceIn(parentDir, id, depth = 0) {
-  if (depth > 32) return null;
+  if (depth > MAX_NESTING) return null;
   for (const workspace of workspaceRecords(parentDir)) {
     if (workspace.id === id) return { workspace, parentDir };
     const deeper = findWorkspaceIn(workspace.dir, id, depth + 1);
@@ -603,7 +607,7 @@ function publicWorkspace(workspace) {
 
 /** Every workspace of a project, flat, with its path from the project directory ("Agents/Inline chat agent"). */
 function flattenWorkspaces(projectDir, prefix = '', depth = 0, out = []) {
-  if (depth > 32) return out;
+  if (depth > MAX_NESTING) return out;
   for (const workspace of workspaceRecords(depth === 0 ? projectDir : path.join(projectDir, prefix))) {
     const at = prefix ? `${prefix}/${workspace.name}` : workspace.name;
     out.push({ id: workspace.id, name: workspace.name, path: at, context: workspace.context, removed: workspace.removed || [], chars: workspace.chars });
@@ -636,7 +640,7 @@ async function notesMadeIn(projectDir, workspaces = null) {
 function recountWorkspaces(ctx) {
   let fixed = 0;
   const walk = (parentDir, depth) => {
-    if (depth > 32) return;
+    if (depth > MAX_NESTING) return;
     for (const workspace of workspaceRecords(parentDir)) {
       const meta = readJson(path.join(workspace.dir, 'meta.json'));
       if (meta && Number.isInteger(meta.chars) && meta.chars !== docChars(workspace.dir)) { patchWorkspaceMeta(workspace, { chars: docChars(workspace.dir) }); fixed += 1; }
@@ -672,7 +676,7 @@ function newestFirst(records, journal = false) {
 }
 
 function workspaceTree(parentDir, depth = 0, journal = false) {
-  if (depth > 32) return [];
+  if (depth > MAX_NESTING) return [];
   return newestFirst(workspaceRecords(parentDir), journal).map((workspace) => ({ ...publicWorkspace(workspace), folder: path.basename(workspace.dir), edited: editedAt(workspace.dir), children: workspaceTree(workspace.dir, depth + 1, workspace.journal === true) }));
 }
 
@@ -686,14 +690,29 @@ function workspaceDirName(parentDir, name, fallback) {
 /** How deep a workspace is under its project: 1 for one at the project's top. */
 const nestingOf = (projectDir, dir) => path.relative(projectDir, dir).split(path.sep).filter(Boolean).length;
 
+// Refusals where the tree has no room (2026-11-30): only the safety bound and the path's length are left.
+const TOO_DEEP = `Projects nest ${MAX_NESTING} levels deep at most: there is no room for one more level here.`;
+const TOO_LONG = 'The names on the way to this project make its folder path too long for macOS: shorten a name above it first.';
+/**
+ * Whether a project folder at `dir` stays inside the path length macOS takes, with `below` the bytes the deepest folder
+ * nested in it adds (deepestUnder) and room for the files kept in each (PROJECT_FILE_ROOM).
+ */
+const fitsPath = (dir, below = 0) => Buffer.byteLength(dir) + below + PROJECT_FILE_ROOM <= MAX_PROJECT_PATH_BYTES;
+/** The bytes the deepest project under `dir` adds to `dir`'s path ("/a/b" under it: 4), 0 for none. */
+function deepestUnder(dir, depth = 0) {
+  if (depth > MAX_NESTING) return 0;
+  return workspaceRecords(dir).reduce((most, held) => Math.max(most, Buffer.byteLength(path.relative(dir, held.dir)) + 1 + deepestUnder(held.dir, depth + 1)), 0);
+}
+
 async function createWorkspace(ctx, projectId, { name, parentId } = {}) {
   let parentDir;
   if (parentId) {
     const found = findWorkspace(ctx, projectId, parentId);
-    if (nestingOf(found.project.dir, found.workspace.dir) >= MAX_NESTING) throw new Error('Projects go four levels deep: there is no room for one inside this one.');
+    if (nestingOf(found.project.dir, found.workspace.dir) >= MAX_NESTING) throw new Error(TOO_DEEP);
     parentDir = found.workspace.dir;
   } else parentDir = findProject(ctx, projectId).dir;
   const dir = path.join(parentDir, workspaceDirName(parentDir, name, 'Untitled Workspace 1'));
+  if (!fitsPath(dir)) throw new Error(TOO_LONG);
   fs.mkdirSync(dir, { mode: DIR_MODE });
   writeJson(path.join(dir, 'meta.json'), { id: randomUUID(), status: 'open', context: [], created: nowIso(), chars: 0 });
   writeTextAtomic(path.join(dir, 'workspace.md'), '');
@@ -704,6 +723,7 @@ async function renameWorkspace(ctx, projectId, workspaceId, name) {
   const { workspace, parentDir } = findWorkspace(ctx, projectId, workspaceId);
   if (sanitizeName(name) === workspace.name) return publicWorkspace(workspace);
   const next = path.join(parentDir, workspaceDirName(parentDir, name, workspace.name));
+  if (!fitsPath(next, deepestUnder(workspace.dir))) throw new Error(TOO_LONG);
   fs.renameSync(workspace.dir, next);
   return publicWorkspace(workspaceRecord(next));
 }
@@ -715,7 +735,7 @@ async function renameWorkspace(ctx, projectId, workspaceId, name) {
  * view, a Build, a note made in it, ⌘J's places), stays. Refused: into itself or something inside it, and where what is
  * nested in it would then go deeper than projects go. Already there, nothing is done. → the workspace
  */
-const heightOf = (dir, depth = 0) => (depth > 32 ? 1 : 1 + workspaceRecords(dir).reduce((most, held) => Math.max(most, heightOf(held.dir, depth + 1)), 0));
+const heightOf = (dir, depth = 0) => (depth > MAX_NESTING ? 1 : 1 + workspaceRecords(dir).reduce((most, held) => Math.max(most, heightOf(held.dir, depth + 1)), 0));
 async function moveWorkspace(ctx, projectId, workspaceId, parentId = null) {
   const { project, workspace, parentDir } = findWorkspace(ctx, projectId, workspaceId);
   let into = project.dir;
@@ -727,8 +747,9 @@ async function moveWorkspace(ctx, projectId, workspaceId, parentId = null) {
   }
   if (into === parentDir) return publicWorkspace(workspace);
   const nesting = (into === project.dir ? 0 : nestingOf(project.dir, into)) + heightOf(workspace.dir);
-  if (nesting > MAX_NESTING) throw new Error('Projects go four levels deep: there is no room for this one there.');
+  if (nesting > MAX_NESTING) throw new Error(TOO_DEEP);
   const next = path.join(into, workspaceDirName(into, workspace.name, workspace.name));
+  if (!fitsPath(next, deepestUnder(workspace.dir))) throw new Error(TOO_LONG);
   fs.renameSync(workspace.dir, next);
   return publicWorkspace(workspaceRecord(next));
 }
@@ -821,7 +842,8 @@ async function journalToday(ctx, projectId, workspace, now = new Date()) {
 async function setJournal(ctx, projectId, workspaceId, on, now = new Date()) {
   const { project, workspace } = findWorkspace(ctx, projectId, workspaceId);
   if (!on) return { journal: patchWorkspaceMeta(workspace, { journal: false }), today: null, made: false };
-  if (nestingOf(project.dir, workspace.dir) >= MAX_NESTING) throw new Error('Projects go four levels deep: there is no room for one inside this one.');
+  if (nestingOf(project.dir, workspace.dir) >= MAX_NESTING) throw new Error(TOO_DEEP);
+  if (!fitsPath(path.join(workspace.dir, journalName(now)))) throw new Error(TOO_LONG);
   const day = await journalToday(ctx, projectId, workspace, now);
   return { journal: patchWorkspaceMeta(workspace, { journal: true }), ...day };
 }
@@ -831,7 +853,7 @@ async function ensureJournals(ctx, now = new Date()) {
   const made = [];
   for (const project of projectRecords(ctx)) {
     const walk = async (parentDir, depth) => {
-      if (depth > 32) return;
+      if (depth > MAX_NESTING) return;
       for (const workspace of workspaceRecords(parentDir)) {
         if (workspace.journal) {
           try {

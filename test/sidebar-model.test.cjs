@@ -405,11 +405,19 @@ test('a question the capture bar left answering in today\'s note is a row of eve
   assert.deepEqual(agentEntries({ agents, projectId: 'p2' }).map((entry) => entry.id).sort(), ['agent:capture-1', 'agent:other']);
 });
 
-test('where a dragged project can be dropped: not into itself or its own, not where it is, not too deep', async () => {
-  const { dropInto, indexTree } = await load();
+test('where a dragged project can be dropped: not into itself or its own, not where it is; past the fourth level since 2026-11-30', async () => {
+  const { dropInto, indexTree, MAX_DEPTH } = await load();
   const node = (id, children = []) => ({ id, name: id, children });
   const index = indexTree([node('a', [node('a1', [node('a2')])]), node('b', [node('b1', [node('b2')])]), node('c')]);
-  assert.deepEqual([['c', 'a'], ['c', 'a1'], ['c', 'a2'], ['a1', 'c'], ['a1', null], ['a2', null]].map(([id, to]) => dropInto(index, id, to)), ['', '', 'deep', '', '', '']);
+  // what was 'deep' under the rule of four levels is taken now
+  assert.deepEqual([['c', 'a'], ['c', 'a1'], ['c', 'a2'], ['a1', 'c'], ['a1', null], ['a2', null]].map(([id, to]) => dropInto(index, id, to)), ['', '', '', '', '', '']);
   assert.deepEqual([['a', 'a'], ['a', 'a1'], ['a', 'a2'], ['a1', 'a'], ['a', null], ['a', 'b'], ['a1', 'b1'], ['a', 'gone'], ['gone', 'a']].map(([id, to]) => dropInto(index, id, to)),
-    ['inside', 'inside', 'inside', 'there', 'there', 'deep', 'deep', 'gone', 'gone']);
+    ['inside', 'inside', 'inside', 'there', 'there', '', '', 'gone', 'gone']);
+  // only the safety bound is left: level MAX_DEPTH (65) is the deepest a project goes
+  assert.equal(MAX_DEPTH, 65);
+  let chain = node('x63');
+  for (let n = 62; n >= 0; n -= 1) chain = node(`x${n}`, [chain]); // x0 at level 2 … x63 at level 65
+  const deep = indexTree([chain, node('leaf'), node('pair', [node('pair1')])]);
+  assert.equal(deep.get('x63').level, 65);
+  assert.deepEqual([dropInto(deep, 'leaf', 'x62'), dropInto(deep, 'leaf', 'x63'), dropInto(deep, 'pair', 'x61'), dropInto(deep, 'pair', 'x62')], ['', 'deep', '', 'deep']);
 });

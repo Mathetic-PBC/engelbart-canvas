@@ -163,10 +163,10 @@ test('counts roll up, each agent once: a parent counts what is under it, folded 
   assert.match(top, /<span class="sb-count done"[^>]*data-sb-count="ag"/, 'dark once ready');
 });
 
-test('a + makes a project within the title\'s project or a row\'s, never in a fourth-level one; Ctrl+number only on level 2', () => {
+test('a + makes a project within the title\'s project or a row\'s, a fourth-level one too since 2026-11-30; Ctrl+number only on level 2', () => {
   const { html } = render();
   assert.match(html, /aria-label="Create project within Engelbart"[^>]*data-sb-new-workspace="1"/);
-  assert.deepEqual(attrs(html, 'data-sb-new-child'), ['gs', 'ui', 'sb', 'ag', 'lb'], 'Iconography is the fourth level: no +');
+  assert.deepEqual(attrs(html, 'data-sb-new-child'), ['gs', 'ui', 'sb', 'ic', 'ag', 'lb'], 'Iconography is the fourth level: it has its + now (no rule of four levels); Middle Canvas, beside Sidebar, is not drawn (scope)');
   assert.match(html, /aria-label="User Interface, Ctrl\+2"/);
   assert.doesNotMatch(html, /aria-label="Sidebar, Ctrl/);
 });
@@ -227,4 +227,16 @@ test('a project with nothing in it yet says so, and still offers the +', () => {
 
 test('folded away it draws nothing: display none, kept as it is', () => {
   assert.match(render({ hidden: true }).html, /^<aside aria-label="Sidebar" data-sidebar="1" style="flex:none;width:300px;min-height:0;display:none/);
+});
+
+test('a deep tree: levels 2 to 5 step in as before; from level 6 a level takes no step and its rows carry their number (2026-12-11)', () => {
+  const chain = (ids) => ids.reduceRight((kids, id) => [ws(id, id.toUpperCase(), at(5), kids)], []);
+  const deep = chain(['d2', 'd3', 'd4', 'd5', 'd6', 'd7']);
+  const { html } = render({ roots: [...deep, ws('gs', 'Getting started', at(600))], hereId: 'd7', entries: [], notes: [made('dn', 'Deep note', 'd7', 3)] });
+  const section = between(html, 'data-sb-section="projects"', 'data-sb-section="sources"');
+  assert.deepEqual(attrs(section, 'data-sb-project-row').filter((id) => id.startsWith('d')), ['d2', 'd3', 'd4', 'd5', 'd6', 'd7']);
+  assert.deepEqual(attrs(section, 'data-sb-level'), ['6', '7', '8'], 'd6, d7 and the note in d7 (level 8) carry their number; level 5 and up none');
+  assert.match(section, /class="sb-kids l5" data-sb-children="d4" data-guide/, 'level 5 still a step in');
+  assert.match(section, /class="sb-kids l6" data-sb-children="d5" data-flat="1"/, 'level 6 flat');
+  assert.match(section, /aria-label="Create project within D7"/, 'the deepest still offers its +');
 });

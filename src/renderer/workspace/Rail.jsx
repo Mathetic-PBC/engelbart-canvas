@@ -7,7 +7,7 @@ import { isUntitled } from '../model/names.js';
 import { looksAddable, searchRows } from '../model/rail.js';
 import { flatWorkspaces } from '../model/nav.js';
 import { dropInto,
-  LEVEL_ROWS, MAX_DEPTH, PROJECT_ROWS, folderRows, heldBy, indexTree, libraryLabel, notesByProject, openPath, projectSlots, rollUp, treePlan,
+  LEVEL_ROWS, MARKS_FROM, MAX_DEPTH, PROJECT_ROWS, folderRows, heldBy, indexTree, libraryLabel, notesByProject, openPath, projectSlots, rollUp, treePlan,
   shortcutOf, summarize, summaryOf, toggleOpen, workspaceActivity,
 } from '../model/sidebar.js';
 import { libraryCounts } from '../model/kind.js';
@@ -28,7 +28,9 @@ import {
 
 // The sidebar, redone (2026-10-13) from Hudson's "Sidebar" project and the mockup built from it
 // (design/sidebar-mockup/Sidebar.html: "it is exactly how I want it"). What were workspaces are projects now: the
-// top-level project the switcher picks, and the projects nested in it, four levels in all. From the top:
+// top-level project the switcher picks, and the projects nested in it (four levels in all until 2026-11-30, as deep as one
+// likes since, to the safety bound of shared/project-depth.cjs; levels 2 to 5 step in as before, deeper ones take no step
+// and carry their level's number instead, model/sidebar.js MARKS_FROM). From the top:
 //   the head: the top-level project's name and its chevron (which never turns), opening its menu (Switch project, Rename,
 //     Project page, Keyboard shortcuts); then Settings and New note;
 //   fixed rows: Agents (the Inbox folded in; a count in a rounded square, its outline breathing while one runs, filled grey
@@ -361,12 +363,16 @@ function Chevron({ open, onClick, label, onHover = false, ...rest }) {
   );
 }
 
+// A row past the fifth level (2026-12-11, projects nest as deep as one likes since 2026-11-30): the steps in stop there, so
+// a narrow sidebar still has room for the name, and the row carries its level, small and grey, in one column.
+const levelMark = (level) => (level >= MARKS_FROM ? <span className="sb-level" data-sb-level={level}>{level}</span> : null);
+
 /**
  * A line of the sidebar: its icon (none when indented), its name, then what it shows on the right (`right`). `active`:
  * where you are; `holds`: you are in something folded inside it (its name in bold). A div, so the buttons it holds can be
  * buttons.
  */
-function Row({ icon, label, title, indent = false, iconed = false, active = false, holds = false, faint = false, right = null, flash = false, onClick, onDoubleClick, onContextMenu, onMouseEnter, onMouseLeave, onMouseOver, expanded, className = '', style, ...rest }) {
+function Row({ icon, mark = null, label, title, indent = false, iconed = false, active = false, holds = false, faint = false, right = null, flash = false, onClick, onDoubleClick, onContextMenu, onMouseEnter, onMouseLeave, onMouseOver, expanded, className = '', style, ...rest }) {
   const strong = active || holds;
   return (
     <div
@@ -389,6 +395,7 @@ function Row({ icon, label, title, indent = false, iconed = false, active = fals
       {...rest}
       style={{ flex: 'none', position: 'relative', display: 'flex', alignItems: 'center', height: LINE, boxSizing: 'border-box', padding: indent ? '0 6px 0 10px' : '0 6px 0 8px', borderRadius: 6, cursor: 'pointer', outline: 'none', userSelect: 'none', animation: flash ? 'added 1600ms ease-out' : undefined, ...style }}
     >
+      {mark}
       {!indent && icon && <span style={{ flex: 'none', width: ICON, height: ICON, marginRight: 10, display: 'flex', alignItems: 'center', justifyContent: 'center', color: active ? '#171717' : '#5c5c5c' }}>{icon}</span>}
       {indent && iconed && icon && <span data-sb-row-icon="1" style={{ flex: 'none', width: 16, height: 16, marginRight: 8, display: 'flex', alignItems: 'center', justifyContent: 'center', color: strong ? '#171717' : '#737373' }}>{icon}</span>}
       <span style={{ flex: '0 1 auto', minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', ...text(indent ? SIZE.indent : SIZE.row, faint ? '#9b9b9b' : strong ? '#171717' : indent ? '#4d4d4d' : '#262626', strong ? 500 : 400), lineHeight: `${LINE}px` }}>{label}</span>
@@ -399,9 +406,10 @@ function Row({ icon, label, title, indent = false, iconed = false, active = fals
 }
 
 /** "... More" (the mockup's): what a level or a folder had no room for, in a panel beside the sidebar. `count`: what waits behind it. */
-function MoreRow({ indent = false, open = false, onClick, count = null, ...rest }) {
+function MoreRow({ indent = false, open = false, onClick, count = null, mark = null, ...rest }) {
   return (
     <div role="button" tabIndex={0} className="sb-row sb-more" data-active={open ? '1' : undefined} onClick={onClick} onMouseDown={keepFocus} onKeyDown={(event) => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); onClick(event); } }} {...rest} style={{ flex: 'none', display: 'flex', alignItems: 'center', height: LINE, boxSizing: 'border-box', padding: indent ? '0 6px 0 10px' : '0 6px 0 8px', borderRadius: 6, cursor: 'pointer', outline: 'none', userSelect: 'none', color: '#8f8f8f' }}>
+      {mark}
       <span aria-hidden="true" style={{ marginRight: 4, ...text(indent ? SIZE.indent : SIZE.row, '#8f8f8f'), lineHeight: `${LINE}px` }}>...</span>
       <span style={{ ...text(indent ? SIZE.indent : SIZE.row, '#8f8f8f'), lineHeight: `${LINE}px` }}>More</span>
       <span style={{ flex: '1 0 6px' }} />
@@ -643,11 +651,11 @@ export default function Rail({
     const at = tree.get(id);
     setMenu({ at: { x: event.clientX, y: event.clientY }, items: [
       { label: 'Open', icon: <I.WorkspaceIcon size={14} />, onClick: () => go(id) },
-      { label: `Create project within ${at.node.name}`, icon: <I.PlusIcon size={14} />, disabled: at.level >= MAX_DEPTH, title: at.level >= MAX_DEPTH ? 'Projects go four levels deep' : undefined, onClick: () => create(id) },
+      { label: `Create project within ${at.node.name}`, icon: <I.PlusIcon size={14} />, disabled: at.level >= MAX_DEPTH, title: at.level >= MAX_DEPTH ? `Projects nest ${MAX_DEPTH - 1} levels deep at most` : undefined, onClick: () => create(id) },
       // A daily journal (2026-11-13): a project named mm-dd-yyyy is made in it each day, today's at once (and gone to).
       ...(onJournal ? [at.node.journal
         ? { label: 'Stop daily journal', icon: <I.CalendarIcon size={14} />, onClick: () => onJournal(id, false) }
-        : { label: 'Create daily journal', icon: <I.CalendarIcon size={14} />, disabled: at.level >= MAX_DEPTH, title: at.level >= MAX_DEPTH ? 'Projects go four levels deep' : undefined, onClick: () => onJournal(id, true) }] : []),
+        : { label: 'Create daily journal', icon: <I.CalendarIcon size={14} />, disabled: at.level >= MAX_DEPTH, title: at.level >= MAX_DEPTH ? `Projects nest ${MAX_DEPTH - 1} levels deep at most` : undefined, onClick: () => onJournal(id, true) }] : []),
       { label: 'Rename', icon: <I.PencilIcon size={14} />, onClick: () => setRenaming(id) },
       { separator: true },
       { label: 'Delete', icon: <I.TrashIcon size={14} />, danger: true, onClick: () => onDeleteWorkspace(id) },
@@ -730,6 +738,7 @@ export default function Rail({
         indent={at.level > 2}
         iconed={mixedLevel}
         icon={at.level > 2 ? <I.WorkspaceIcon size={15} /> : <I.WorkspaceIcon />}
+        mark={levelMark(at.level)}
         label={renaming === id ? <RenameField initial={node.name} onDone={(name) => { setRenaming(null); if (name) onRenameWorkspace(id, name); }} /> : node.name}
         title={n ? undefined : node.name}
         aria-label={n ? `${node.name}, Ctrl+${n}` : undefined}
@@ -759,12 +768,13 @@ export default function Rail({
     if (!open) return row;
     const group = plan.groups.get(id);
     const hiddenProjects = group.hidden.filter((entry) => entry.kind === 'project').map((entry) => entry.id);
+    const flat = at.level + 1 >= MARKS_FROM; // no step past the fifth level
     return (
       <React.Fragment key={id}>
         {row}
-        <div className={`sb-kids l${at.level + 1}`} data-sb-children={id} data-guide={plan.guide === id ? '1' : '0'} data-mixed={group.mixed ? '1' : '0'}>
+        <div className={`sb-kids l${at.level + 1}`} data-sb-children={id} data-flat={flat ? '1' : undefined} data-guide={plan.guide === id ? '1' : '0'} data-mixed={group.mixed ? '1' : '0'}>
           {group.shown.map((entry) => (entry.kind === 'project' ? projectRow(entry.id) : treeNote(entry.note, id, group.mixed)))}
-          {group.hidden.length > 0 && <MoreRow indent data-sb-trigger={`siblings:${id}`} data-sb-more={id} open={!!(panel && panel.kind === 'siblings' && panel.key === id)} count={hiddenProjects.length ? summaryOf(tree, entries, hiddenProjects) : null} onClick={(event) => toggle('siblings', event.currentTarget, { key: id, parentId: id })} />}
+          {group.hidden.length > 0 && <MoreRow indent mark={levelMark(at.level + 1)} data-sb-trigger={`siblings:${id}`} data-sb-more={id} open={!!(panel && panel.kind === 'siblings' && panel.key === id)} count={hiddenProjects.length ? summaryOf(tree, entries, hiddenProjects) : null} onClick={(event) => toggle('siblings', event.currentTarget, { key: id, parentId: id })} />}
         </div>
       </React.Fragment>
     );
@@ -780,6 +790,7 @@ export default function Rail({
     return (
       <Row
         key={`note:${note.id}`}
+        mark={tree.has(parentId) ? levelMark(tree.get(parentId).level + 1) : null}
         data-sb-tree-note={note.id}
         data-sb-note-in={parentId}
         indent

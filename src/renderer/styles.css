@@ -171,8 +171,11 @@ textarea::placeholder,input::placeholder{color:#8f8f8f;font-style:italic}
 .sb-kids{position:relative;display:flex;flex-direction:column;padding-left:22px}
 .sb-kids.l3{padding-left:24px}
 .sb-kids[data-guide="1"]::before{content:"";position:absolute;left:15.5px;top:2px;bottom:2px;width:1px;background:#dcdcdc}
-.sb-kids.l4[data-guide="1"]::before{left:10.5px}
-.sb-kids.l5[data-guide="1"]::before{left:10.5px}
+.sb-kids:not(.l3)[data-guide="1"]::before{left:10.5px}
+/* Past the fifth level (model/sidebar.js MARKS_FROM): no step of its own and no guide; its rows carry their level, small and grey. */
+.sb-kids[data-flat="1"]{padding-left:0}
+.sb-kids[data-flat="1"][data-guide="1"]::before{display:none}
+.sb-level{flex:none;display:inline-block;min-width:14px;margin-right:6px;font:500 10.5px/1 var(--font-sans);font-variant-numeric:tabular-nums;color:#a3a3a3;text-align:right}
 .sb-fly-kids{position:relative;display:flex;flex-direction:column}
 .sb-fly-kids[data-guide="1"]::before{content:"";position:absolute;left:9px;top:2px;bottom:2px;width:1px;background:#e3e3e3}
 /* A folder of Sources: its chevron always, its + only on hover and only while it is open. */

@@ -814,10 +814,11 @@ test('a daily journal: a project marked as one gets a project named mm-dd-yyyy f
   assert.deepEqual((await projects.ensureJournals(ctx, day(16))).map((entry) => entry.parentId), [short.id]);
   assert.deepEqual(await kids(journal.id), ['11-14-2026', '11-13-2026']);
 
-  // No room under it (projects go four levels deep): refused, and it is not marked.
+  // Deep in the tree (four levels was the most until 2026-11-30): a journal there gets its day too.
   const deep = await projects.createWorkspace(ctx, project.id, { name: 'Deep', parentId: on.today.id });
-  await assert.rejects(() => projects.setJournal(ctx, project.id, deep.id, true, day(16)), /four levels deep/);
-  assert.deepEqual(await projects.ensureJournals(ctx, day(16, 12)), [], 'and the clock makes nothing there');
+  const deeper = await projects.setJournal(ctx, project.id, deep.id, true, day(16));
+  assert.deepEqual([deeper.today.name, deeper.made], ['11-16-2026', true]);
+  assert.deepEqual(await projects.ensureJournals(ctx, day(16, 12)), [], 'and the clock makes no second one');
   await assert.rejects(() => projects.setJournal(ctx, project.id, '99999999-9999-4999-8999-999999999999', true), /Unknown workspace/);
 });
 
@@ -858,11 +859,14 @@ test('a project is moved into another of its top-level project, or to its top, w
   // to the top
   await projects.moveWorkspace(ctx, project.id, a1.id, null);
   assert.deepEqual(await shape(), [['Papers', [['Notes', []]]], ['Reading', []], ['Writing', []]]);
-  // refused: into itself, into one of its own, and where what is nested would go too deep
+  // refused: into itself and into one of its own (a project nested in itself would be a folder inside itself)
   await assert.rejects(() => projects.moveWorkspace(ctx, project.id, a1.id, a1.id), /inside itself/);
   await assert.rejects(() => projects.moveWorkspace(ctx, project.id, a1.id, a2.id), /inside one of its own/);
   const deep = await projects.createWorkspace(ctx, project.id, { name: 'Deep', parentId: b.id });
-  await assert.rejects(() => projects.moveWorkspace(ctx, project.id, a1.id, deep.id), /four levels deep/);
+  // past the fourth level (refused until 2026-11-30): taken, with what is nested in it, and back again
+  await projects.moveWorkspace(ctx, project.id, a1.id, deep.id);
+  assert.deepEqual(await shape(), [['Reading', []], ['Writing', [['Deep', [['Papers', [['Notes', []]]]]]]]]);
+  await projects.moveWorkspace(ctx, project.id, a1.id, null);
   await projects.moveWorkspace(ctx, project.id, a2.id, deep.id); // a leaf fits at the third level
   assert.deepEqual(await shape(), [['Papers', []], ['Reading', []], ['Writing', [['Deep', [['Notes', []]]]]]]);
   // a name already taken where it lands is told apart, not written over

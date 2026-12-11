@@ -9,6 +9,7 @@
 // which lists everything in a panel beside the sidebar.
 
 import { hasTag, isNote } from './kind.js';
+import { MAX_PROJECT_LEVEL } from '../../shared/project-depth.cjs';
 
 /* ----------------------------------------------------------- your sources */
 
@@ -264,13 +265,20 @@ export function versionsOf(node) {
 /* ===================================================== the redone sidebar */
 
 // 2026-10-13, the "Sidebar" project and its mockup (design/sidebar-mockup/Sidebar.html, "exactly how I want it"). What
-// were workspaces are projects now, nested under the top-level project the switcher picks, four levels in all: level 1 the
-// switcher's, levels 2 to 4 the Projects section's (roots are level 2). The section shows at most three level-2 projects,
+// were workspaces are projects now, nested under the top-level project the switcher picks: level 1 the switcher's, level 2
+// and down the Projects section's (roots are level 2). Four levels in all until 2026-11-30 (Hudson: "Get rid of the limit
+// of the number of child projects. It's silly."); since then as deep as one likes, to the safety bound of
+// shared/project-depth.cjs (MAX_DEPTH, level 65). The section shows at most three level-2 projects,
 // a stable shortlist that a click never reorders, and ten rows in all, counting what is open under them and every More;
 // a group of siblings shows five, or four and More; one path is open at a time. Every row counts the agents running or
 // waiting under it, each agent once.
 
-export const MAX_DEPTH = 4;
+export const MAX_DEPTH = MAX_PROJECT_LEVEL;
+// Levels 2 to 5 step in as they always did (projects went to level 4 until 2026-11-30, and a level-4 project's notes stood a
+// step in at level 5); from level 6 a level takes no step of its own and its rows show its number (the depth prototype's
+// B, 2026-11-30, chosen 2026-12-11, starting one level later than the prototype so no tree that could exist before looks
+// any different).
+export const MARKS_FROM = 6;
 export const ROOT_ROWS = 3;
 export const PROJECT_ROWS = 10;
 export const LEVEL_ROWS = 5;
@@ -284,6 +292,7 @@ export const SHORTCUTS = 9;
 export function indexTree(roots) {
   const index = new Map();
   const walk = (list, parent, level, above) => {
+    if (level > MAX_DEPTH + 1) return; // the safety bound: a tree past it (never made by the app) is read to it
     for (const node of list || []) {
       const path = [...above, node.id];
       index.set(node.id, { node, parent, level, path });
@@ -297,14 +306,14 @@ export function indexTree(roots) {
 /**
  * Whether the project `id` can be dropped into `parentId` (null: the top of the section), as main will take it
  * (store/projects.cjs moveWorkspace): '' when it can, else why not: 'there' (it is already in it), 'inside' (itself, or
- * something nested in it), 'deep' (what is nested in it would go past the fourth level), 'gone'.
+ * something nested in it), 'deep' (what is nested in it would go past the safety bound, MAX_DEPTH), 'gone'.
  */
 export function dropInto(index, id, parentId = null) {
   const at = index.get(id), to = parentId ? index.get(parentId) : null;
   if (!at || (parentId && !to)) return 'gone';
   if ((at.parent || null) === (parentId || null)) return 'there';
   if (to && to.path.includes(id)) return 'inside';
-  const height = (node) => 1 + Math.max(0, ...(node.children || []).map(height));
+  const height = (node, n = 0) => (n > MAX_DEPTH ? 1 : 1 + Math.max(0, ...(node.children || []).map((child) => height(child, n + 1))));
   return (to ? to.level : 1) + height(at.node) > MAX_DEPTH ? 'deep' : '';
 }
 

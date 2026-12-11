@@ -35,7 +35,8 @@ const { splitTarget } = require('../../shared/passage-link.cjs');
 // PROJECT_RESERVED, ROOT_RESERVED).
 const ROOT_SKIP = new Set(['annotations', 'seed', 'test', 'worktrees']);
 const PROJECT_SKIP = new Set(['assets', 'builds']);
-const MAX_DEPTH = 8; // workspaces nest three deep (projects.cjs MAX_NESTING); a little room past that
+// As deep as projects nest (it was 8 while they nested three deep; that rule went on 2026-11-30).
+const MAX_DEPTH = require('../../shared/project-depth.cjs').MAX_PROJECT_NESTING + 1;
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 /* ------------------------------------------------------------------------------------------- addresses */
