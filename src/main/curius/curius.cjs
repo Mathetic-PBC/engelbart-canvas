@@ -90,6 +90,9 @@ const MAX_MARKS = 20000;
 const PAPER_WAIT_MS = 4000; // a pdf's ink is saved as a note is typed: what follows within this goes once
 const BUSY_TRIES = 3; // asked this many times while Curius answers 429
 const BUSY_WAIT_MS = 2000; // the wait before asking again, times the try, unless Curius says how long (Retry-After, at most 30 s)
+// Chrome's sign-in looked for again at most this often when Curius refuses the one here (each look reads Chrome's cookie
+// file; Connect looks at once whatever this says)
+const RESCUE_EVERY_MS = 10 * 60 * 1000;
 
 const fileOf = (dataRoot) => path.join(dataRoot, 'annotations', 'curius.json');
 
@@ -289,21 +292,24 @@ function pagesByKey(pages) {
   return out;
 }
 
-function createCurius({ fetch, cookie, dataRoot, signIn = null, forget = null, pageWords = async () => '', off = async () => false, past = async () => [], onChange = () => {}, log = () => {}, now = () => new Date().toISOString(), wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms)) }) {
+function createCurius({ fetch, cookie, dataRoot, signIn = null, forget = null, fromBrowser = null, keep = null, browserName = 'Chrome', clock = () => Date.now(), pageWords = async () => '', off = async () => false, past = async () => [], onChange = () => {}, log = () => {}, now = () => new Date().toISOString(), wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms)) }) {
   let held = null; // the file's contents, once read
   let turn = Promise.resolve();
-  let busy = 0, problem = '', connecting = false;
-  // The sign-in Curius last refused (UNAUTHORIZED / FORBIDDEN), never sent again: the next is one made since. `out`: the
-  // last call found no sign-in it could send, or had it refused (2026-12-11).
-  let refused = '', out = false;
-  const usable = async () => { const token = await cookie(); return token && token !== refused ? token : ''; };
+  let busy = 0, problem = '', connecting = false, reading = false;
+  // The sign-ins Curius refused (UNAUTHORIZED / FORBIDDEN), never sent again: the next is one made since. `out`: the
+  // last call found no sign-in it could send, or had it refused (2026-12-11). `cookie()` → the Stage's sign-in, or its
+  // sign-ins best first (an array): the first one not refused is sent.
+  const refused = new Set();
+  let out = false;
+  const here = async () => { let value; try { value = await cookie(); } catch { value = ''; } return (Array.isArray(value) ? value : [value]).filter((token) => typeof token === 'string' && token); };
+  const usable = async () => (await here()).find((token) => !refused.has(token)) || '';
 
   async function read() {
     if (held) return held;
     let value = null;
     try { value = JSON.parse(fs.readFileSync(fileOf(await dataRoot()), 'utf8')); } catch { value = null; }
     const pages = (value && value.pages && typeof value.pages === 'object' && !Array.isArray(value.pages)) ? value.pages : {};
-    held = { connected: !!(value && value.connected), past: value && (value.past === 'all' || value.past === 'none') ? value.past : null, since: value && typeof value.since === 'string' ? value.since : null, user: (value && value.user && typeof value.user === 'object') ? value.user : null, marks: (value && value.marks && typeof value.marks === 'object' && !Array.isArray(value.marks)) ? value.marks : {}, pages: pagesByKey(pages), write: !(value && value.write === false), read: !(value && value.read === false), everyone: !!(value && value.everyone === true) };
+    held = { connected: !!(value && value.connected), past: value && (value.past === 'all' || value.past === 'none') ? value.past : null, since: value && typeof value.since === 'string' ? value.since : null, user: (value && value.user && typeof value.user === 'object') ? value.user : null, marks: (value && value.marks && typeof value.marks === 'object' && !Array.isArray(value.marks)) ? value.marks : {}, pages: pagesByKey(pages), write: !(value && value.write === false), read: !(value && value.read === false), everyone: !!(value && value.everyone === true), browser: !(value && value.browser === false) };
     return held;
   }
   async function write() {
@@ -326,6 +332,11 @@ function createCurius({ fetch, cookie, dataRoot, signIn = null, forget = null, p
     write: !held || held.write !== false, read: !held || held.read !== false,
     // whose highlights reading shows: the people the person follows (false, the default), or everyone's
     everyone: !!(held && held.everyone === true),
+    // Chrome's sign-in taken when the one here is refused or missing (2026-12-11): on unless switched off; '' when this
+    // Mac has no way to read it
+    browser: !!fromBrowser && (!held || held.browser !== false), browserName: fromBrowser ? browserName : '',
+    // Connect is reading Chrome's sign-in (macOS may be asking for Chrome's key)
+    reading: connecting && reading,
   });
   const changed = () => { try { onChange(statusNow()); } catch { /* a window gone */ } };
 
@@ -340,9 +351,10 @@ function createCurius({ fetch, cookie, dataRoot, signIn = null, forget = null, p
    * input as the body), batched as the extension sends it. → the answer's data, or throws an Error whose message can be
    * shown (`signedOut` when the sign-in is missing or refused; `code`, tRPC's: 'NOT_FOUND', …).
    */
-  async function call(kind, procedure, input) {
-    const token = await usable();
-    if (!token) { out = true; const error = new Error('Sign in to Curius again.'); error.signedOut = true; throw error; }
+  async function call(kind, procedure, input, given = '') {
+    // `given`: a sign-in being tried (Chrome's, `borrow`), not the Stage's: its refusal is not the Stage's
+    const token = given || await usable();
+    if (!token) { out = true; rescue(); const error = new Error('Sign in to Curius again.'); error.signedOut = true; throw error; }
     const batch = JSON.stringify({ 0: input });
     const query = kind === 'query';
     const address = `${ORIGIN}/trpc/${procedure}?batch=1${query ? `&input=${encodeURIComponent(batch)}` : ''}`;
@@ -361,10 +373,10 @@ function createCurius({ fetch, cookie, dataRoot, signIn = null, forget = null, p
       const failure = one && typeof one === 'object' && one.error ? one.error : null;
       const data = failure && typeof failure === 'object' && failure.data && typeof failure.data === 'object' ? failure.data : {};
       const status = Number(data.httpStatus) || response.status;
-      if (response.ok && !failure) { if (out) back(); return one && one.result && one.result.data !== undefined ? one.result.data : null; }
+      if (response.ok && !failure) { if (out && !given) back(); return one && one.result && one.result.data !== undefined ? one.result.data : null; }
       if (status === 429 && tries < BUSY_TRIES) { await wait(busyWait(response, tries)); continue; }
       const signedOut = status === 401 || status === 403 || data.code === 'UNAUTHORIZED' || data.code === 'FORBIDDEN';
-      if (signedOut) { refused = token; out = true; }
+      if (signedOut && !given) { refused.add(token); out = true; rescue(); }
       const said = typeof failure === 'string' ? failure : failure && typeof failure.message === 'string' ? failure.message : '';
       const error = new Error(signedOut ? 'Sign in to Curius again.' : status === 429 ? 'Curius is busy (too many requests); it goes again later.' : (said && said.slice(0, 200)) || `Curius answered ${status}.`);
       error.signedOut = signedOut; error.code = typeof data.code === 'string' ? data.code : ''; error.status = status;
@@ -607,6 +619,47 @@ function createCurius({ fetch, cookie, dataRoot, signIn = null, forget = null, p
     papers.set(key, { url, ink, title, timer });
   }
 
+  /**
+   * Chrome's sign-in (./chrome-signin.cjs, 2026-12-11, Hudson: "Add the ability for Curious to take Chrome sign-in"):
+   * each of `fromBrowser()`'s, best first, tried with user.me; the first Curius takes is kept as the Stage's (`keep`) and
+   * its account returned. null: none there, none taken, reading Chrome's sign-in switched off, or its Keychain key refused
+   * (said in the log). One look at a time; a sign-in of Chrome's that Curius refused is not tried again.
+   */
+  let borrowing = null, lastRescue = -Infinity, keyRefused = false, rescuing = Promise.resolve();
+  const triedThere = new Set();
+  function borrow() {
+    if (!fromBrowser || !keep || (held && held.browser === false)) return Promise.resolve(null);
+    if (borrowing) return borrowing;
+    borrowing = (async () => {
+      let entries = [];
+      try { entries = await fromBrowser(); } catch (error) {
+        if (error && error.denied) keyRefused = true;
+        log(`[engelbart] curius: ${browserName}'s sign-in could not be read${error && error.denied ? ' (its Keychain key was refused)' : error && error.notFound ? ' (its Keychain key is not there)' : ''}`);
+        return null;
+      }
+      for (const entry of Array.isArray(entries) ? entries : []) {
+        const token = typeof entry === 'string' ? entry : entry && typeof entry.token === 'string' ? entry.token : '';
+        if (!token || triedThere.has(token) || refused.has(token)) continue;
+        let user = null;
+        try { user = userOf(await call('query', 'user.me', undefined, token)); } catch (error) { if (error && error.signedOut) { triedThere.add(token); continue; } throw error; }
+        if (!user) continue;
+        await keep(typeof entry === 'string' ? { token } : entry);
+        log(`[engelbart] curius: signed in with ${browserName}'s sign-in`);
+        return user;
+      }
+      return null;
+    })().finally(() => { borrowing = null; });
+    return borrowing;
+  }
+  /** Curius refused the sign-in here, or there is none, while connected: Chrome's looked for (at most every RESCUE_EVERY_MS). */
+  function rescue() {
+    if (!fromBrowser || !keep || keyRefused || !held || !held.connected || held.browser === false) return;
+    const at = clock();
+    if (at - lastRescue < RESCUE_EVERY_MS) return;
+    lastRescue = at;
+    rescuing = borrow().then((user) => { if (user && out) back(); }, (error) => log(`[engelbart] curius: ${browserName}'s sign-in could not be tried: ${(error && error.message) || error}`));
+  }
+
   /** The account the Stage's session is signed in to Curius as, or null. */
   async function account() {
     if (!(await usable())) return null;
@@ -626,8 +679,11 @@ function createCurius({ fetch, cookie, dataRoot, signIn = null, forget = null, p
       // closed it), or 'rejected' (Google refused the window); `signedInNow` is true once there is a sign-in to try.
       let user = null, result = null;
       try { user = await account(); } catch (error) { if (!error || !error.signedOut) throw error; }
+      // else Chrome's sign-in, when Curius takes it (the person pressed Connect: macOS may ask for Chrome's key now)
+      if (!user && fromBrowser && held.browser !== false) { keyRefused = false; reading = true; changed(); try { user = await borrow(); } finally { reading = false; } }
       if (!user && signIn) {
-        if (refused && (await cookie()) === refused && forget) { try { await forget(); } catch { /* the window still opens */ } }
+        const mine = await here();
+        if (mine.length && mine.every((token) => refused.has(token)) && forget) { try { await forget(); } catch { /* the window still opens */ } }
         result = await signIn({ signedInNow: async () => !!(await usable()) });
         user = await account();
       }
@@ -637,6 +693,7 @@ function createCurius({ fetch, cookie, dataRoot, signIn = null, forget = null, p
       }
       held.connected = true; held.user = user; named = true;
       await write();
+      if (out) back();
     } catch (error) { problem = (error && error.message) || 'Curius could not be reached.'; } finally { connecting = false; changed(); }
     return statusNow();
   }
@@ -695,9 +752,9 @@ function createCurius({ fetch, cookie, dataRoot, signIn = null, forget = null, p
   async function setOptions(options) {
     await read();
     const input = options && typeof options === 'object' ? options : {};
-    const now = { write: held.write !== false, read: held.read !== false, everyone: held.everyone === true };
+    const now = { write: held.write !== false, read: held.read !== false, everyone: held.everyone === true, browser: held.browser !== false };
     let moved = false;
-    for (const key of ['write', 'read', 'everyone']) if (typeof input[key] === 'boolean' && now[key] !== input[key]) { held[key] = input[key]; moved = true; }
+    for (const key of ['write', 'read', 'everyone', 'browser']) if (typeof input[key] === 'boolean' && now[key] !== input[key]) { held[key] = input[key]; moved = true; }
     if (moved) { seenPages.clear(); await write(); changed(); }
     return statusNow();
   }
@@ -771,8 +828,8 @@ function createCurius({ fetch, cookie, dataRoot, signIn = null, forget = null, p
   /** Everything asked of it so far done: a pdf's save still waiting goes now. */
   const idle = async () => {
     for (const [key, waiting] of [...papers]) { clearTimeout(waiting.timer); papers.delete(key); void seen(waiting.url, paperMarks(waiting.ink), waiting.title, { whole: true }); }
-    let last = null, swept = null;
-    while (last !== turn || swept !== sweeping) { swept = sweeping; await swept; last = turn; await last; }
+    let last = null, swept = null, looked = null;
+    while (last !== turn || swept !== sweeping || looked !== rescuing) { looked = rescuing; await looked; swept = sweeping; await swept; last = turn; await last; }
   };
 
   return { status, connect, disconnect, choosePast, setOptions, network, sweep, markChanged, markRemoved, seen, paper, idle };

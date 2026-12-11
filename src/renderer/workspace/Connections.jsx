@@ -143,7 +143,7 @@ export function CuriusConnection({ status, busy, error, onAction, onOption = () 
   const pending = (!connected || signedOut) && (!!status?.pending || busy === 'connect');
   const problem = error || status?.error || '';
   const named = status?.name ? ` · ${status.name}` : '';
-  const description = !status ? 'Checking connection…' : pending ? 'Sign in to Curius in the window that opened' : signedOut ? `Signed out${named}` : connected ? `Connected${named}` : 'Not connected';
+  const description = !status ? 'Checking connection…' : pending && status.reading ? `Reading ${status.browserName || 'Chrome'}'s sign-in to Curius` : pending ? 'Sign in to Curius in the window that opened' : signedOut ? `Signed out${named}` : connected ? `Connected${named}` : 'Not connected';
   return <Row data-connection="curius" icon={<CuriusIcon />} label="Curius"
     hint={<span role="status" style={{ display: 'flex', alignItems: 'center', gap: 6, overflowWrap: 'anywhere' }}>{(pending || (connected && status.syncing)) && <Spinner />}<span style={{ minWidth: 0 }}>{description}</span></span>}
     detail={<>
@@ -153,6 +153,9 @@ export function CuriusConnection({ status, busy, error, onAction, onOption = () 
       {connected && <CuriusSwitch label="Read from Curius" name="read" on={status.read !== false} onChange={(on) => onOption('read', on)} />}
       {/* whose highlights reading shows (2026-11-22, Hudson: "the default should be only people I follow"): off, the people followed */}
       {connected && status.read !== false && <CuriusSwitch label="Show everyone, not only people I follow" name="everyone" on={status.everyone === true} onChange={(on) => onOption('everyone', on)} />}
+      {/* Chrome's sign-in (2026-12-11, Hudson: "Add the ability for Curious to take Chrome sign-in"): taken when the one here is
+          refused or missing, so a sign-in Curius renewed in Chrome reaches Engelbart without signing in twice */}
+      {connected && status.browserName && <CuriusSwitch label={`Use ${status.browserName}'s sign-in`} name="browser" on={status.browser !== false} onChange={(on) => onOption('browser', on)} />}
       {problem && <p role="alert" style={note('var(--red-600)')}>{problem}</p>}
     </>}>
     {signedOut && <button type="button" className="hov-bd2" data-connection-action="connect" disabled={!!busy} onClick={() => onAction('connect')} style={bordered(!!busy)}>Sign in again</button>}

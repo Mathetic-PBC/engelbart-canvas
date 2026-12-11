@@ -482,3 +482,23 @@ test('Curius: a refused sign-in says so and offers Sign in again beside Disconne
   assert.match(html, /Sign in to Curius in the window that opened/);
   assert.equal(action('connect').props.disabled, true, 'no second sign-in while one waits');
 });
+
+// Chrome's sign-in (2026-12-11): a switch beside Curius's others when this Mac can read it, and Connect says it is reading
+// it (macOS may be asking for Chrome's key) before any window opens.
+test('Curius: Use Chrome\'s sign-in is a switch of its own; Connect says when it is reading Chrome\'s', () => {
+  const curiusStatus = { connected: true, name: 'Hudson M', sent: 3, write: true, read: true, everyone: false, signedOut: false, error: '', browser: true, browserName: 'Chrome' };
+  const options = [];
+  const renderCurius = (status, extra = {}) => { elements.length = 0; return renderToStaticMarkup(React.createElement(CuriusConnection, { status, onAction: () => {}, onOption: (name, on) => options.push([name, on]), ...extra })); };
+  let html = renderCurius(curiusStatus);
+  assert.match(html, /Use Chrome&#x27;s sign-in/);
+  assert.match(html, /data-curius-option="browser" data-on="1"/);
+  const browserSwitch = elements.find((el) => el.props && el.props['data-curius-option'] === 'browser');
+  browserSwitch.props.onClick();
+  assert.deepEqual(options, [['browser', false]]);
+  html = renderCurius({ ...curiusStatus, browser: false });
+  assert.match(html, /data-curius-option="browser" data-on="0"/);
+  html = renderCurius({ ...curiusStatus, browserName: '' });
+  assert.doesNotMatch(html, /data-curius-option="browser"/, 'no switch where Chrome cannot be read');
+  html = renderCurius({ ...curiusStatus, signedOut: true, pending: true, reading: true });
+  assert.match(html, /Reading Chrome&#x27;s sign-in to Curius/);
+});

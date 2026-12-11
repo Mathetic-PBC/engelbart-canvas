@@ -1317,7 +1317,7 @@ function registerEngelbartIpc({ appearance = null, curius = null, ipcMain, trust
   handle('curius-options', async (value) => {
     if (!curius) return NO_CURIUS;
     const input = value && typeof value === 'object' ? value : {};
-    return curius.setOptions(Object.fromEntries(['write', 'read', 'everyone'].filter((key) => typeof input[key] === 'boolean').map((key) => [key, input[key]])));
+    return curius.setOptions(Object.fromEntries(['write', 'read', 'everyone', 'browser'].filter((key) => typeof input[key] === 'boolean').map((key) => [key, input[key]])));
   });
   handle('curius-page', async (url) => {
     if (!curius || typeof curius.network !== 'function') return null;

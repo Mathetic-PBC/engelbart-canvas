@@ -42,6 +42,7 @@ const library = require('./store/library.cjs');
 const appearanceStore = require('./store/appearance.cjs'); // whether the app is dark (2026-11-17)
 const annotationSettings = require('./store/annotation-settings.cjs'); // the style a web page's new marks get (2026-11-11)
 const { createCurius, paperMarks, ORIGIN: CURIUS_ORIGIN, COOKIE: CURIUS_COOKIE } = require('./curius/curius.cjs'); // a web page's highlights and notes, on the person's Curius
+const { createChromeSignIn, ranked: rankedCuriusSignIns } = require('./curius/chrome-signin.cjs'); // Curius's sign-in, from Chrome
 const { createRunner } = require('./tools/run.cjs');
 const { detectTools } = require('./tools/detect.cjs');
 const { findBundledGit } = require('./tools/bundled-git.cjs');
@@ -1487,9 +1488,20 @@ if (!hasSingleInstanceLock) {
     app.on('will-quit', () => connect.suspendAll());
     // Curius (2026-11-11): the Stage session's sign-in to curius.app is the connection; a sign-in is made in Engelbart's
     // own sign-in window on that session, which closes itself once the site's cookie is there.
+    // The Stage's sign-ins, best first as Curius's extension picks (2026-12-11): the one for curius.app itself, then the newest.
     const curiusCookie = async () => {
-      try { const found = await electronSession.fromPartition(BROWSER_PARTITION).cookies.get({ url: CURIUS_ORIGIN, name: CURIUS_COOKIE }); return (found[0] && found[0].value) || ''; } catch { return ''; }
+      try { const found = await electronSession.fromPartition(BROWSER_PARTITION).cookies.get({ url: CURIUS_ORIGIN, name: CURIUS_COOKIE }); return rankedCuriusSignIns(found.map((c) => ({ token: c.value, hostOnly: c.hostOnly === true }))).map((e) => e.token); } catch { return []; }
     };
+    // Chrome's sign-in to Curius (2026-12-11, Hudson: "Add the ability for Curious to take Chrome sign-in"), on a Mac: read
+    // when the Stage's is refused or missing. Chrome's Keychain key is asked as Connect your library's is, kept while
+    // Engelbart runs (keychainKeys), so macOS asks once; the home is ENGELBART_HOME_DIR's in scripted runs.
+    const curiusChrome = process.platform === 'darwin' ? createChromeSignIn({
+      supportDir: path.join(homeDir, 'Library', 'Application Support'),
+      keychain: (name) => {
+        if (!keychainKeys.has(name)) keychainKeys.set(name, keychainRunner(name, undefined, { timeoutMs: 10 * 60_000 }).catch((error) => { keychainKeys.delete(name); throw error; }));
+        return keychainKeys.get(name);
+      },
+    }) : null;
     curius = createCurius({
       fetch: (url, init) => electronSession.fromPartition(BROWSER_PARTITION).fetch(url, init),
       cookie: curiusCookie,
@@ -1505,7 +1517,18 @@ if (!hasSingleInstanceLock) {
       dataRoot: async () => (await store.context()).dataRoot,
       // `signedInNow`, from curius.cjs: a sign-in other than one Curius refused (2026-12-11: the window took a refused
       // cookie for "signed in" and closed at once)
-      signIn: ({ signedInNow } = {}) => signInWindow.openUntil({ name: 'Curius', url: `${CURIUS_ORIGIN}/extension-login`, signedInNow: signedInNow || (async () => !!(await curiusCookie())) }),
+      signIn: ({ signedInNow } = {}) => signInWindow.openUntil({ name: 'Curius', url: `${CURIUS_ORIGIN}/extension-login`, signedInNow: signedInNow || (async () => (await curiusCookie()).length > 0) }),
+      // Chrome's sign-in, the first Curius takes kept as the Stage's: written for curius.app itself (host-only), so it is the
+      // one sent from then on and curius.app in a Stage tab is signed in with it too
+      ...(curiusChrome ? {
+        fromBrowser: () => curiusChrome.tokens(),
+        browserName: curiusChrome.name,
+        keep: async (entry) => {
+          const jar = electronSession.fromPartition(BROWSER_PARTITION).cookies;
+          await jar.set({ url: CURIUS_ORIGIN, name: CURIUS_COOKIE, value: entry.token, path: '/', secure: true, httpOnly: entry.httpOnly !== false, sameSite: entry.sameSite && entry.sameSite !== 'unspecified' ? entry.sameSite : 'lax', ...(entry.expires > 0 ? { expirationDate: entry.expires } : {}) });
+          try { await jar.flushStore(); } catch { /* written; kept on disk at the next flush */ }
+        },
+      } : {}),
       // a sign-in Curius refused, let go when the person presses Connect, so that curius.app asks them to sign in again
       forget: () => electronSession.fromPartition(BROWSER_PARTITION).cookies.remove(CURIUS_ORIGIN, CURIUS_COOKIE),
       off: async (url) => {
