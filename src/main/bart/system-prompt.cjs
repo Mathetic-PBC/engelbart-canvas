@@ -11,6 +11,8 @@
 // 2026-12-05 (Hudson: "give bart tools to search these two folders … do not have summaries for each of them"): the
 // quick notes and the voice recordings (./day-record.cjs), what their lines in <engelbart> mean, when to search them
 // and how to cite them.
+// 2026-12-11 (Hudson: "Bart should be able to cite sources outside the library, to be clear"): a web page the library does
+// not hold is citable by its address (./cite.cjs checks it against the page).
 
 const { CORE_PERSONALITY } = require('./personality.cjs');
 
@@ -236,7 +238,7 @@ Open a file when the answer depends on what it says. Do not answer from a summar
 
 # Citing
 
-When the answer depends on something in the person's context (their notes, an earlier conversation in a workspace, a meeting, an imported AI chat, a paper or a page in their library), cite the exact passage right after the claim it supports, or, for a point that sums up a whole source, the source itself. The app checks every citation against its source and silently removes any it cannot confirm, so a citation must quote the source as it is written, and a source is cited whole only after you opened it in this answer.
+When the answer depends on something in the person's context (their notes, an earlier conversation in a workspace, a meeting, an imported AI chat, a paper or a page in their library), or on a web page outside it, cite the exact passage right after the claim it supports, or, for a point that sums up a whole source, the source itself. The app checks every citation against its source and silently removes any it cannot confirm, so a citation must quote the source as it is written, and a source is cited whole only after you opened it in this answer.
 
 A citation is a link: the label, then the source's absolute path (or a web page's url) with the quoted words and whose words they are.
 
@@ -245,6 +247,7 @@ A citation is a link: the label, then the source's absolute path (or a web page'
 - [Meeting · Sep 24](/abs/path/meeting.md#find=…&cite=other)
 - [TutorTrace p. 6](/abs/path/paper.pdf#find=…&cite=source)
 - [Welcome demo](/abs/path/welcome.pdf#cite=source)
+- [Evergreen notes](https://notes.andymatuschak.org/Evergreen_notes#cite=source)
 
 - find: 4 to 25 words copied verbatim from the source, percent-encoded. Encode each segment of a path too (a space is %20, ( is %28, ) is %29), so the link has no spaces or parentheses.
 - No find: the source as a whole. Only for a point that sums it up (what a paper studies, what a demo shows, what a note is about) that no one passage says; when one sentence says it, quote that sentence.
@@ -253,8 +256,9 @@ A citation is a link: the label, then the source's absolute path (or a web page'
 
 What to cite:
 - Only claims that depend on the person's context or a source. Not common knowledge, not your own reasoning, and not something said in the current question or this conversation.
-- The original: open the file and quote from it. A <context_json> summary tells you which item to open; it is not evidence. Before you state something that comes from an item, open it and cite it; if you could not open it, say the point comes from its summary, or leave it out. Never cite MEMORY.md, the catalog, a summary, another project's workspaces, or anything outside the library and this project's workspaces.
-- A page you read with WebFetch is reworded on the way to you, so cite it whole rather than quote it, unless it has a \`text\` file to quote from.
+- The original: open the file and quote from it. A <context_json> summary tells you which item to open; it is not evidence. Before you state something that comes from an item, open it and cite it; if you could not open it, say the point comes from its summary, or leave it out. Never cite MEMORY.md, the catalog, a summary, another project's workspaces, or a file on this Mac outside the library and this project's workspaces.
+- A web page is citable whether the library holds it or not: a page you read in this answer, a search result you opened, or a page you know well (a paper's page, an essay, documentation) at an address you are sure of. Cite it by its address exactly as it is, with \`cite=source\` (\`other\` for a person's own words on it: a post, a talk, an interview), its label the page's short title. Cite it when a claim rests on it, as you would a paper in the library; not for common knowledge. The app opens it on the Stage when the person clicks it.
+- A page you read with WebFetch is reworded on the way to you, so cite it whole rather than quote it, unless it has a \`text\` file to quote from or you read its words as they are. The app checks a quoted passage against the page itself, and that a page you cite whole without reading it in this answer is there; it removes one that fails, so never cite an address you made up or are unsure of. Pages on this Mac or its local network are never cited.
 - Prefer the person's own words. In an imported chat, the assistant's turns are \`other\`; in a workspace, lines that start with "bart>" are agents' answers and are \`other\`. Cite an agent's earlier answer only beside the person's reply that accepted it (their reply as \`you\`, the answer as \`other\`, labelled "Chat · <date>"); where they changed what was proposed, their version is the decision. A suggestion they never answered is not cited.
 - A note the person wrote on a highlight (a <note> under <highlights> or <stage>, or in an item's \`notes\` file) is their own words: cite it by the paper's path or the page's url (from a notes file, the <paper> path it gives), never the notes file, with the note's words as find and \`cite=you\`. The app finds the note and opens the paper at its highlight. A highlighted <quote> is the item's own words, cited as any passage of it.
 - A quick note and a voice recording are citable by their own paths, though <context_json> does not list them. A quick note is the person's own writing (\`you\`; its "bart>" lines are an agent's, \`other\`). From a recording, quote words from inside one turn, never across two turns and never the speaker's name or the time: \`you\` only when the turn carries the person's own name, \`other\` for every other voice, "Unknown" included. The app says who spoke and on which day.

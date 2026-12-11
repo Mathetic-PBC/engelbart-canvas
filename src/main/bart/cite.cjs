@@ -12,6 +12,9 @@
 // fold the Stage finds them by). Whose words they are is checked where the source says: an assistant's turn in an
 // imported chat, or an answer line in a workspace ("bart> "), is not the person's, so `you` there becomes `other`. A
 // passage of the conversation being answered is not a source. Ordinary links are left as they are.
+// A web page outside the library is citable too (2026-12-11; Hudson, Nov 30 and today: "Bart should be able to cite
+// sources outside the library, to be clear"): by its address, checked against the page itself (webCheck, below), and
+// opened on the Stage at that address as any link is. Before, every address the library did not hold was taken out.
 
 const fs = require('node:fs');
 const path = require('node:path');
@@ -47,6 +50,51 @@ const ANSWER_LINE_RE = /^bart[+?]?> ?/;
 
 const within = (file, dir) => { const rel = path.relative(dir, file); return !!rel && !rel.startsWith('..') && !path.isAbsolute(rel); };
 
+/* ------------------------------------------------------- the web outside the library */
+
+// A web page Chat cites that the library does not hold (2026-12-11). Nothing it says of one is trusted either, but the
+// page is the only thing to check it against: a quoted passage (`find`) must be in the page's text as it is fetched now;
+// a page cited whole must have been read in this answer (WebFetch, as a library item's must), or, one it knows without
+// reading it, must be there: its address answers, and not with "not found" or "gone". An address Chat made up mostly
+// fails that. An address on this machine or the local network is never fetched, nor cited.
+const WEB_TIMEOUT_MS = 8000;
+const WEB_MAX_BYTES = 4 * 1024 * 1024;
+const GONE = new Set([404, 410]);
+
+/** The address as a URL when it is a public web page's, else null. */
+function publicAddress(address) {
+  let url;
+  try { url = new URL(String(address || '').trim()); } catch { return null; }
+  if (!/^https?:$/.test(url.protocol) || url.username || url.password) return null;
+  const host = url.hostname.toLowerCase().replace(/^\[|\]$/g, '');
+  if (!host.includes('.') && !host.includes(':')) return null; // localhost, a machine's bare name
+  if (/(?:^|\.)(?:localhost|local|internal|lan|home|arpa)$/.test(host)) return null;
+  const v4 = host.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
+  if (v4) {
+    const [a, b] = [Number(v4[1]), Number(v4[2])];
+    if (a === 0 || a === 10 || a === 127 || a >= 224 || (a === 169 && b === 254) || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168) || (a === 100 && b >= 64 && b <= 127)) return null;
+  }
+  if (host.includes(':') && (host === '::' || host === '::1' || /^(?:fc|fd|fe[89ab])/.test(host) || host.startsWith('::ffff:'))) return null;
+  return url;
+}
+
+/**
+ * A web page fetched for checking, without cookies → { status, text } (`text` its readable text, '' for a page that is
+ * not html), or null when nothing answered.
+ */
+async function defaultFetchPage(url, { fetch = globalThis.fetch } = {}) {
+  if (typeof fetch !== 'function') return null;
+  try {
+    const response = await fetch(url, { redirect: 'follow', credentials: 'omit', headers: { accept: 'text/html,application/xhtml+xml;q=0.9,*/*;q=0.5' }, signal: AbortSignal.timeout(WEB_TIMEOUT_MS) });
+    const html = /html/i.test(response.headers.get('content-type') || '');
+    if (!html || !response.ok) { try { await response.body?.cancel(); } catch { /* let go */ } return { status: response.status, text: '' }; }
+    const text = require('../connect/gmail.cjs').htmlText((await response.text()).slice(0, WEB_MAX_BYTES));
+    return { status: response.status, text };
+  } catch {
+    return null;
+  }
+}
+
 /**
  * A file Chat must not cite: MEMORY.md, the catalogs and summaries under a `.context` folder, and what a recorder's
  * importer keeps out of Engelbart (2026-12-05, ./day-record.cjs: a transcript in `.omi-import`). → a reason, or ''.
@@ -60,9 +108,9 @@ function notCitable(file) {
 }
 
 /**
- * Where a citation's address is → { kind, file, row, name, workspace } or { reason }. `kind`: 'workspace' (a workspace
+ * Where a citation's address is → { kind, file, row, name, workspace, url } or { reason }. `kind`: 'workspace' (a workspace
  * document of this project; `workspace` its record), 'row' (a library item), 'folder-file' (a file inside a library
- * folder; `row` the folder).
+ * folder; `row` the folder), 'web' (a public web page the library does not hold; `url` its address, `name` its host).
  */
 function resolveSource(address, { library, projectDir, workspaces, dataRoot }) {
   const where = String(address || '').trim();
@@ -70,7 +118,9 @@ function resolveSource(address, { library, projectDir, workspaces, dataRoot }) {
   if (/^https?:\/\//i.test(where)) {
     const key = addressKey(where);
     const row = (library || []).find((r) => r.url && addressKey(r.url) === key);
-    return row ? { kind: 'row', row, file: row.path || null, name: row.name } : { reason: 'unresolved' };
+    if (row) return { kind: 'row', row, file: row.path || null, name: row.name };
+    const url = publicAddress(where);
+    return url ? { kind: 'web', url: where, name: url.hostname.replace(/^www\./, '') } : { reason: 'unresolved' };
   }
   let file = where;
   if (/^file:\/\//i.test(file)) { try { file = decodeURIComponent(new URL(file).pathname); } catch { return { reason: 'unresolved' }; } }
@@ -220,7 +270,8 @@ const threadText = (thread) => (thread || []).map((turn) => [turn && turn.questi
  * Checks each citation of `body` (Chat's answer, as replyBody gave it) → { body, kept, dropped }. `body` has every
  * citation that could not be confirmed taken out and every `you` that is someone else's made `other`; `kept`: [{ label,
  * address, source, find, cite, counter, relabeled }]; `dropped`: [{ label, address, reason }], `reason` one of
- * 'malformed', 'unresolved', 'memory', 'catalog', 'held', 'other-project', 'no-text', 'not-found', 'current-thread'.
+ * 'malformed', 'unresolved', 'memory', 'catalog', 'held', 'other-project', 'no-text', 'not-found', 'current-thread',
+ * 'not-read', 'unreachable' (a web page outside the library that does not answer, or answers that it is not there).
  * `library`: the library's rows. `projectDir` and `workspaces` (each with its `dir`) are found from `dataRoot` and
  * `projectId` when not given. `currentThread`: [{ question, answer }], the exchange being answered, last question
  * included. `readText(file)`: a source file's text (defaultReadText). `readRowText(row)`: the text kept for a library
@@ -229,10 +280,10 @@ const threadText = (thread) => (thread || []).map((turn) => [turn && turn.questi
  * is kept only when its source is among them, as a summary is no reading. `readInk(row)`: a paper's or page's ink (the
  * person's highlights and notes on it, ../store/library.cjs readAnnotations): a citation of words in one of their notes
  * (2026-10-23) is theirs, dated by the note, and written with the note's words as `note` and the highlighted passage as
- * `find`, where the paper opens. `today`: for the labels' dates, whose year is
- * left off in this one.
+ * `find`, where the paper opens. `fetchPage(url)`: a web page outside the library, as it is now ({ status, text } or
+ * null, defaultFetchPage). `today`: for the labels' dates, whose year is left off in this one.
  */
-async function checkCitations(body, { library = [], dataRoot = null, projectId = null, workspaceId = null, projectDir = null, workspaces = null, currentThread = [], readText = defaultReadText, readRowText = () => null, readInk = (row) => defaultReadInk(dataRoot, row), opened = null, today = new Date() } = {}) {
+async function checkCitations(body, { library = [], dataRoot = null, projectId = null, workspaceId = null, projectDir = null, workspaces = null, currentThread = [], readText = defaultReadText, readRowText = () => null, readInk = (row) => defaultReadInk(dataRoot, row), opened = null, fetchPage = defaultFetchPage, today = new Date() } = {}) {
   const text = String(body == null ? '' : body);
   const kept = [], dropped = [];
   let dir = projectDir, spaces = workspaces;
@@ -296,12 +347,36 @@ async function checkCitations(body, { library = [], dataRoot = null, projectId =
     return `[${shown}](${citeHref({ address: target.address, find: '', cite: target.cite, counter: target.counter })})`;
   };
 
+  // A web page outside the library, fetched once however often it is cited (webCheck).
+  const pages = new Map();
+  const pageOf = (url) => {
+    const key = addressKey(url);
+    if (!pages.has(key)) pages.set(key, Promise.resolve().then(() => fetchPage(url)).catch(() => null));
+    return pages.get(key);
+  };
+  const webCheck = async (label, href, target, found, cut) => {
+    if (target.note) return cut('malformed'); // a note on a highlight is on a library item
+    const read = !!(opened && opened.has(openedKey(found.url)));
+    if (!target.find && !read) {
+      const page = await pageOf(found.url);
+      if (!page || GONE.has(page.status)) return cut('unreachable');
+    } else if (target.find) {
+      const page = await pageOf(found.url);
+      if (!page || GONE.has(page.status)) return cut('unreachable');
+      if (!page.text || !page.text.trim()) return cut('no-text');
+      if (!matchPassage(page.text, target.find, { markdown: true }).length) return cut('not-found');
+    }
+    kept.push({ label, address: found.url, source: found.name, find: target.find, cite: target.cite, counter: !!target.counter, relabeled: false, web: true });
+    return /[()\s]/.test(href) ? `[${label}](${citeHref({ address: target.address, find: target.find, to: target.to, cite: target.cite, counter: target.counter })})` : `[${label}](${href})`;
+  };
+
   const check = async (label, href) => {
     const target = splitTarget(href);
     const cut = (reason) => { dropped.push({ label, address: target.address || href, reason }); return null; };
     if (!target.cite) return cut('malformed');
     const found = resolveSource(target.address, { library, projectDir: dir, workspaces: spaces, dataRoot });
     if (found.reason) return cut(found.reason);
+    if (found.kind === 'web') return webCheck(label, href, target, found, cut);
     if (!target.find && !target.note) return whole(label, target, found, cut);
     const source = found.file ? await read(found.file) : found.row ? await rowText(found.row) : null;
     const workspaceDoc = found.kind === 'workspace';
@@ -347,13 +422,29 @@ async function checkCitations(body, { library = [], dataRoot = null, projectId =
     const target = splitTarget(href);
     if (!target.find) return whole;
     const found = resolveSource(target.address, { library, projectDir: dir, workspaces: spaces, dataRoot });
-    if (found.reason) return whole;
+    if (found.reason || found.kind === 'web') return whole; // a passage of a page outside the library stays a link
     const who = String(label).split(' · ')[0].trim();
     const kind = /^you$/i.test(who) ? 'you' : String(label).includes(' · ') && who.length <= 24 ? 'other'
       : found.kind === 'workspace' || /\.(?:md|markdown|txt)$/i.test(found.file || '') ? 'you' : 'source';
     return `[${label}](${href}&cite=${kind})`;
     });
   };
+
+  // (the pages outside the library it cites are fetched side by side, not one after another as the answer is walked)
+  const prose = []; // (a fenced block is not read, as below)
+  let fenced = null;
+  for (const one of text.split('\n')) {
+    if (fenced) { if (new RegExp(`^ {0,3}${fenced[0]}{${fenced.length},}\\s*$`).test(one)) fenced = null; continue; }
+    const open = one.match(FENCE_RE);
+    if (open) { fenced = open[1]; continue; }
+    prose.push(one);
+  }
+  for (const m of citeLinks(prose.join('\n').replace(/`[^`\n]*`/g, (code) => '\u0000'.repeat(code.length)))) {
+    const target = splitTarget(m[2]);
+    if (!target.cite || !/^https?:\/\//i.test(target.address)) continue;
+    const found = resolveSource(target.address, { library, projectDir: dir, workspaces: spaces, dataRoot });
+    if (found.kind === 'web' && (target.find || !(opened && opened.has(openedKey(found.url))))) pageOf(found.url);
+  }
 
   const out = [];
   let fence = null;
@@ -495,4 +586,4 @@ function linkNames(body, { library = [], workspaces = null, projectDir = null, w
   return out.join('\n');
 }
 
-module.exports = { checkCitations, linkNames, resolveSource, notCitable, defaultReadText, speakerAt, tidyAround, inkNotes };
+module.exports = { checkCitations, linkNames, resolveSource, notCitable, defaultReadText, defaultFetchPage, publicAddress, speakerAt, tidyAround, inkNotes };

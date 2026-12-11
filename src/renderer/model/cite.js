@@ -124,8 +124,20 @@ export function citationHtml(c, opts, fallback) {
 }
 
 /**
+ * A source's name in an answer's Sources: citationSource's, but for a web page the library does not hold (2026-12-11, Chat
+ * cites those too, main/bart/cite.cjs), which the citation's label names as well as its site: "Evergreen notes ·
+ * notes.andymatuschak.org". Its circle's card keeps citationSource's.
+ */
+function sourceName(c, name) {
+  const site = citationSource(c, name);
+  const web = /^https?:\/\//i.test(c.address) && !(typeof name === 'function' && name(c.address));
+  const label = String(c.label || '').trim();
+  return web && label && label.toLowerCase() !== site.toLowerCase() ? `${label} · ${site}` : site;
+}
+
+/**
  * An answer's sources, in the order it first cites each: [{ n, name, href, passages }]. `name`: what the source is
- * (citationSource: the library's name, the workspace's); `passages`: the numbers quoting it, each { n, href }; `n` and
+ * (citationSource: the library's name, the workspace's; sourceName for a web page outside the library); `passages`: the numbers quoting it, each { n, href }; `n` and
  * `href` its first one's, so the source opens at the passage first quoted from it. `opts.cites` and `opts.citeSource` as
  * citationHtml takes them.
  */
@@ -135,7 +147,7 @@ export function citationSources(text, opts = {}) {
     const c = citationOf(m[0]);
     if (!c) continue;
     const n = cites.get(citationPassage(c)) || cites.size + 1;
-    if (!seen.has(c.key)) seen.set(c.key, { n, name: citationSource(c, opts && opts.citeSource), href: c.href, passages: [] });
+    if (!seen.has(c.key)) seen.set(c.key, { n, name: sourceName(c, opts && opts.citeSource), href: c.href, passages: [] });
     const source = seen.get(c.key);
     if (!source.passages.some((p) => p.n === n)) source.passages.push({ n, href: c.href, label: c.label, find: c.find, note: c.note || '', cite: c.cite, counter: c.counter });
   }

@@ -99,7 +99,10 @@ let ctx, project, workspace, other, elsewhere, files, library;
 // The day a source made in this run was written (a workspace started, a note added): today, as the labels spell it.
 const TODAY = new Date().toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
 const link = (label, address, find, cite, extra = {}) => `[${label}](${citeHref({ address, find, cite, ...extra })})`;
-const check = (body, options = {}) => checkCitations(body, { library, dataRoot: ctx.dataRoot, projectId: project.id, workspaceId: workspace.id, ...options });
+// (no test reaches the network: a page outside the library is fetched by the stand-in a test gives, else by this one,
+// which says what it was asked for and that nothing answered)
+const fetched = [];
+const check = (body, options = {}) => checkCitations(body, { library, dataRoot: ctx.dataRoot, projectId: project.id, workspaceId: workspace.id, fetchPage: (url) => { fetched.push(url); return null; }, ...options });
 
 test.before(async () => {
   ctx = { homeDir, root: layout.root, dataRoot: layout.root, libraryDb: await db.openLibraryDb(layout.root) };
@@ -345,6 +348,76 @@ test('checkCitations: a whole source is kept only when it was read while answeri
   const here = path.join(projects.findWorkspace(ctx, project.id, other.id).workspace.dir, 'workspace.md');
   const space = await check(`X ${link('You', here, '', 'you')}.`, { opened: new Set([openedKey(here)]) });
   assert.deepEqual(space.dropped.map((d) => d.reason), ['malformed'], 'a workspace is cited by its passages');
+});
+
+test('checkCitations: a web page outside the library is cited by its address, checked against the page as it is now', async () => {
+  // 2026-12-11 (Hudson, Nov 30 and today: "Bart should be able to cite sources outside the library, to be clear")
+  const { openedKey } = require('../src/main/bart/source-text.cjs');
+  const asked = [];
+  const web = {
+    'https://notes.andymatuschak.org/Evergreen_notes': { status: 200, text: 'Evergreen notes are written and organized to evolve, contribute, and accumulate over time, across projects.' },
+    'https://example.com/paper.pdf': { status: 200, text: '' },
+    'https://blocked.example.com/page': { status: 403, text: '' },
+    'https://example.com/made-up': { status: 404, text: '' },
+    'https://example.com/gone': { status: 410, text: '' },
+  };
+  const fetchPage = async (url) => { asked.push(url); return web[url] || null; };
+  const body = [
+    `Quoted ${link('Evergreen notes', 'https://notes.andymatuschak.org/Evergreen_notes', 'organized to evolve, contribute, and accumulate over time', 'source')}.`,
+    `Whole ${link('Evergreen notes', 'https://notes.andymatuschak.org/Evergreen_notes', '', 'source')}.`,
+    `A pdf ${link('Paper', 'https://example.com/paper.pdf', '', 'source')}.`,
+    `Behind a bot check ${link('Blocked', 'https://blocked.example.com/page', '', 'other')}.`,
+    `Read while answering ${link('Read', 'https://read.example.org/a', '', 'source')}.`,
+    `Words not on it ${link('Evergreen notes', 'https://notes.andymatuschak.org/Evergreen_notes', 'words the page never says at all', 'source')}.`,
+    `A pdf quoted ${link('Paper', 'https://example.com/paper.pdf', 'words of a pdf page', 'source')}.`,
+    `Made up ${link('Nothing', 'https://example.com/made-up', '', 'source')}.`,
+    `Gone ${link('Gone', 'https://example.com/gone', 'some words that were here', 'source')}.`,
+    `Nobody there ${link('Nowhere', 'https://no-such-host.example/x', '', 'source')}.`,
+  ].join('\n');
+  const out = await check(body, { fetchPage, opened: new Set([openedKey('https://read.example.org/a')]) });
+  assert.deepEqual(out.kept.map((k) => [k.address, k.source, k.find === '', k.cite, k.label, k.web]), [
+    ['https://notes.andymatuschak.org/Evergreen_notes', 'notes.andymatuschak.org', false, 'source', 'Evergreen notes', true],
+    ['https://notes.andymatuschak.org/Evergreen_notes', 'notes.andymatuschak.org', true, 'source', 'Evergreen notes', true],
+    ['https://example.com/paper.pdf', 'example.com', true, 'source', 'Paper', true],
+    ['https://blocked.example.com/page', 'blocked.example.com', true, 'other', 'Blocked', true],
+    ['https://read.example.org/a', 'read.example.org', true, 'source', 'Read', true],
+  ]);
+  assert.deepEqual(out.dropped.map((d) => d.reason), ['not-found', 'no-text', 'unreachable', 'unreachable', 'unreachable']);
+  const lines = out.body.split('\n');
+  assert.equal(lines[0], body.split('\n')[0], 'a kept one is written as it came: its address, its words, whose they are');
+  assert.equal(lines[5], 'Words not on it.', 'one that does not check is taken out, its sentence kept');
+  assert.equal(new Set(asked).size, asked.length, 'each page fetched once, however often it is cited');
+  assert.ok(!asked.includes('https://read.example.org/a'), 'a page read while answering, cited whole, is not fetched again');
+});
+
+test('checkCitations: a web citation in a fenced block or inline code is not read, nor fetched', async () => {
+  const asked = [];
+  const fetchPage = async (url) => { asked.push(url); return { status: 200, text: 'x' }; };
+  const body = ['```md', `${link('A', 'https://example.net/in-a-fence', '', 'source')}`, '```', `In code \`${link('B', 'https://example.net/in-code', '', 'source')}\`.`].join('\n');
+  const out = await check(body, { fetchPage });
+  assert.equal(out.body, body);
+  assert.deepEqual([out.kept, out.dropped, asked], [[], [], []]);
+});
+
+test('checkCitations: an address on this machine or the local network is never fetched nor cited', async () => {
+  const asked = [];
+  const fetchPage = async (url) => { asked.push(url); return { status: 200, text: 'all the words anyone could quote' }; };
+  const body = ['http://localhost:3000/a', 'http://127.0.0.1/a', 'http://192.168.1.4/a', 'http://10.0.0.2/a', 'http://172.20.0.1/a', 'http://169.254.169.254/latest', 'http://intranet/a', 'http://printer.local/a', 'http://[::1]/a', 'https://user:pw@example.org/a']
+    .map((address, i) => `L${i} ${link('Here', address, 'all the words anyone could', 'source')}.`).join('\n');
+  const out = await check(body, { fetchPage });
+  assert.deepEqual(out.kept, []);
+  assert.ok(out.dropped.every((d) => d.reason === 'unresolved'), JSON.stringify(out.dropped));
+  assert.deepEqual(asked, []);
+});
+
+test('checkCitations: a library page by its address is the library\'s, never fetched; a plain link to a page outside it stays a link', async () => {
+  const asked = [];
+  const fetchPage = async (url) => { asked.push(url); return { status: 200, text: 'letting students wrestle with a problem' }; };
+  const body = `By its address ${link('Productive struggle', 'https://example.org/struggle', 'letting students wrestle with a problem', 'source')}. A [passage](https://arxiv.org/abs/1#find=We%20argue) stays.`;
+  const out = await check(body, { fetchPage });
+  assert.deepEqual(out.kept.map((k) => [k.address, k.web || false]), [['https://example.org/struggle', false]]);
+  assert.equal(out.body, body);
+  assert.deepEqual(asked, []);
 });
 
 test('checkCitations: a page in the library by its address alone is checked against the text kept for it', async () => {

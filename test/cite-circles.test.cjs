@@ -190,7 +190,7 @@ test('an answer\'s sources: one a source, by the numbers quoting it and what it 
   const { citationSources, citationSourcesHtml } = await citeModel();
   const names = { '/Users/me/Meetings/Standup.md': 'Standup' };
   const sources = citationSources(`A ${NOTE} b ${PAPER} c ${NOTE_AGAIN} d ${AGAINST} e ${NOTE}.`, { citeSource: (address) => names[address] || null });
-  assert.deepEqual(sources.map((s) => [s.name, s.passages.map((p) => p.n)]), [['My note.md', [1, 3]], ['example.org', [2]], ['Standup', [4]]], 'in the order first cited, the same source once');
+  assert.deepEqual(sources.map((s) => [s.name, s.passages.map((p) => p.n)]), [['My note.md', [1, 3]], ['Smith 2024 · example.org', [2]], ['Standup', [4]]], 'in the order first cited, the same source once; a page the library does not hold by its label and its site');
   assert.match(sources[0].href, /find=reading%20is%20slow/, 'its first passage');
   assert.match(sources[0].passages[1].href, /find=figures%20first/, 'each number its own');
   const html = citationSourcesHtml(sources);
@@ -251,4 +251,30 @@ test('a note on a highlight (2026-10-23): its own number, a card with the note\'
   const card = citationCard(el);
   assert.deepEqual([card.quote, card.lead, card.where, card.when], ['the wait is what matters', 'Your note', 'TutorTrace', 'Sep 14']);
   assert.match(citationCardHtml(card), /Your note · <span[^>]*>TutorTrace<\/span> · Sep 14/);
+});
+
+test('a web page outside the library (2026-12-11): its circle and its Sources row carry its address, named by its label and site, and open it on the Stage at that address', async () => {
+  const { citationSources, citationSourcesHtml, citationOf, citationHtml } = await citeModel();
+  const { linkPlan } = await import(pathToFileURL(path.join(__dirname, '../src/renderer/model/stage.js')).href);
+  const WEB = '[Evergreen notes](https://notes.andymatuschak.org/Evergreen_notes#cite=source)';
+  const QUOTED = '[Evergreen notes](https://notes.andymatuschak.org/Evergreen_notes#find=organized%20to%20evolve&cite=source)';
+  const LIB = '[Productive struggle](https://example.org/struggle#find=letting%20students%20wrestle&cite=source)';
+  const library = [{ id: 'r1', name: 'Productive struggle', type: 'website', url: 'https://example.org/struggle' }];
+  const names = (address) => (/example\.org\/struggle/.test(address) ? 'Productive struggle' : null);
+  const sources = citationSources(`A ${WEB} b ${QUOTED} c ${LIB}.`, { citeSource: names });
+  assert.deepEqual(sources.map((s) => [s.name, s.passages.map((p) => p.n)]), [['Evergreen notes · notes.andymatuschak.org', [1, 2]], ['Productive struggle', [3]]], 'a library page keeps the library\'s name');
+  const html = citationSourcesHtml(sources);
+  assert.match(html, /<a href="https:\/\/notes\.andymatuschak\.org\/Evergreen_notes#cite=source" data-link="1" data-cite-name="1"[^>]*>Evergreen notes · notes\.andymatuschak\.org<\/a>/, 'the row\'s name is a link to the page');
+  const circle = citationHtml(citationOf(QUOTED), { citeSource: names });
+  assert.match(circle, /^<a href="https:\/\/notes\.andymatuschak\.org\/Evergreen_notes#find=organized%20to%20evolve&amp;cite=source" data-link="1" data-cite="source"/);
+  assert.match(circle, /data-source="notes\.andymatuschak\.org"/, 'its card says the site');
+  // where a click on either goes (Workspace.jsx openLink → Stage openInput → linkPlan): the page, by its address, in a tab of its own
+  for (const href of [sources[0].href, sources[0].passages[1].href]) {
+    const plan = linkPlan(href, library);
+    assert.equal(plan.row, null);
+    assert.equal(plan.address, 'https://notes.andymatuschak.org/Evergreen_notes');
+    assert.match(plan.key, /^l:/);
+  }
+  assert.equal(linkPlan(sources[0].passages[1].href, library).find, 'organized to evolve', 'a quoted passage is found there');
+  assert.equal(linkPlan(sources[1].href, library).row.id, 'r1', 'a library page\'s citation opens its row, as before');
 });
