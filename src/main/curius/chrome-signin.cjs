@@ -51,9 +51,10 @@ function ranked(list) {
  * the Keychain password named `name` (keychainRunner, or the app's remembered one). `browser` one of import-cookies's
  * CHROMIUM ids, Chrome unless said. → { name, tokens() }: tokens() → [{ token, hostOnly, stamp, profile, expires, secure,
  * httpOnly, sameSite }], best first; [] when Chrome or its Curius sign-in is not there. A Keychain refusal is thrown as
- * keychainRunner throws it (`denied`, `notFound`).
+ * keychainRunner throws it (`denied`, `notFound`). `cookie` another site's sign-in in place of Curius's (2026-12-18,
+ * ../patreon/patreon.cjs: { hosts: ['www.patreon.com', '.patreon.com'], name: 'session_id' }).
  */
-function createChromeSignIn({ supportDir, keychain, tmpBase = os.tmpdir(), browser = 'chrome', now = () => Math.floor(Date.now() / 1000) }) {
+function createChromeSignIn({ supportDir, keychain, tmpBase = os.tmpdir(), browser = 'chrome', now = () => Math.floor(Date.now() / 1000), cookie = { hosts: [HOST, `.${HOST}`], name: NAME } }) {
   const which = CHROMIUM.find((b) => b.id === browser) || null;
   async function tokens() {
     if (!which || !supportDir) return [];
@@ -62,10 +63,10 @@ function createChromeSignIn({ supportDir, keychain, tmpBase = os.tmpdir(), brows
     for (const profile of chromiumProfiles(path.join(supportDir, which.dir))) {
       let read;
       try { read = withCopy(profile.cookieFile, tmpBase, readChromiumDb); } catch { continue; }
-      const rows = read.rows.filter((row) => row.name === NAME && (row.host === HOST || row.host === `.${HOST}`) && chromiumKept(row, at));
+      const rows = read.rows.filter((row) => row.name === cookie.name && cookie.hosts.includes(row.host) && chromiumKept(row, at));
       if (rows.length) found.push({ profile, version: read.version, rows });
     }
-    if (!found.length) return []; // no Curius sign-in in Chrome: the Keychain is not asked
+    if (!found.length) return []; // no such sign-in in Chrome: the Keychain is not asked
     const key = deriveKey(await keychain(which.keychain));
     const out = [];
     for (const { profile, version, rows } of found) {

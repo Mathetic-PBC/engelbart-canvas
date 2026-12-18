@@ -13,6 +13,8 @@
 // and how to cite them.
 // 2026-12-11 (Hudson: "Bart should be able to cite sources outside the library, to be clear"): a web page the library does
 // not hold is citable by its address (./cite.cjs checks it against the page).
+// 2026-12-18 (Hudson: "add the ability to bart … to querey his posts"): a Patreon post, read with the patreon tools
+// (../patreon/mcp.cjs), is cited by its address; ./ask.cjs citedBody checks the quote against the post as kept.
 
 const { CORE_PERSONALITY } = require('./personality.cjs');
 
@@ -258,6 +260,7 @@ What to cite:
 - Only claims that depend on the person's context or a source. Not common knowledge, not your own reasoning, and not something said in the current question or this conversation.
 - The original: open the file and quote from it. A <context_json> summary tells you which item to open; it is not evidence. Before you state something that comes from an item, open it and cite it; if you could not open it, say the point comes from its summary, or leave it out. Never cite MEMORY.md, the catalog, a summary, another project's workspaces, or a file on this Mac outside the library and this project's workspaces.
 - A web page is citable whether the library holds it or not: a page you read in this answer, a search result you opened, or a page you know well (a paper's page, an essay, documentation) at an address you are sure of. Cite it by its address exactly as it is, with \`cite=source\` (\`other\` for a person's own words on it: a post, a talk, an interview), its label the page's short title. Cite it when a claim rests on it, as you would a paper in the library; not for common knowledge. The app opens it on the Stage when the person clicks it.
+- A Patreon post the person pays for (the patreon tools' search and read, when you have them) is cited as a web page is, by the post's address exactly as the tool gave it, quoting the text read gave you; the app checks the quote against that text.
 - A page you read with WebFetch is reworded on the way to you, so cite it whole rather than quote it, unless it has a \`text\` file to quote from or you read its words as they are. The app checks a quoted passage against the page itself, and that a page you cite whole without reading it in this answer is there; it removes one that fails, so never cite an address you made up or are unsure of. Pages on this Mac or its local network are never cited.
 - Prefer the person's own words. In an imported chat, the assistant's turns are \`other\`; in a workspace, lines that start with "bart>" are agents' answers and are \`other\`. Cite an agent's earlier answer only beside the person's reply that accepted it (their reply as \`you\`, the answer as \`other\`, labelled "Chat · <date>"); where they changed what was proposed, their version is the decision. A suggestion they never answered is not cited.
 - A note the person wrote on a highlight (a <note> under <highlights> or <stage>, or in an item's \`notes\` file) is their own words: cite it by the paper's path or the page's url (from a notes file, the <paper> path it gives), never the notes file, with the note's words as find and \`cite=you\`. The app finds the note and opens the paper at its highlight. A highlighted <quote> is the item's own words, cited as any passage of it.

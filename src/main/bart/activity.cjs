@@ -46,6 +46,15 @@ function paperTool(tool, input) {
   return 'Looking papers up';
 }
 
+// The Patreon posts the person pays for (2026-12-18; ../patreon/mcp.cjs).
+function patreonTool(tool, input) {
+  const given = input && typeof input === 'object' ? input : {};
+  if (tool === 'search') return `Searching Patreon posts${quoted(given.query)}`;
+  if (tool === 'read') return /^https?:|^\d+$/.test(String(given.post || '')) ? 'Reading a Patreon post' : `Reading the Patreon post${quoted(given.post).replace(/^ for/, '')}`;
+  if (tool === 'list') return 'Listing Patreon posts';
+  return 'Looking at Patreon posts';
+}
+
 // A Build's tools for putting things in the library (2026-10-07; ../build/engelbart-tools.cjs).
 function engelbartTool(tool, input, short) {
   const given = input && typeof input === 'object' ? input : {};
@@ -61,6 +70,8 @@ function claudeTool(name, input, short) {
   if (paper) return paperTool(paper[1], given);
   const own = String(name || '').match(/^mcp__engelbart__(\w+)$/);
   if (own) return engelbartTool(own[1], given, short);
+  const patreon = String(name || '').match(/^mcp__patreon__(\w+)$/);
+  if (patreon) return patreonTool(patreon[1], given);
   if (name === 'Agent' || name === 'Task') return `Handing${quoted(given.description).replace(/^ for/, '')} to a subagent`;
   if (name === 'Read') return `Reading ${short(given.file_path)}`;
   if (name === 'Grep') return `Searching code${quoted(given.pattern)}`;
@@ -163,7 +174,7 @@ function codexUpdate(event, short) {
     if (!started) return null;
     let args = item.arguments;
     if (typeof args === 'string') { try { args = JSON.parse(args); } catch { args = {}; } }
-    return { activity: item.server === 'papers' ? paperTool(item.tool, args) : item.server === 'engelbart' ? engelbartTool(item.tool, args, short) : `Using ${clip(item.tool, 24)}`, log: true };
+    return { activity: item.server === 'papers' ? paperTool(item.tool, args) : item.server === 'engelbart' ? engelbartTool(item.tool, args, short) : item.server === 'patreon' ? patreonTool(item.tool, args) : `Using ${clip(item.tool, 24)}`, log: true };
   }
   // A Build's patch (2026-09-25): the first file it touches names it.
   if (item.type === 'file_change' && !started) { const first = Array.isArray(item.changes) && item.changes[0]; return { activity: `Editing ${first ? short(first.path) : 'files'}`, log: true }; }

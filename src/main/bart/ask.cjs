@@ -99,7 +99,7 @@ const { replyLines, answerText } = require('./reply.cjs');
 const { HANDOFF_SURE, NAMES, readHandoff, handoffRules, handedBlock, keepMessage, askWithHandoffs } = require('./handoff.cjs');
 // Chat setting a reminder with a REMIND line (./remind.cjs, 2026-12-11): told in its instructions, taken out in climb.
 const { reminderRules, takeReminders, fakeReminderLine } = require('./remind.cjs');
-const { checkCitations } = require('./cite.cjs');
+const { checkCitations, defaultFetchPage } = require('./cite.cjs');
 const { openedBy, keepPageTexts, inkFiles, readInkOf, MAX_TEXT_CHARS } = require('./source-text.cjs');
 const { toolCallsOf } = require('./runlog.cjs');
 const { citeHref } = require('../../shared/passage-link.cjs');
@@ -108,6 +108,7 @@ const { pathLabeller, claudeReader, codexUpdate, eventReader, createFeed } = req
 const { TOOL_OF } = require('../tools/requirements.cjs');
 const { readGettingStarted } = require('../store/getting-started.cjs');
 const { createRouter, createFakeRouter, markCorrected } = require('./route.cjs');
+const { anyKept: patreonKept, postTextAt } = require('../patreon/posts.cjs');
 
 // No time limit on a run (2026-12-05, Hudson: "never implement these arbitrary limits ... I don't want it to time out"):
 // a run goes until it ends or Stop is pressed. The limits it had (15 minutes a step, 10 an @create step, 30 and 45 a
@@ -128,6 +129,9 @@ const CREATE_TOOLS = `${CLAUDE_TOOLS},Write,Edit`;
 // @discover's paper tools, as Claude Code names an MCP server's tools; the server, run by Engelbart's own executable as Node.
 const PAPER_TOOLS = 'mcp__papers__*';
 const PAPERS_SERVER = path.join(__dirname, 'papers-mcp.cjs');
+// The Patreon posts the person pays for (2026-12-18, ../patreon/mcp.cjs): every agent's, once some creator's are kept.
+const PATREON_TOOLS = 'mcp__patreon__*';
+const PATREON_SERVER = path.join(__dirname, '..', 'patreon', 'mcp.cjs');
 const AGENTS = ['bart', 'brainstorm', 'discover', 'create'];
 // `welcome`: the Welcome walkthrough's @brainstorm (2026-10-14: a prompt of its own, so the walkthrough's cards are not an
 // ordinary Brainstorm's), a file of its own replacing it too. It is no agent: its runs are @brainstorm's.
@@ -523,8 +527,12 @@ function withoutCopiedFoot(text) {
 /** Whether a reply's citations are checked: Chat's own answers, a highlight's included; not a Build's, Brainstorm's, Discover's or Create's. */
 const citesChecked = (agent, routed) => agent === 'bart' && !(routed && routed.build);
 
-async function citedBody(ctx, { agent, routed, body, projectId, workspaceId, prior, question, log, logId, context = null, events = [], spaces = null }) {
+async function citedBody(ctx, { agent, routed, body, projectId, workspaceId, prior, question, log, logId, context = null, events = [], spaces = null, patreonDir = null }) {
   if (!citesChecked(agent, routed)) return body;
+  // A Patreon post the person pays for (2026-12-18): its quote is checked against the post as kept here (../patreon), as
+  // its page fetched without a sign-in shows its title alone. Any other page is fetched as before.
+  const fetchPage = patreonDir ? async (url) => { const kept = postTextAt(patreonDir, url); return kept != null ? { status: 200, text: kept } : defaultFetchPage(url); } : undefined;
+  const fetching = fetchPage ? { fetchPage } : {};
   // `spaces`: every project's documents, for a question asked outside every project (./context.cjs buildLibraryContext).
   const thread = { dataRoot: ctx.dataRoot, projectId, workspaceId, currentThread: [...(prior || []), { question }], ...(spaces ? { workspaces: spaces } : {}) };
   let checked;
@@ -538,9 +546,9 @@ async function citedBody(ctx, { agent, routed, body, projectId, workspaceId, pri
     // A note on a highlight is citable (2026-10-23), on whichever copy of a paper added twice it was drawn
     let inks = null;
     const readInk = (row) => readInkOf(inks || (inks = inkFiles(ctx, library)), row);
-    checked = await checkCitations(body, { ...thread, library, opened, readRowText, readInk });
+    checked = await checkCitations(body, { ...thread, library, opened, readRowText, readInk, ...fetching });
   } catch {
-    checked = await checkCitations(body, { ...thread, library: [], readText: () => null });
+    checked = await checkCitations(body, { ...thread, library: [], readText: () => null, ...fetching });
   }
   if (checked.kept.length || checked.dropped.length) log((runs) => runs.amend(logId, { citations: { kept: checked.kept, dropped: checked.dropped } }));
   return checked.body;
@@ -719,11 +727,13 @@ const CREATE_CODEX = ['sandbox_mode="workspace-write"', 'sandbox_workspace_write
 // `brainstormThreads` and `brainstormCodexHome`: @brainstorm's sessions, apart from @bart's (two idle hours; its own
 // AGENTS.md, which a Codex home holds one of). `discoverThreads` and `discoverCodexHome` the same for @discover, whose home
 // also holds the config.toml that gives Codex the paper tools.
-// `papersServer`: the MCP server's script, run by `node` (Engelbart's own executable, as Node).
+// `papersServer`: the MCP server's script, run by `node` (Engelbart's own executable, as Node). `patreonDir`: where the
+// Patreon posts are kept (../patreon/posts.cjs); while any are, every agent is given their tools (`patreonServer`).
+// The paper tools stay @discover's search's alone.
 // `runLog` (./runlog.cjs, optional): the Agent map's record of each run; none keeps nothing. It is told, and never changes,
 // what each run is sent and does. `inspectPdf` and `onAdded(row)`: for what @create keeps in the library (a pdf read for
 // whether it is a paper; a row made, so the sidebar reads the library again).
-function createBart({ readModels, environment = process.env, runDirectory = path.join(os.tmpdir(), 'engelbart-bart-runs'), codexHome = path.join(os.tmpdir(), 'engelbart-codex-home-bart'), routerCodexHome = `${codexHome}-router`, brainstormCodexHome = `${codexHome}-brainstorm`, discoverCodexHome = `${codexHome}-discover`, createCodexHome = `${codexHome}-create`, makingCodexHome = `${codexHome}-making`, codexAuthFile, run = execFile, threads = createThreads(), brainstormThreads = createThreads({ idleMs: BRAINSTORM_IDLE_MS }), discoverThreads = createThreads({ idleMs: DISCOVER_IDLE_MS }), tools = null, onPicked = () => {}, node = process.execPath, papersServer = PAPERS_SERVER, runLog = null, inspectPdf = null, onAdded = () => {}, makeLine = null } = {}) {
+function createBart({ readModels, environment = process.env, runDirectory = path.join(os.tmpdir(), 'engelbart-bart-runs'), codexHome = path.join(os.tmpdir(), 'engelbart-codex-home-bart'), routerCodexHome = `${codexHome}-router`, brainstormCodexHome = `${codexHome}-brainstorm`, discoverCodexHome = `${codexHome}-discover`, createCodexHome = `${codexHome}-create`, makingCodexHome = `${codexHome}-making`, codexAuthFile, run = execFile, threads = createThreads(), brainstormThreads = createThreads({ idleMs: BRAINSTORM_IDLE_MS }), discoverThreads = createThreads({ idleMs: DISCOVER_IDLE_MS }), tools = null, onPicked = () => {}, node = process.execPath, papersServer = PAPERS_SERVER, patreonDir = null, patreonServer = PATREON_SERVER, runLog = null, inspectPdf = null, onAdded = () => {}, makeLine = null } = {}) {
   const log = logTo(runLog);
   // @create's line, what it is making (./making.cjs, 2026-10-15): asked of a quick model as the run starts.
   const making = makeLine || createMaking({ readModels, environment, runDirectory: path.join(runDirectory, 'making'), codexHome: makingCodexHome, codexAuthFile, run, tools });
@@ -760,6 +770,11 @@ function createBart({ readModels, environment = process.env, runDirectory = path
   // The paper tools' MCP server, as either CLI is told to start it.
   // An OpenAlex key in the environment (2026-10-15) goes with it: a larger daily allowance (./papers.cjs).
   const papers = { command: node, args: [papersServer], env: { ELECTRON_RUN_AS_NODE: '1', ...(environment.OPENALEX_API_KEY ? { OPENALEX_API_KEY: environment.OPENALEX_API_KEY } : {}) } };
+  // The Patreon tools' server, as either CLI is told to start it, for a run that starts while some posts are kept; it reads
+  // that folder alone and holds no sign-in.
+  const patreon = () => (patreonKept(patreonDir) ? { command: node, args: [patreonServer], env: { ELECTRON_RUN_AS_NODE: '1', ENGELBART_PATREON_DIR: patreonDir } } : null);
+  /** The MCP servers a run gets: the paper tools when `mcp` (@discover's search), the Patreon tools when posts are kept. */
+  const serversFor = (mcp) => { const posts = patreon(); return { ...(mcp ? { papers } : {}), ...(posts ? { patreon: posts } : {}) }; };
   const notFound = (failure) => failure && (failure.code === 127 || failure.code === 'ENOENT');
   const stopped = (signal) => signal && signal.aborted;
 
@@ -772,7 +787,9 @@ function createBart({ readModels, environment = process.env, runDirectory = path
   function claudeTurns({ system, cwd, dirs, closed = [], stem, signal, short, onUpdate, onRaw = null, resume, allowed = CLAUDE_TOOLS, rules = null, mcp = false, logId = null }) {
     const promptFile = `${stem}.system.md`, mcpFile = `${stem}.mcp.json`;
     fs.writeFileSync(promptFile, system, { mode: 0o600 });
-    if (mcp) fs.writeFileSync(mcpFile, JSON.stringify({ mcpServers: { papers } }), { mode: 0o600 });
+    const servers = serversFor(mcp), served = Object.keys(servers).length > 0;
+    if (served) fs.writeFileSync(mcpFile, JSON.stringify({ mcpServers: servers }), { mode: 0o600 });
+    const mcpTools = [servers.papers && PAPER_TOOLS, servers.patreon && PATREON_TOOLS].filter(Boolean).join(',');
     const id = resume || randomUUID();
     const grants = dirs.map((_, n) => `--add-dir "$ENGELBART_BART_DIR${n}"`).join(' ');
     const refused = closed.map((_, n) => ` --disallowedTools "$ENGELBART_BART_CLOSED${n}"`).join('');
@@ -780,12 +797,12 @@ function createBart({ readModels, environment = process.env, runDirectory = path
       done: () => { for (const file of [promptFile, mcpFile]) { try { fs.unlinkSync(file); } catch { /* already gone */ } } },
       turn: async ({ level, message, session }) => {
         fs.writeFileSync(`${stem}.input.txt`, message, { mode: 0o600 });
-        // --tools names the built-in tools; the paper tools are allowed by their server's prefix.
-        const servers = mcp ? ' --mcp-config "$ENGELBART_BART_MCP"' : '', granted = mcp ? `${allowed},${PAPER_TOOLS}` : allowed;
+        // --tools names the built-in tools; the paper and Patreon tools are allowed by their server's prefix.
+        const config = served ? ' --mcp-config "$ENGELBART_BART_MCP"' : '', granted = mcpTools ? `${allowed},${mcpTools}` : allowed;
         const permitted = rules ? '--allowedTools "$ENGELBART_BART_RULES" --permission-mode dontAsk' : `--allowedTools "${granted}"`;
-        const command = `exec ${program('claude')} -p --output-format stream-json --verbose --include-partial-messages ${session ? '--resume' : '--session-id'} "$ENGELBART_BART_SESSION" --restricted --setting-sources "" --strict-mcp-config${servers} --tools "${allowed}" ${permitted} ${grants}${refused} --model "$ENGELBART_BART_MODEL" --effort ${level.effort} --system-prompt-file "$ENGELBART_BART_PROMPT" < "$ENGELBART_BART_INPUT"`;
+        const command = `exec ${program('claude')} -p --output-format stream-json --verbose --include-partial-messages ${session ? '--resume' : '--session-id'} "$ENGELBART_BART_SESSION" --restricted --setting-sources "" --strict-mcp-config${config} --tools "${allowed}" ${permitted} ${grants}${refused} --model "$ENGELBART_BART_MODEL" --effort ${level.effort} --system-prompt-file "$ENGELBART_BART_PROMPT" < "$ENGELBART_BART_INPUT"`;
         const read = claudeReader(short); // a Write named and counted as it comes (2026-10-15)
-        const env = childEnvironment({ ...programEnv('claude'), ENGELBART_BART_SESSION: id, ENGELBART_BART_MODEL: level.model, ENGELBART_BART_PROMPT: promptFile, ENGELBART_BART_INPUT: `${stem}.input.txt`, ...(rules ? { ENGELBART_BART_RULES: rules } : {}), ...(mcp ? { ENGELBART_BART_MCP: mcpFile } : {}), ...Object.fromEntries(dirs.map((dir, n) => [`ENGELBART_BART_DIR${n}`, dir])), ...Object.fromEntries(closed.map((dir, n) => [`ENGELBART_BART_CLOSED${n}`, closedRule(dir)])) });
+        const env = childEnvironment({ ...programEnv('claude'), ENGELBART_BART_SESSION: id, ENGELBART_BART_MODEL: level.model, ENGELBART_BART_PROMPT: promptFile, ENGELBART_BART_INPUT: `${stem}.input.txt`, ...(rules ? { ENGELBART_BART_RULES: mcpTools ? `${rules},${mcpTools}` : rules } : {}), ...(served ? { ENGELBART_BART_MCP: mcpFile } : {}), ...Object.fromEntries(dirs.map((dir, n) => [`ENGELBART_BART_DIR${n}`, dir])), ...Object.fromEntries(closed.map((dir, n) => [`ENGELBART_BART_CLOSED${n}`, closedRule(dir)])) });
         const { stdout, failure } = await execute(command, cwd, env, signal, (event) => { log((runs) => runs.event(logId, event)); if (onRaw) onRaw(event); onUpdate(read(event)); });
         if (stopped(signal)) throw new BartError('stopped', 'Stopped.');
         const result = lastResultLine(stdout);
@@ -796,12 +813,13 @@ function createBart({ readModels, environment = process.env, runDirectory = path
     };
   }
 
-  // `mcp`: the paper tools too (@discover), from the private home's config.toml, which holds nothing else.
+  // `mcp`: the paper tools too (@discover), from the private home's config.toml, which holds nothing else but the Patreon
+  // tools when posts are kept.
   // `write`: @create's sandbox (CREATE_CODEX) in place of the read-only one, rooted at `cwd`.
   function codexTurns({ system, cwd, stem, signal, short, onUpdate, onRaw = null, home = codexHome, web = true, mcp = false, write = false, logId = null }) {
     const source = codexAuthFile || path.join(environment.CODEX_HOME || path.join(os.homedir(), '.codex'), 'auth.json');
     if (!prepareCodexHome({ codexHome: home, source, instructions: system })) throw new BartError('unavailable', 'Codex is not signed in with a ChatGPT account (run `codex login`). An API key is never used.');
-    writeCodexConfig(home, mcp ? { papers } : {});
+    writeCodexConfig(home, serversFor(mcp));
     const outFile = `${stem}.out.txt`;
     return {
       done: () => { try { fs.unlinkSync(outFile); } catch { /* none */ } },
@@ -968,7 +986,7 @@ function createBart({ readModels, environment = process.env, runDirectory = path
         // The Welcome walkthrough's cards always read the same (welcomeReply).
         const named = taken(agent, plan, out.text);
         // With nothing kept (a Build's request, refused), the line on what it was making is not said.
-        const body = made ? createdBody(createdSentence(made.files.length ? createdLine((await line) || requestSentence(question)) : '', out.text, question), made, logId) : plan.welcome ? cardBody(welcomeReply(out.text, plan.stage)).body : await citedBody(ctx, { agent, routed, body: replyBody(agent, named.text), projectId, workspaceId, prior, question: text, log, logId, context, events, spaces: context.spaces });
+        const body = made ? createdBody(createdSentence(made.files.length ? createdLine((await line) || requestSentence(question)) : '', out.text, question), made, logId) : plan.welcome ? cardBody(welcomeReply(out.text, plan.stage)).body : await citedBody(ctx, { agent, routed, body: replyBody(agent, named.text), projectId, workspaceId, prior, question: text, log, logId, context, events, spaces: context.spaces, patreonDir });
         // Kept under what the document will say once this answer is in it: the next follow-up is found by that.
         if (out.session && store) store.keep(threadKey(projectId, ref, [...prior, cleanTurn({ question: text, answer: answerText(body) })]), { provider, session: out.session, projectId, workspaceId });
         return { lines: replyLines(body, meta, { model: !QUIET.has(agent), agent }), meta, ...handedBack(named), ...(handed ? { ranAs: logId } : {}) };
@@ -1281,4 +1299,4 @@ function fakePass(question, agent, sent) {
   return to === agent ? '' : `HANDOFF: ${m[2].toLowerCase()} ${m[1] ? '0.5' : '0.97'} the line asks for what ${m[2]} does`;
 }
 
-module.exports = { citesChecked, takeTopic, takeResearch, withoutResearch, steersShown, steerMessage, isSearch, createBart, createFakeBart, createThreads, logTo, runRecord, routedOf, CLAUDE_TOOLS, BRAINSTORM_TOOLS, CREATE_TOOLS, CREATE_CODEX, createRules, closedRule, PAPER_TOOLS, PROMPTS, threadKey, cleanTurns, turnPlan, firstMessage, welcomeReply, climb, levelBlock, loadSystemPrompt, replyBody, writeCodexConfig, BartError, ESCALATE_RE, THREAD_IDLE_MS, BRAINSTORM_IDLE_MS, DISCOVER_IDLE_MS, MODE_LIMITS, AGENTS, WELCOME_CARDS };
+module.exports = { citesChecked, takeTopic, takeResearch, withoutResearch, steersShown, steerMessage, isSearch, createBart, createFakeBart, createThreads, logTo, runRecord, routedOf, CLAUDE_TOOLS, BRAINSTORM_TOOLS, CREATE_TOOLS, CREATE_CODEX, createRules, closedRule, PAPER_TOOLS, PATREON_TOOLS, PATREON_SERVER, PROMPTS, threadKey, cleanTurns, turnPlan, firstMessage, welcomeReply, climb, levelBlock, loadSystemPrompt, replyBody, writeCodexConfig, BartError, ESCALATE_RE, THREAD_IDLE_MS, BRAINSTORM_IDLE_MS, DISCOVER_IDLE_MS, MODE_LIMITS, AGENTS, WELCOME_CARDS };

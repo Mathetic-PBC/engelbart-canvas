@@ -152,6 +152,18 @@ let adblock = null;
 // at most, never by a headless run.
 const { createAdultBlock } = require('./browser/adult.cjs');
 let adultBlock = null;
+// The Patreon posts the person pays for (2026-12-18, patreon/): fetched with the Stage's Patreon sign-in (Chrome's when
+// the Stage's opens fewer), kept in <userData>/patreon, and given to every agent as MCP tools while any are kept.
+// Fetched a minute after launch and every three hours; never by a headless run unless ENGELBART_PATREON=on, nor with
+// ENGELBART_PATREON=off.
+const { createPatreon } = require('./patreon/patreon.cjs');
+const { anyKept: patreonKept } = require('./patreon/posts.cjs');
+const PATREON_SERVER = path.join(__dirname, 'patreon', 'mcp.cjs');
+const PATREON_EVERY_MS = 3 * 60 * 60 * 1000;
+const patreonDir = () => process.env.ENGELBART_PATREON_DIR || path.join(app.getPath('userData'), 'patreon');
+/** The Patreon tools' server as Claude Code or Codex starts it, with Engelbart's own executable as Node, or null when no posts are kept. */
+const patreonServer = () => (patreonKept(patreonDir()) ? { command: process.execPath, args: [PATREON_SERVER], env: { ELECTRON_RUN_AS_NODE: '1', ENGELBART_PATREON_DIR: patreonDir() } } : null);
+const patreonOn = () => process.env.ENGELBART_PATREON !== 'off' && (process.env.ENGELBART_HEADLESS !== '1' || process.env.ENGELBART_PATREON === 'on');
 function stageAdultBlock() {
   if (!adultBlock) {
     adultBlock = createAdultBlock({
@@ -917,7 +929,7 @@ if (!hasSingleInstanceLock) {
     runLog = developer ? createRunLog({ file: path.join(app.getPath('userData'), 'agent-runs.jsonl'), onChange: (record) => agentMap.send('engelbart:agent-run', record) }) : null;
     bart = process.env.ENGELBART_BART_FAKE === '1'
       ? createFakeBart({ ...(Number(process.env.ENGELBART_BART_FAKE_MS) ? { delayMs: Number(process.env.ENGELBART_BART_FAKE_MS) } : {}), readModels: bartModels, onPicked: bartPicked, threads: bartThreads(), brainstormThreads: brainstormThreads(), discoverThreads: discoverThreads(), runLog, inspectPdf, onAdded: libraryChanged })
-      : createBart({ runLog, readModels: bartModels, onPicked: bartPicked, runDirectory: path.join(app.getPath('userData'), 'bart-runs'), codexHome: path.join(app.getPath('userData'), 'codex-home-bart'), brainstormCodexHome: path.join(app.getPath('userData'), 'codex-home-brainstorm'), discoverCodexHome: path.join(app.getPath('userData'), 'codex-home-discover'), createCodexHome: path.join(app.getPath('userData'), 'codex-home-create'), threads: bartThreads(), brainstormThreads: brainstormThreads(), discoverThreads: discoverThreads(), tools, inspectPdf, onAdded: libraryChanged });
+      : createBart({ runLog, readModels: bartModels, onPicked: bartPicked, runDirectory: path.join(app.getPath('userData'), 'bart-runs'), codexHome: path.join(app.getPath('userData'), 'codex-home-bart'), brainstormCodexHome: path.join(app.getPath('userData'), 'codex-home-brainstorm'), discoverCodexHome: path.join(app.getPath('userData'), 'codex-home-discover'), createCodexHome: path.join(app.getPath('userData'), 'codex-home-create'), threads: bartThreads(), brainstormThreads: brainstormThreads(), discoverThreads: discoverThreads(), tools, inspectPdf, onAdded: libraryChanged, patreonDir: patreonDir() });
     // A new thread's title (2026-10-12, bart/name-chat.cjs): the lowest model of the provider its question runs on, low effort.
     nameChat = process.env.ENGELBART_BART_FAKE === '1'
       ? createFakeNameChat({ readModels: bartModels })
@@ -953,7 +965,7 @@ if (!hasSingleInstanceLock) {
       git: createGit({ gitPath: () => { const record = gitRecord(); return record.status === 'ready' && record.path ? record.path : 'git'; } }),
       runner: process.env.ENGELBART_BUILD_FAKE === '1'
         ? createFakeBuildRunner({ delayMs: Number(process.env.ENGELBART_BUILD_FAKE_MS) || 900 }) // _MS: how long a fake turn takes
-        : createBuildRunner({ runDirectory: path.join(app.getPath('userData'), 'build-runs'), tools }), // Codex in the person's own CODEX_HOME (2026-10-07)
+        : createBuildRunner({ runDirectory: path.join(app.getPath('userData'), 'build-runs'), tools, patreon: patreonServer }), // Codex in the person's own CODEX_HOME (2026-10-07)
       readModels: () => readModels('build'),
       // Every window hears a Build's changes, and a quick task's reach the post-it it came from in every window showing
       // its project (post-its/views.cjs); what its run step opens goes to the window that asked (routeRun).
@@ -1618,6 +1630,35 @@ if (!hasSingleInstanceLock) {
     }
     // what Curius was not sent before (a call that failed, a launch without the network) goes a while after launch
     setTimeout(() => { if (curius) void curius.sweep().catch(() => {}); }, 20000).unref();
+    // Patreon (2026-12-18, patreon/patreon.cjs): the Stage's sign-in first; Chrome's, read as Curius's is (the Keychain
+    // key asked once while Engelbart runs, keychainKeys), when the Stage's opens fewer posts, and then kept as the Stage's.
+    if (patreonOn()) {
+      const patreonChrome = process.platform === 'darwin' ? createChromeSignIn({
+        supportDir: path.join(homeDir, 'Library', 'Application Support'),
+        keychain: (name) => {
+          if (!keychainKeys.has(name)) keychainKeys.set(name, keychainRunner(name, undefined, { timeoutMs: 10 * 60_000 }).catch((error) => { keychainKeys.delete(name); throw error; }));
+          return keychainKeys.get(name);
+        },
+        cookie: { hosts: ['www.patreon.com', '.patreon.com'], name: 'session_id' },
+      }) : null;
+      const patreon = createPatreon({
+        dir: patreonDir(),
+        fetch: (url, init) => electronSession.fromPartition(BROWSER_PARTITION).fetch(url, init),
+        ...(patreonChrome ? {
+          fromBrowser: () => patreonChrome.tokens(),
+          // written for www.patreon.com itself (host-only), as Chrome keeps it, so a Patreon tab on the Stage is signed in too
+          keep: async (entry) => {
+            const jar = electronSession.fromPartition(BROWSER_PARTITION).cookies;
+            await jar.set({ url: 'https://www.patreon.com', name: 'session_id', value: entry.token, path: '/', secure: true, httpOnly: entry.httpOnly !== false, sameSite: entry.sameSite && entry.sameSite !== 'unspecified' ? entry.sameSite : 'lax', ...(entry.expires > 0 ? { expirationDate: entry.expires } : {}) });
+            try { await jar.flushStore(); } catch { /* written; kept on disk at the next flush */ }
+          },
+        } : {}),
+        log: (line) => console.log(`[engelbart] ${line}`),
+      });
+      const fetchPatreon = () => { void patreon.sync().catch((error) => console.warn(`[engelbart] [patreon] ${error.message}`)); };
+      setTimeout(fetchPatreon, Number(process.env.ENGELBART_PATREON_FIRST_MS) || 60_000).unref();
+      setInterval(fetchPatreon, PATREON_EVERY_MS).unref();
+    }
     // A file of the person's own that was moved is followed to where it is now, and one that was deleted leaves the
     // library (2026-11-22, ./store/file-follow.cjs): a pass a little after launch, every two minutes, and soon after the
     // library changes. A row with ink on it is never taken out. ENGELBART_FILE_FOLLOW=off: none.

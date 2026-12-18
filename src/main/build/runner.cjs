@@ -60,7 +60,7 @@ const toml = (value) => JSON.stringify(value); // a JSON string or array of stri
  * Codex's `-c` settings for a policy, each `key=value` in TOML: subagents on, computer and browser use off, the
  * project's folder writable, Build's prompt, Engelbart's MCP server (`engelbart`: { command, args }).
  */
-function codexOverrides(policy, { instructions, engelbart = null, home }) {
+function codexOverrides(policy, { instructions, engelbart = null, patreon = null, home }) {
   const out = [
     `developer_instructions=${toml(instructions)}`,
     `features.multi_agent=${policy.subagents ? 'true' : 'false'}`,
@@ -71,6 +71,8 @@ function codexOverrides(policy, { instructions, engelbart = null, home }) {
     for (const server of COMPUTER_USE) if (codexHasServer(home, server)) out.push(`mcp_servers.${server}.enabled=false`);
   }
   if (engelbart) out.push(`mcp_servers.engelbart.command=${toml(engelbart.command)}`, `mcp_servers.engelbart.args=${toml(engelbart.args)}`, 'mcp_servers.engelbart.env={ ELECTRON_RUN_AS_NODE = "1" }');
+  // The Patreon posts the person pays for (2026-12-18, ../patreon/mcp.cjs), once some are kept.
+  if (patreon) out.push(`mcp_servers.patreon.command=${toml(patreon.command)}`, `mcp_servers.patreon.args=${toml(patreon.args)}`, `mcp_servers.patreon.env={ ${Object.entries(patreon.env || {}).map(([key, value]) => `${key} = ${toml(value)}`).join(', ')} }`);
   return out;
 }
 
@@ -78,7 +80,8 @@ function codexOverrides(policy, { instructions, engelbart = null, home }) {
  * `codexHome`: the Codex home a Build uses, the person's own unless a test names one (CODEX_HOME, else ~/.codex).
  * `runDirectory` holds what one turn needs on disk, and the git guard (./git-guard.cjs).
  */
-function createRunner({ environment = process.env, runDirectory = path.join(os.tmpdir(), 'engelbart-build-runs'), codexHome = null, codexAuthFile, run = execFile, tools = null } = {}) {
+// `patreon()`: the Patreon tools' server ({ command, args, env }) while some posts are kept, else null (2026-12-18).
+function createRunner({ environment = process.env, runDirectory = path.join(os.tmpdir(), 'engelbart-build-runs'), codexHome = null, codexAuthFile, run = execFile, tools = null, patreon = () => null } = {}) {
   const shell = resolveShell(environment);
   const program = (name) => (tools && tools.binaryFor(name) ? `"$ENGELBART_${name.toUpperCase()}_BIN"` : name);
   const programEnv = (name) => (tools && tools.binaryFor(name) ? { [`ENGELBART_${name.toUpperCase()}_BIN`]: tools.binaryFor(name) } : {});
@@ -110,6 +113,9 @@ function createRunner({ environment = process.env, runDirectory = path.join(os.t
     const connection = engelbart ? `${stem}.engelbart.json` : null;
     if (connection) fs.writeFileSync(connection, JSON.stringify({ url: engelbart.url, token: engelbart.token }), { mode: 0o600 });
     const server = connection ? { command: process.execPath, args: [ENGELBART_SERVER, connection] } : null;
+    const posts = patreon();
+    const mcpServers = { ...(server ? { engelbart: { ...server, env: { ELECTRON_RUN_AS_NODE: '1' } } } : {}), ...(posts ? { patreon: posts } : {}) };
+    const served = Object.keys(mcpServers).length > 0;
     const short = pathLabeller([task.worktree, ...policy.folders]);
     // The git ban (./git-guard.cjs): the guard first on PATH, after the login shell's startup files, and its config.
     const guarded = policy.gitDir ? guardEnvironment(prepareGitGuard(path.join(runDirectory, 'git-guard')), policy.gitDir, environment) : null; // written again when changed
@@ -121,11 +127,11 @@ function createRunner({ environment = process.env, runDirectory = path.join(os.t
         const mcpFile = `${stem}.mcp.json`;
         fs.writeFileSync(promptFile, system, { mode: 0o600 });
         fs.writeFileSync(settingsFile, JSON.stringify(claudeSettings(policy)), { mode: 0o600 });
-        if (server) fs.writeFileSync(mcpFile, JSON.stringify({ mcpServers: { engelbart: { ...server, env: { ELECTRON_RUN_AS_NODE: '1' } } } }), { mode: 0o600 });
+        if (served) fs.writeFileSync(mcpFile, JSON.stringify({ mcpServers }), { mode: 0o600 });
         const id = session || randomUUID();
         const grants = policy.folders.map((_, n) => `--add-dir "$ENGELBART_BUILD_DIR${n}"`).join(' ');
-        const command = `${guardFirst}exec ${program('claude')} -p --output-format stream-json --verbose --include-partial-messages ${session ? '--resume' : '--session-id'} "$ENGELBART_BUILD_SESSION" --setting-sources ${SETTING_SOURCES}${server ? ' --mcp-config "$ENGELBART_BUILD_MCP"' : ''} --no-chrome --tools "${CLAUDE_TOOLS}" --permission-mode auto --permission-prompts none ${grants} --settings "$ENGELBART_BUILD_SETTINGS" --model "$ENGELBART_BUILD_MODEL" --effort ${task.effort} --append-system-prompt-file "$ENGELBART_BUILD_PROMPT" < "$ENGELBART_BUILD_INPUT"`;
-        const env = childEnvironment({ ...programEnv('claude'), ...guarded, ENGELBART_BUILD_SESSION: id, ENGELBART_BUILD_MODEL: task.modelId, ENGELBART_BUILD_PROMPT: promptFile, ENGELBART_BUILD_SETTINGS: settingsFile, ...(server ? { ENGELBART_BUILD_MCP: mcpFile } : {}), ENGELBART_BUILD_INPUT: input, ...Object.fromEntries(policy.folders.map((dir, n) => [`ENGELBART_BUILD_DIR${n}`, dir])) });
+        const command = `${guardFirst}exec ${program('claude')} -p --output-format stream-json --verbose --include-partial-messages ${session ? '--resume' : '--session-id'} "$ENGELBART_BUILD_SESSION" --setting-sources ${SETTING_SOURCES}${served ? ' --mcp-config "$ENGELBART_BUILD_MCP"' : ''} --no-chrome --tools "${CLAUDE_TOOLS}" --permission-mode auto --permission-prompts none ${grants} --settings "$ENGELBART_BUILD_SETTINGS" --model "$ENGELBART_BUILD_MODEL" --effort ${task.effort} --append-system-prompt-file "$ENGELBART_BUILD_PROMPT" < "$ENGELBART_BUILD_INPUT"`;
+        const env = childEnvironment({ ...programEnv('claude'), ...guarded, ENGELBART_BUILD_SESSION: id, ENGELBART_BUILD_MODEL: task.modelId, ENGELBART_BUILD_PROMPT: promptFile, ENGELBART_BUILD_SETTINGS: settingsFile, ...(served ? { ENGELBART_BUILD_MCP: mcpFile } : {}), ENGELBART_BUILD_INPUT: input, ...Object.fromEntries(policy.folders.map((dir, n) => [`ENGELBART_BUILD_DIR${n}`, dir])) });
         try {
           const { stdout, failure } = await execute(command, task.worktree, env, { signal, timeoutMs, onEvent: (event) => { raw(event); onUpdate(claudeUpdate(event, short)); } });
           if (signal && signal.aborted) throw new TurnError('stopped', 'Stopped.', id);
@@ -140,7 +146,7 @@ function createRunner({ environment = process.env, runDirectory = path.join(os.t
       const home = codexHome || environment.CODEX_HOME || path.join(environment.HOME || os.homedir(), '.codex');
       if (!chatGptSignIn(codexAuthFile || path.join(home, 'auth.json'))) throw new TurnError('unavailable', 'Codex is not signed in with a ChatGPT account (run `codex login`). An API key is never used.');
       const outFile = `${stem}.out.txt`;
-      const overrides = codexOverrides(policy, { instructions: system, engelbart: server, home });
+      const overrides = codexOverrides(policy, { instructions: system, engelbart: server, patreon: posts, home });
       const settings = overrides.map((_, n) => `-c "$ENGELBART_BUILD_C${n}"`).join(' ');
       const shared = `-m "$ENGELBART_BUILD_MODEL" -c 'model_reasoning_effort="${task.effort}"' -c 'sandbox_mode="workspace-write"' -c 'approval_policy="on-request"' -c 'approvals_reviewer="auto_review"' -c 'tools.web_search=true' ${settings} --json -o "$ENGELBART_BUILD_OUTPUT" - < "$ENGELBART_BUILD_INPUT"`;
       const command = `${guardFirst}${session ? `exec ${program('codex')} exec resume "$ENGELBART_BUILD_SESSION" ${shared}` : `exec ${program('codex')} exec --color never ${shared}`}`;
