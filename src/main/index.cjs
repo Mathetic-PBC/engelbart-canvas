@@ -163,6 +163,10 @@ const PATREON_EVERY_MS = 3 * 60 * 60 * 1000;
 const patreonDir = () => process.env.ENGELBART_PATREON_DIR || path.join(app.getPath('userData'), 'patreon');
 /** The Patreon tools' server as Claude Code or Codex starts it, with Engelbart's own executable as Node, or null when no posts are kept. */
 const patreonServer = () => (patreonKept(patreonDir()) ? { command: process.execPath, args: [PATREON_SERVER], env: { ELECTRON_RUN_AS_NODE: '1', ENGELBART_PATREON_DIR: patreonDir() } } : null);
+let librarySummarize = null; // the library's summarizer (context/summarizer.cjs), once the app is ready
+// Every post kept is a row of the library, its words its text, summarized there (patreon/library.cjs), after each fetch.
+const { addPosts: addPatreonPosts } = require('./patreon/library.cjs');
+const { loadSystemPrompt: summaryInstructions } = require('./context/summarizer.cjs');
 const patreonOn = () => process.env.ENGELBART_PATREON !== 'off' && (process.env.ENGELBART_HEADLESS !== '1' || process.env.ENGELBART_PATREON === 'on');
 function stageAdultBlock() {
   if (!adultBlock) {
@@ -897,11 +901,13 @@ if (!hasSingleInstanceLock) {
     // (every pdf's text kept for search, library_text). The _FAKE / _QUIET_MS / _INTERVAL_MS variables exist for
     // scripted runs only.
     const millis = (name) => { const value = Number(process.env[name]); return Number.isFinite(value) && value > 0 ? value : undefined; };
+    // (one summarizer, the sweep's and the Patreon posts' in the library, patreon/library.cjs)
+    librarySummarize = process.env.ENGELBART_SUMMARY_FAKE === '1'
+      ? createFakeSummarizer()
+      : createCliSummarizer({ readSettings: () => store.config().summarizer, runDirectory: path.join(app.getPath('userData'), 'context-runs'), codexHome: path.join(app.getPath('userData'), 'codex-home'), tools });
     sweeper = createSweeper({
       getContext: () => store.context(),
-      summarize: process.env.ENGELBART_SUMMARY_FAKE === '1'
-        ? createFakeSummarizer()
-        : createCliSummarizer({ readSettings: () => store.config().summarizer, runDirectory: path.join(app.getPath('userData'), 'context-runs'), codexHome: path.join(app.getPath('userData'), 'codex-home'), tools }),
+      summarize: librarySummarize,
       summaries: process.env.ENGELBART_SUMMARIES !== 'off',
       quietMs: millis('ENGELBART_SUMMARY_QUIET_MS'),
       intervalMs: millis('ENGELBART_SUMMARY_INTERVAL_MS'),
@@ -1655,7 +1661,21 @@ if (!hasSingleInstanceLock) {
         } : {}),
         log: (line) => console.log(`[engelbart] ${line}`),
       });
-      const fetchPatreon = () => { void patreon.sync().catch((error) => console.warn(`[engelbart] [patreon] ${error.message}`)); };
+      // After each fetch, failed or not (the tools' server may have fetched in Claude Code meanwhile), every post kept goes
+      // into the library: new ones added, changed ones kept again, summaries written while summaries are on.
+      const toLibrary = async () => {
+        const report = await addPatreonPosts(await store.context(), patreonDir(), {
+          summarize: process.env.ENGELBART_SUMMARIES !== 'off' ? librarySummarize : null,
+          systemPrompt: (ctx) => summaryInstructions(ctx.dataRoot),
+          onChange: () => libraryChanged(),
+          log: (line) => console.warn(`[engelbart] [patreon] ${line}`),
+        });
+        if (report.added || report.texts || report.summarized || report.failed.length) console.log(`[engelbart] [patreon] library: ${report.added} added, ${report.texts} texts kept, ${report.summarized} summarized${report.waiting ? `, ${report.waiting} waiting` : ''}${report.failed.length ? `, ${report.failed.length} failed` : ''}`);
+      };
+      const fetchPatreon = () => {
+        void patreon.sync().catch((error) => console.warn(`[engelbart] [patreon] ${error.message}`))
+          .then(toLibrary).catch((error) => console.warn(`[engelbart] [patreon] library: ${error.message}`));
+      };
       setTimeout(fetchPatreon, Number(process.env.ENGELBART_PATREON_FIRST_MS) || 60_000).unref();
       setInterval(fetchPatreon, PATREON_EVERY_MS).unref();
     }

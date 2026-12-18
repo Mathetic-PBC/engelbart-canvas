@@ -9,6 +9,8 @@
 //  - the posts are fetched a moment after launch, every page, into ENGELBART_PATREON_DIR
 //  - the public ones have their text, the rest none
 //  - the server lists its three tools naming Andy and answers a search and a read
+//  - every post is a row of the library (a page by its address, Andy on Patreon as its place), the readable ones with
+//    their words kept as the row's text and a summary (the stand-in summarizer, ENGELBART_SUMMARY_FAKE), the rest by title
 
 const { app, session } = require('electron');
 const assert = require('node:assert/strict');
@@ -19,7 +21,8 @@ const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'engelbart-pa
 const dir = path.join(root, 'patreon');
 app.setPath('userData', path.join(root, 'electron'));
 process.env.ENGELBART_HOME_DIR = root;
-for (const name of ['SUMMARIES', 'CONNECT_OFFER', 'TOOLS', 'WEB_PDFS', 'PAGE_TEXTS']) process.env[`ENGELBART_${name}`] = 'off';
+for (const name of ['CONNECT_OFFER', 'TOOLS', 'WEB_PDFS', 'PAGE_TEXTS']) process.env[`ENGELBART_${name}`] = 'off';
+process.env.ENGELBART_SUMMARY_FAKE = '1';
 process.env.ENGELBART_BART_FAKE = '1';
 process.env.ENGELBART_BUILD_FAKE = '1';
 process.env.ENGELBART_HEADLESS = '1';
@@ -30,6 +33,7 @@ setTimeout(() => { console.log('SMOKE TIMED OUT'); app.exit(2); }, 150000).unref
 require('../src/main/index.cjs');
 const { stagePartition } = require('../src/main/browser/views.cjs');
 const P = require('../src/main/patreon/posts.cjs');
+const db = require('../src/main/store/db.cjs');
 
 const pause = (ms = 100) => new Promise((resolve) => setTimeout(resolve, ms));
 async function until(fn, label, tries = 1200) {
@@ -68,6 +72,20 @@ app.whenReady().then(async () => {
     assert.match(read.content[0].text, /^# Back to the lab\n\nAndy Matuschak on Patreon · 2026-11-06 · text\nAddress: https:\/\/www\.patreon\.com\/quantumcountry\/posts\/back-to-lab-174603218\n\n\S/);
     await client.close();
     pass('the server, started as the agents start it, names Andy and answers search and read');
+
+    // the same library the app has open (db.cjs keeps one handle a folder)
+    const library = await db.openLibraryDb(path.join(root, '.engelbart'));
+    const urls = new Set(kept.posts.map((post) => post.url));
+    const rows = await until(async () => { const all = (await library.list()).filter((row) => urls.has(row.url)); return all.length === kept.posts.length && all; }, 'every post in the library');
+    assert.ok(rows.every((row) => row.type === 'website' && row.place === 'Andy Matuschak on Patreon' && /^\d{4}-\d{2}-\d{2}$/.test(row.item_date)));
+    const texts = await library.textsFor(rows.map((row) => row.id), 200);
+    const readable = rows.filter((row) => open.some((post) => post.url === row.url));
+    assert.ok(readable.every((row) => texts.get(row.id) && texts.get(row.id).startsWith(row.name)), 'the readable ones with their words');
+    assert.ok(rows.filter((row) => !readable.includes(row)).every((row) => !texts.has(row.id)), 'the rest by title');
+    const summarized = await until(async () => { const now = (await library.list()).filter((row) => urls.has(row.url) && row.summary); return now.length === readable.length && now; }, 'a summary for each readable post');
+    assert.ok(summarized.every((row) => row.summary.startsWith(`FAKE SUMMARY of ${row.name}`)));
+    console.log(`  library: ${rows.length} rows, ${readable.length} with words and a summary`);
+    pass('every post a row of the library: words and a summary for the readable ones, the rest by title');
     console.log('ok');
     app.exit(0);
   } catch (error) {

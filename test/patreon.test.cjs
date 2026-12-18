@@ -80,7 +80,7 @@ const post = (id, title, published, text, extra = {}) => ({ id, title, published
 const POSTS = [
   post('100', 'Ratcheting progress in tools for thought', '2021-02-25T00:00:00Z', 'A field is about ratcheting. Michael Nielsen and I call it insight through making, a cycle of building and observing.'),
   post('101', 'Translating knowledge into spaced repetition prompts', '2022-03-01T00:00:00Z', 'Writing good prompts is a skill. Spaced repetition works when prompts are focused, precise and effortful.'),
-  post('102', 'Memory Machines', '2026-04-22T00:00:00Z', 'LLMs are quite bad at generating flashcards from highlights, and spaced repetition prompts written by models fail in new ways.'),
+  post('102', 'Memory Machines', '2026-04-22T00:00:00Z', 'Cards a model drafts from highlights tend to ask for trivia, and spaced repetition prompts written by models fail in new ways.'),
   post('103', 'Quote Leap', '2026-12-01T00:00:00Z', '', { canView: false }),
   post('104', 'Lessons from 2021', '2022-01-26T00:00:00Z', 'x '.repeat(20000).trim(), { type: 'podcast' }),
 ];
@@ -131,7 +131,7 @@ test('findPost and listPosts: by address, id or title; newest first, a page at a
   const page = P.listPosts(cache, { limit: 2, offset: 1 });
   assert.deepEqual([page.total, page.items.map((item) => item.post.id)], [5, ['102', '101']]);
   const at = kept(scratch('at'));
-  assert.equal(P.postTextAt(at, 'https://www.patreon.com/quantumcountry/posts/memory-machines-102'), 'Memory Machines\n\nLLMs are quite bad at generating flashcards from highlights, and spaced repetition prompts written by models fail in new ways.');
+  assert.equal(P.postTextAt(at, 'https://www.patreon.com/quantumcountry/posts/memory-machines-102'), 'Memory Machines\n\nCards a model drafts from highlights tend to ask for trivia, and spaced repetition prompts written by models fail in new ways.');
   assert.equal(P.postTextAt(at, 'https://www.patreon.com/quantumcountry/posts/quote-leap-103'), null, 'a locked post has no text to check against');
   assert.equal(P.postTextAt(at, 'https://example.org/posts/x-102'), null);
 });
@@ -255,7 +255,7 @@ test('the tools: search, read and list over what is kept, each saying which crea
   assert.equal(found.isError, undefined);
 
   const read = M.callTool(dir, 'read', { post: 'https://www.patreon.com/quantumcountry/posts/memory-machines-102' }).content[0].text;
-  assert.equal(read, '# Memory Machines\n\nAndy Matuschak on Patreon · 2026-04-22 · text\nAddress: https://www.patreon.com/quantumcountry/posts/memory-machines-102\n\nLLMs are quite bad at generating flashcards from highlights, and spaced repetition prompts written by models fail in new ways.');
+  assert.equal(read, '# Memory Machines\n\nAndy Matuschak on Patreon · 2026-04-22 · text\nAddress: https://www.patreon.com/quantumcountry/posts/memory-machines-102\n\nCards a model drafts from highlights tend to ask for trivia, and spaced repetition prompts written by models fail in new ways.');
   const locked = M.callTool(dir, 'read', { post: '103' }).content[0].text;
   assert.match(locked, /not readable with the Patreon sign-in Engelbart has/);
   const long = M.callTool(dir, 'read', { post: 'Lessons from 2021' }).content[0].text;
@@ -424,4 +424,138 @@ test('Chat\'s quote of a Patreon post is checked against the post as kept: a quo
   assert.match(body, /prompts must be focused \[Translating knowledge\]\(https:\/\/www\.patreon\.com\/quantumcountry\/posts\/translating-knowledge-into-spaced-repetition-prompts-101#find=Spaced%20repetition%20works%20when%20prompts%20are%20focused&cite=other\)/, 'a locked page on the open web, the words found in the kept post');
   assert.ok(!body.includes('memory-machines-102'), 'words the post does not have: the citation goes');
   assert.match(body, /and that models fail\./);
+});
+
+/* ------------------------------------------------------------------ every post a row of the library */
+
+const { addPosts, readRecord, MAX_TRIES } = require('../src/main/patreon/library.cjs');
+const { pending: pagesToRead } = require('../src/main/context/page-texts.cjs');
+const { CATEGORY_RULES, TITLE_RULES } = require('../src/main/store/library.cjs');
+
+/** A library of its own, empty. */
+async function emptyLibrary(name) {
+  const home = scratch(name);
+  const { root } = ensureHome(home);
+  return { homeDir: home, root, dataRoot: root, libraryDb: await db.openLibraryDb(root) };
+}
+/** A stand-in summarizer: each call kept; answers "Summary of <name>", or what `answer(call)` says (an Error thrown). */
+function summarizer(answer = (call) => `Summary of ${call.name}`) {
+  const calls = [];
+  const summarize = async (call) => { calls.push(call); const said = answer(call); if (said instanceof Error) throw said; return { summary: said, meta: {} }; };
+  return { calls, summarize };
+}
+const failing = (kind) => Object.assign(new Error(`the model ${kind}`), { kind });
+const byUrl = (rows) => new Map(rows.map((row) => [row.url, row]));
+
+test('library: every post kept becomes a page row of the library, its words the row\'s text, its summary written newest first; locked posts by title', async () => {
+  const lib = await emptyLibrary('lib-add');
+  const dir = kept(scratch('lib-add-posts'));
+  const { calls, summarize } = summarizer();
+  let changes = 0;
+  const report = await addPosts(lib, dir, { summarize, systemPrompt: () => 'Summarize.', onChange: () => { changes += 1; } });
+  assert.deepEqual(report, { added: 5, texts: 4, summarized: 4, failed: [], waiting: 0 });
+  const rows = await lib.libraryDb.list();
+  const added = ['Ratcheting progress in tools for thought', 'Lessons from 2021', 'Translating knowledge into spaced repetition prompts', 'Memory Machines', 'Quote Leap'].map((name) => Date.parse(rows.find((row) => row.name === name).created));
+  assert.equal(rows.length, 5);
+  assert.ok(added.every((at, n) => n === 0 || at >= added[n - 1]), 'oldest first, the newest added last');
+  const memory = byUrl(rows).get(POSTS[2].url);
+  assert.deepEqual({ type: memory.type, tags: memory.tags, path: memory.path, source: memory.source, category: memory.category, item_date: memory.item_date, place: memory.place, project_id: memory.project_id, categorized: memory.categorized, titled: memory.titled, summary: memory.summary },
+    { type: 'website', tags: [], path: null, source: 'web', category: 'web', item_date: '2026-04-22', place: 'Andy Matuschak on Patreon', project_id: null, categorized: CATEGORY_RULES, titled: TITLE_RULES, summary: 'Summary of Memory Machines' });
+  const texts = await lib.libraryDb.textsFor(rows.map((row) => row.id), 100000);
+  assert.equal(texts.get(memory.id), `Memory Machines\n\n${POSTS[2].text}`);
+  const locked = byUrl(rows).get(POSTS[3].url);
+  assert.equal(texts.has(locked.id), false, 'a post this sign-in cannot open: its title and address alone');
+  assert.equal(locked.summary, null);
+  assert.deepEqual(calls.map((call) => call.name), ['Memory Machines', 'Translating knowledge into spaced repetition prompts', 'Lessons from 2021', 'Ratcheting progress in tools for thought'], 'newest first');
+  assert.deepEqual([calls[0].text, calls[0].currentSummary, calls[0].systemPrompt], [`By Andy Matuschak, on Patreon, 2026-04-22\n\nMemory Machines\n\n${POSTS[2].text}`, null, 'Summarize.'], 'who wrote it and when, then its words');
+  assert.equal(changes, 5, 'once for the rows and texts, once for each summary');
+  assert.deepEqual(pagesToRead(rows, await lib.libraryDb.textStamps(), { rows: {} }, { rows: {} }).map((row) => row.name), ['Quote Leap'], 'the page-texts pass leaves the posts it has words for alone');
+
+  const again = await addPosts(lib, dir, { summarize, systemPrompt: () => 'Summarize.' });
+  assert.deepEqual(again, { added: 0, texts: 0, summarized: 0, failed: [], waiting: 0 }, 'run again: nothing to do');
+  assert.equal((await lib.libraryDb.list()).length, 5);
+  assert.equal(calls.length, 4);
+});
+
+test('library: a new post is added at the next fetch; an edited one is kept again and summarized again from its summary; one opened since gets its words', async () => {
+  const lib = await emptyLibrary('lib-new');
+  const dir = kept(scratch('lib-new-posts'));
+  const { calls, summarize } = summarizer();
+  await addPosts(lib, dir, { summarize });
+  calls.length = 0;
+  const edited = { ...POSTS[1], text: `${POSTS[1].text} Added a section on cues.` };
+  const opened = { ...POSTS[3], canView: true, text: 'A plugin for quoting aloud while reading.' };
+  const fresh = post('105', 'Thinking with posters', '2026-12-10T00:00:00Z', 'Posters made of cut-out passages.');
+  kept(dir, [fresh, opened, POSTS[2], edited, POSTS[0], POSTS[4]]);
+  const report = await addPosts(lib, dir, { summarize });
+  assert.deepEqual(report, { added: 1, texts: 3, summarized: 3, failed: [], waiting: 0 });
+  assert.deepEqual(calls.map((call) => [call.name, call.currentSummary]), [
+    ['Thinking with posters', null],
+    ['Quote Leap', null],
+    ['Translating knowledge into spaced repetition prompts', 'Summary of Translating knowledge into spaced repetition prompts'],
+  ]);
+  const rows = byUrl(await lib.libraryDb.list());
+  const texts = await lib.libraryDb.textsFor([...rows.values()].map((row) => row.id), 100000);
+  assert.equal(texts.get(rows.get(edited.url).id), `${edited.title}\n\n${edited.text}`);
+  assert.equal(rows.get(fresh.url).item_date, '2026-12-10');
+});
+
+test('library: a post whose row the person took out is not added again; one already in the library by its address is that row, summarized from the post', async () => {
+  const lib = await emptyLibrary('lib-own');
+  const dir = kept(scratch('lib-own-posts'));
+  // saved from the Stage before, with the description Patreon's page gave as its summary
+  const own = await lib.libraryDb.insert({ id: require('node:crypto').randomUUID(), name: 'Memory Machines | Patreon', type: 'website', tags: [], url: POSTS[2].url.replace('https://www.', 'http://'), path: null, folder_path: null, project_id: null, source: 'web' });
+  await lib.libraryDb.setSummary(own.id, 'Get more from Andy Matuschak on Patreon', new Date());
+  const { calls, summarize } = summarizer();
+  const report = await addPosts(lib, dir, { summarize });
+  assert.equal(report.added, 4, 'the one saved by hand is not added twice');
+  const mine = (await lib.libraryDb.get(own.id));
+  assert.deepEqual([mine.name, mine.summary], ['Memory Machines | Patreon', 'Summary of Memory Machines | Patreon'], 'its name kept; its summary written from the post');
+  assert.equal(calls.find((call) => call.name === 'Memory Machines | Patreon').currentSummary, null, 'Patreon\'s own blurb is not a summary to bring up to date');
+  assert.equal(readRecord(lib).posts['102'].row, own.id);
+
+  const ratchet = (await lib.libraryDb.list()).find((row) => row.url === POSTS[0].url);
+  await lib.libraryDb.remove(ratchet.id);
+  const after = await addPosts(lib, dir, { summarize });
+  assert.equal(after.added, 0, 'taken out by the person: left out');
+  assert.equal((await lib.libraryDb.list()).some((row) => row.url === POSTS[0].url), false);
+});
+
+test('library: words a page read put over a post\'s are put back; a summary written by hand stays until the post changes', async () => {
+  const lib = await emptyLibrary('lib-heal');
+  const dir = kept(scratch('lib-heal-posts'));
+  const { calls, summarize } = summarizer();
+  await addPosts(lib, dir, { summarize });
+  const row = (await lib.libraryDb.list()).find((one) => one.url === POSTS[1].url);
+  await lib.libraryDb.setText(row.id, 'Log in · Patreon', Date.now() + 5);
+  await lib.libraryDb.setSummary(row.id, 'My own words on this post.', new Date());
+  calls.length = 0;
+  const report = await addPosts(lib, dir, { summarize });
+  assert.deepEqual([report.texts, report.summarized], [1, 0]);
+  assert.equal((await lib.libraryDb.textsFor([row.id], 1000)).get(row.id), `${POSTS[1].title}\n\n${POSTS[1].text}`);
+  assert.equal((await lib.libraryDb.get(row.id)).summary, 'My own words on this post.');
+});
+
+test('library: summaries wait while the model is unavailable, go on past a post that fails, and leave one that failed MAX_TRIES times on the same words', async () => {
+  const lib = await emptyLibrary('lib-fail');
+  const dir = kept(scratch('lib-fail-posts'));
+  const down = summarizer(() => failing('unavailable'));
+  const first = await addPosts(lib, dir, { summarize: down.summarize, log: () => {} });
+  assert.deepEqual([first.added, first.summarized, first.waiting, down.calls.length, first.failed.map((one) => one.kind)], [5, 0, 4, 1, ['unavailable']], 'the first answer says the model is down: none asked after it');
+
+  const picky = summarizer((call) => (call.name === 'Memory Machines' ? failing('failed') : `Summary of ${call.name}`));
+  const second = await addPosts(lib, dir, { summarize: picky.summarize, log: () => {} });
+  assert.deepEqual([second.summarized, second.waiting, second.failed.map((one) => one.title)], [3, 1, ['Memory Machines']], 'one post that fails does not hold up the rest');
+  for (let n = 1; n < MAX_TRIES; n += 1) await addPosts(lib, dir, { summarize: picky.summarize, log: () => {} });
+  picky.calls.length = 0;
+  const given = await addPosts(lib, dir, { summarize: picky.summarize, log: () => {} });
+  assert.deepEqual([given.waiting, picky.calls.length], [0, 0], `failed ${MAX_TRIES} times on these words: left`);
+  kept(dir, [POSTS[0], POSTS[1], { ...POSTS[2], text: `${POSTS[2].text} Revised.` }, POSTS[3], POSTS[4]]);
+  const ok = summarizer();
+  assert.equal((await addPosts(lib, dir, { summarize: ok.summarize })).summarized, 1, 'new words: tried again');
+
+  const quiet = await emptyLibrary('lib-off');
+  const off = await addPosts(quiet, kept(scratch('lib-off-posts')), { summarize: null });
+  assert.deepEqual(off, { added: 5, texts: 4, summarized: 0, failed: [], waiting: 0 }, 'summaries off: rows and words all the same');
+  assert.deepEqual(await addPosts(quiet, scratch('lib-none'), {}), { added: 0, texts: 0, summarized: 0, failed: [], waiting: 0 }, 'no posts kept: nothing');
 });
